@@ -736,7 +736,33 @@ async function presetOfAModel() {
   await page.close();
 }
 
-const checks = [presetOfAModel, deployWizard, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, stopTheServer, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+// The answer to a launch gets lost, and somebody presses Launch again.
+async function launchedTwice() {
+  const page = await newPage();
+  const names = [];
+  await page.route(`${BASE}/instances`, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    names.push(route.request().headers()["idempotency-key"]);
+    return names.length === 1 ? route.abort()
+      : route.fulfill({ status: 409, json: { detail: `refused ${names.length}` } });
+  });
+  await openForm(page);
+  const launch = page.getByRole("button", { name: "Launch", exact: true });
+  await until(() => launch.isEnabled());
+  await launch.click();
+  ok(await until(async () => await page.getByText("look before you try again").count() > 0),
+     "a launch without an answer says that it may have happened");
+  for (const nr of [2, 3]) {
+    await launch.click();
+    await until(async () => await page.getByText(`refused ${nr}`).count() > 0);
+  }
+  ok(/^[0-9a-f]{32}$/.test(names[0]) && names[1] === names[0],
+     "pressed again it goes out under the same name, so it is not bought twice");
+  ok(names.length === 3 && names[2] !== names[1], "after an answer it is a new launch");
+  await page.close();
+}
+
+const checks = [launchedTwice, presetOfAModel, deployWizard, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, stopTheServer, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

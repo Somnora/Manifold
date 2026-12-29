@@ -517,6 +517,33 @@ def _was_sent(exc: httpx.HTTPError) -> bool:
                             httpx.RemoteProtocolError))
 
 
+# These start something new each time they are asked. When the answer to one got
+# lost and the agent asks for the same again within this time, it is sent under
+# the same name, and the backend does not do it twice (once.py).
+STARTS_SOMETHING = frozenset({
+    "launch_gpu", "launch_cluster", "deploy_model", "run_job", "replay_run_capsule",
+    "serve_on_cluster", "run_on_cluster", "run_detached", "harness_start_session",
+    "harness_send_message"})
+SAME_REQUEST_SECONDS = 15 * 60.0
+_unanswered: dict[str, tuple[str, float]] = {}      # the request -> its name, and when
+
+
+def _same_request(tool: str, path: str, body: dict | None) -> str:
+    """What makes two requests the same for the agent that sends them. The
+    words it finds for its purpose are often others the second time."""
+    said = {k: v for k, v in (body or {}).items() if k not in ("name", "purpose")}
+    return json.dumps([tool, path, said], sort_keys=True, default=str)
+
+
+def _name_of_request(request: str) -> str:
+    """The name that the same request had when it got no answer, or a new one.
+    Taken out of the list: two that are sent at once are meant to be two."""
+    name, at = _unanswered.pop(request, ("", 0.0))
+    if not name or time.monotonic() - at > SAME_REQUEST_SECONDS:
+        name = os.urandom(16).hex()
+    return name
+
+
 async def _call(
     tool: str,
     method: str,
@@ -570,10 +597,15 @@ async def _call(
                            f"finite number, or leave the argument out."}
         await record(result["error"])
         return result
+    named: dict[str, Any] = {}
+    request = _same_request(tool, path, body) if tool in STARTS_SOMETHING else ""
+    if request:
+        name = _name_of_request(request)
+        named["headers"] = {"Idempotency-Key": name}
     try:
         resp = await _ask(
             method, path, json=body, params=params, wait_at_most=refused_at_most,
-            timeout=request_timeout)
+            timeout=request_timeout, **named)
         # A healthy backend answers JSON. A 500 that escaped the route,
         # though, is a Starlette plain-text "Internal Server Error" page —
         # calling .json() on that raises a cryptic "Expecting value" decode
@@ -592,9 +624,15 @@ async def _call(
         except ValueError:
             payload = {"detail": (resp.text or "").strip()[:300]
                        or f"HTTP {resp.status_code} (non-JSON response)"}
+    except asyncio.CancelledError:      # the client gave up on this call
+        if request:
+            _unanswered[request] = (name, time.monotonic())
+        raise
     except httpx.HTTPError as exc:
         no_answer = isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout))
         sent = _was_sent(exc)
+        if sent and request:
+            _unanswered[request] = (name, time.monotonic())
         if no_answer and not sent:
             # It hung at the question who is there (_TokenForManifold), so the
             # call itself was never sent. Nor would its audit row arrive.
@@ -662,7 +700,13 @@ async def _call(
                    else f"rejected (HTTP {resp.status_code})")
         await record(audited)
         return result
-    await record("ok")
+    again = "idempotent-replayed" in resp.headers
+    await record("ok, the answer to the same call before" if again else "ok")
+    if again and isinstance(payload, dict):
+        payload["already_asked"] = (
+            f"Your earlier {tool} got no answer, but it had arrived. This is the "
+            f"answer to it, as things were then; nothing was started a second time. "
+            f"If you want another one, call {tool} again.")
     if drift and isinstance(payload, dict):
         payload["bridge_version_note"] = drift
     return payload

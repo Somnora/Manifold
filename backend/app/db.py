@@ -16,7 +16,7 @@ import os
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -375,6 +375,15 @@ CREATE INDEX IF NOT EXISTS idx_notifications_unread
 -- the data-safety policy, as one JSON blob. config.yaml holds the DEFAULTS;
 -- this holds what the user changed in Settings (a UI must not rewrite a
 -- commented YAML file). See preferences.py.
+-- Requests that carried a name of their own, and what they were answered
+-- (once.py, Phase 426). No answer: it never got to its end. Kept for a day.
+CREATE TABLE IF NOT EXISTS asked_once (
+    name   TEXT PRIMARY KEY,            -- a hash of caller, address and name
+    at     TEXT NOT NULL,
+    status INTEGER,
+    answer TEXT
+);
+
 CREATE TABLE IF NOT EXISTS preferences (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL           -- JSON
@@ -2150,6 +2159,20 @@ class Database:
 
     def delete_research_key_meta(self, name: str) -> None:
         self._execute("DELETE FROM research_keys WHERE name = ?", (name,))
+
+    def asked_once(self, name: str) -> dict | None:
+        row = self._execute(
+            "SELECT status, answer FROM asked_once WHERE name = ?", (name,)).fetchone()
+        return None if row is None else dict(row)
+
+    def ask_once(self, name: str) -> None:
+        a_day_ago = datetime.now(timezone.utc) - timedelta(days=1)
+        self._execute("DELETE FROM asked_once WHERE at < ?", (a_day_ago.isoformat(),))
+        self._execute("INSERT INTO asked_once (name, at) VALUES (?, ?)", (name, utcnow()))
+
+    def answer_once(self, name: str, status: int, answer: str) -> None:
+        self._execute("UPDATE asked_once SET status = ?, answer = ? WHERE name = ?",
+                      (status, answer, name))
 
     def prune_telemetry(self, before_iso: str) -> int:
         """Delete samples older than the cutoff; returns how many went.

@@ -23864,3 +23864,27 @@ a ping from a thread, and the test counted right after the answer, so it could c
 other work in the process 1 of 12 runs failed, then 0 of 80. With today's way 0 of 92. The failing run said "0 == 1"; the
 "1 == 2" of August did not come back, so that this was its cause is a conclusion and not a measurement. The other suspect
 of August, an error swallowed in `notify`, no longer loses the ping either.
+
+## 2026-12-29 - Phase 426: asked twice, done once
+
+**The gap.** When the answer to a launch got lost, only a sentence ("it may have landed, look first") stood between the
+agent and a second machine. An earlier entry named it as not done: "an idempotency key on launches". The limit on machines
+at the same time helps those who left it at one. Jobs, servers and sessions have no such limit.
+
+**Decided**
+- `once.py`: a POST can carry a name of its own (`Idempotency-Key`). It is carried out once. A later one with this name
+  gets the answer of the first, refusals included, and waits for it when the first is still at work. The answers are kept
+  for a day in the database, so this also holds after a restart. A request that never got to its end answers 409 and says
+  so; it is not started again unseen, because nobody knows how far it got.
+- One place in front of all routes, and no list of routes there. Only `/v1` is left out: streams, and a model that is asked
+  twice may say something else.
+- The client decides what "the same request" is, and only for one that got no answer. The bridge does so for the tools in
+  `STARTS_SOMETHING`, the pages for the same routes, both for 15 minutes. `name` and `purpose` do not count in the bridge:
+  an agent finds other words for them the second time.
+- After any answer the name is used up. So asking twice on purpose gives two machines, and two calls sent at once are two.
+- The agent is told when it got the answer of an earlier call (`already_asked`). The sentence for the lost answer stays as
+  it is: an older app behind a newer bridge does not know the names.
+
+**Not chosen:** recognising a repeated launch by its arguments in the backend. Two equal machines a minute apart are a
+normal wish, and refusing that would be a guess. **Not covered:** `manifold-agent`, which ends with its session after such
+a break and starts with new names; the harness's own tools ask no route.

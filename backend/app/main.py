@@ -121,6 +121,7 @@ from .gateway_router import (
 )
 from .model_client import MockModelClient, ModelClientError
 from .notifications import NotificationCenter, os_notify
+from .once import Once
 from .orchestrator import (
     LaunchRejected,
     Orchestrator,
@@ -1835,6 +1836,9 @@ def create_app(
         def role_for(path: str, method: str) -> str | None:
             return (role_table_holder[0].role_for(path, method)
                     if role_table_holder else None)
+
+    # Added before the token check, so that it runs inside of it.
+    app.add_middleware(Once, db=db)
 
     if settings.api_token and not mock:
         # Empty token = no middleware: mock mode and the test harness stay

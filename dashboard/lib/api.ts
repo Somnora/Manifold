@@ -26,6 +26,25 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 // a fresh fetch; each caller parses its own JSON copy to avoid shared mutation.
 const inFlightGets = new Map<string, Promise<string>>();
 
+// What starts something that costs money. Pressed again because no answer came,
+// it goes out under the same name, and the backend gives the answer of the first
+// instead of doing it twice (backend/app/once.py). After 15 minutes, or once
+// there was an answer, the same request is a new one.
+const STARTS_SOMETHING =
+  /^\/(instances|tasks|models\/deploy|clusters\/launch|clusters\/[^/]+\/(serve|jobs)|run-capsules\/[^/]+\/replay)$/;
+const SAME_REQUEST_MS = 15 * 60_000;
+const unanswered = new Map<string, { name: string; at: number }>();
+
+function nameOfRequest(what: string): string {
+  const before = unanswered.get(what);
+  unanswered.delete(what);
+  if (before && Date.now() - before.at < SAME_REQUEST_MS) return before.name;
+  // Not randomUUID: a page that came over plain http has none.
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 function parseJsonBody<T>(raw: string): T {
   try {
     return JSON.parse(raw) as T;
@@ -43,6 +62,11 @@ async function request<T>(
     inFlightGets.clear();
   }
   const canCoalesce = method === "GET" && init === undefined;
+  const what =
+    method === "POST" && STARTS_SOMETHING.test(path)
+      ? `${path} ${typeof init?.body === "string" ? init.body : ""}`
+      : "";
+  const name = what && nameOfRequest(what);
 
   async function doFetchText(): Promise<string> {
     const timeoutMs = init?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -56,10 +80,12 @@ async function request<T>(
         headers: {
           "content-type": "application/json",
           ...authHeaders(),
+          ...(name ? { "idempotency-key": name } : {}),
           ...init?.headers,
         },
       });
     } catch {
+      if (name) unanswered.set(what, { name, at: Date.now() });
       if (ctrl.signal.aborted) {
         // Connected, and no answer in time. A launch that was sent may
         // still happen, and whoever presses the button again pays twice.
