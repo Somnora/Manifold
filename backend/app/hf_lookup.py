@@ -261,10 +261,8 @@ def _code_in(template: str) -> str:
     return " ".join(code)
 
 
-def _template_shows_tools(api: dict) -> bool | None:
-    """Whether the chat template tells the model which tools a request offers
-    (Phase 388). HuggingFace sends the template along with the model's page.
-    None when it has none there."""
+def _chat_template(api: dict) -> str | None:
+    """The model's chat template, which HuggingFace sends along with its page."""
     config = api.get("config") if isinstance(api.get("config"), dict) else {}
     tokenizer = config.get("tokenizer_config")
     template = config.get("chat_template_jinja") or (
@@ -272,9 +270,46 @@ def _template_shows_tools(api: dict) -> bool | None:
     if isinstance(template, list):              # one for tools and one for the rest
         template = "".join(str(one.get("template") or "") for one in template
                            if isinstance(one, dict))
-    if not isinstance(template, str) or not template:
-        return None
-    return bool(_TOOLS.search(_code_in(template)))
+    return template if isinstance(template, str) and template else None
+
+
+def _template_shows_tools(template: str | None) -> bool | None:
+    """Whether the chat template tells the model which tools a request offers
+    (Phase 388). None when we have none."""
+    return bool(_TOOLS.search(_code_in(template))) if template else None
+
+
+# How a model writes a tool call, by what stands in its chat template then: in
+# the example that it gives the model, or where it writes down earlier calls
+# (Phase 391). The first form whose signs are all there counts.
+_CALL_FORMS = tuple(
+    (form, tuple(re.compile(sign) for sign in signs)) for form, *signs in (
+        ("kimi_k2", r"<\|tool_calls_section_begin\|>"),
+        ("harmony", r"<\|channel\|>commentary", r"to=|functions\."),
+        ("hy_v3", r"<tool_sep>", r"<arg_key>"),
+        ("glm", r"<tool_call>", r"<arg_key>", r"<arg_value>"),
+        ("qwen3_coder", r"<tool_call>", r"<function=", r"<parameter="),
+        ("minicpm5", r"<function name=", r"<param name="),
+        ("mistral", r"\[TOOL_CALLS\]"),
+        ("lfm2", r"<\|tool_call_start\|>"),
+        ("gemma4", r"<\|tool_call>call:"),
+        ("nemotron", r"<TOOLCALL>"),
+        ("granite", r"<\|tool_call\|>", r"JSON list"),
+        # <tool_call> with a list of calls, or with one: {"name": ...}. Between
+        # them stand line breaks, and the quotes of the template's own strings.
+        ("xlam", r"<tool_call>(?:\\n|\s)*\["),
+        ("hermes", r"""<tool_call>(?:\\n|[\s'"+~{}-]){0,40}?\{\s*["']name["']\s*:"""),
+    ))
+_COMMENT = re.compile(r"\{#.*?#\}", re.DOTALL)
+
+
+def _template_call_form(template: str | None) -> str | None:
+    """The form in which the chat template writes a tool call, by the name of
+    the parser or the family that is known for it. None when we have no template
+    or do not know its form."""
+    text = _COMMENT.sub("", template or "").replace('\\"', '"').replace("\\'", "'")
+    return next((form for form, signs in _CALL_FORMS
+                 if all(sign.search(text) for sign in signs)), None)
 
 
 def empty_metadata(model_id: str, source: str, *,
@@ -317,6 +352,7 @@ def empty_metadata(model_id: str, source: str, *,
         "custom_code": None,          # the repo brings Python for its model
         "custom_tokenizer": None,     # and for its tokenizer
         "template_shows_tools": None,  # the model gets to see a request's tools
+        "template_call_form": None,    # and how it writes its calls
         "config_available": False,
         "derived": [],
         "notes": [],
@@ -606,7 +642,9 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     if "gated" in api:
         meta["gated"] = bool(api.get("gated"))
     tags = [str(t).lower() for t in (api.get("tags") or [])]
-    meta["template_shows_tools"] = _template_shows_tools(api)
+    template = _chat_template(api)
+    meta["template_shows_tools"] = _template_shows_tools(template)
+    meta["template_call_form"] = _template_call_form(template)
 
     # -- files: safetensors vs GGUF --
     siblings = [s for s in (api.get("siblings") or []) if isinstance(s, dict)]

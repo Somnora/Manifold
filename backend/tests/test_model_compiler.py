@@ -618,7 +618,7 @@ def test_no_family_hides_another_one():
 
 @pytest.mark.parametrize("model_id, model_type", [
     ("nvidia/NVIDIA-Nemotron-Nano-9B-v2", "nemotron_h"),
-    ("ibm-granite/granite-3.3-8b-instruct", "granite"),
+    ("ibm-granite/granite-3.0-8b-instruct", "granite"),
     ("inclusionAI/Ling-2.6-1T", "bailing_hybrid"),
     ("baidu/ERNIE-4.5-21B-A3B-PT", "ernie4_5_moe")])
 def test_an_older_model_of_the_same_type_is_not_taken_for_the_new_one(
@@ -961,6 +961,118 @@ def test_a_model_that_never_sees_the_tools_is_named_before_it_is_paid_for():
     gguf = {**meta("bartowski/Qwen_Qwen3-8B-GGUF"), "template_shows_tools": False}
     plan = compile_serving_plan(gguf, PlanRequest(model_id="someone/x-GGUF"), [option()])
     assert (plan["engine"], plan["recipe"]["sees_tools"]) == ("llamacpp", None)
+
+
+# How the templates of real models write a call, or tell the model to write one.
+WRITES = {
+    # Hermes 3, and SmolLM3, which only has the example for the model
+    "hermes": """'<tool_call>\\n{"name": "' + tool_call.name + '", "arguments": '""",
+    "hermes ": r'''"XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args>}"''',
+    "qwen3_coder": r"'<tool_call>\n<function=' + tool_call.name + '>\n<parameter='",
+    "glm": "'<tool_call>' + tc.name }}{% for k in args %}<arg_key>{{ k }}</arg_key><arg_value>",
+    "kimi_k2": "<|tool_calls_section_begin|><|tool_call_begin|>{{ tool_call['id'] }}",
+    "minicpm5": """'<function name="' ~ name ~ '">' }}<param name="{{ k }}">""",
+    "mistral": "[TOOL_CALLS]{{ name }}[ARGS]{{ arguments }}",
+    "lfm2": "<|tool_call_start|>[{{ name }}(",
+    "gemma4": "'<|tool_call>call:' + function['name'] + '{'",
+    "hy_v3": "'<tool_call>' + name + '<tool_sep>'  <arg_key> <arg_value>",
+    "granite": "respond only with <|tool_call|> followed by a JSON list of tools used",
+    "xlam": r"""'format:\n<tool_call>\n[\n  {"name": "function_name", "arguments": {}}'""",
+    "nemotron": """'<TOOLCALL>[' }}{{ '{"name": "' + call.name""",
+    "harmony": """"<|start|>assistant to=" }}{{ "functions." + name + "<|channel|>commentary \"""",
+    "": "{# <tool_call><function= and <parameter= #}{{ message['content'] }}",
+}
+
+
+def planned(writes, model_type="mystery", engine="vllm", name="someone/model", workload="agent"):
+    m, asked = repo(model_type, page={"chat_template_jinja": SHOWS + "{{ " + writes})
+    assert asked == 0
+    plan = compile_serving_plan(
+        m, PlanRequest(model_id=name, engine_preference=engine, workload=workload), [option()])
+    assert plan["engine"] == engine
+    assert plan["parameters"]["tool_call_parser"] == plan["recipe"]["tool_call_parser"]
+    return m["template_call_form"], plan["recipe"]["tool_call_parser"], \
+        plan["recipe"]["parser_confidence"], [w for w in plan["warnings"] if "tool" in w]
+
+
+@pytest.mark.parametrize("form, vllm, sglang", [
+    ("hermes", "hermes", "hermes"), ("hermes ", "hermes", "hermes"),
+    ("qwen3_coder", "qwen3_coder", "auto"), ("glm", "glm47", "auto"),
+    ("kimi_k2", "kimi_k2", "auto"), ("minicpm5", "minicpm5", "auto"),
+    ("mistral", "mistral", "mistral"), ("lfm2", "lfm2", "auto"),
+    ("gemma4", "gemma4", "auto"), ("hy_v3", "hy_v3", "auto"),
+    ("granite", "granite", None), ("xlam", "xlam", "hermes"),
+    ("nemotron", None, None), ("harmony", None, "auto")])
+def test_a_model_of_an_unknown_family_gets_the_parser_of_its_template(form, vllm, sglang):
+    """Each of them was given vLLM's hermes parser as a guess. With any other form
+    every call arrives as plain text (Phase 391)."""
+    for engine, parser in (("vllm", vllm), ("sglang", sglang)):
+        read, chosen, how, said = planned(WRITES[form], engine=engine)
+        assert read == form.strip()
+        if parser:
+            assert (chosen, how) == (parser, "template")
+            assert len(said) == 1 and "goes by the form of the calls" in said[0]
+        else:
+            assert how == "none"
+            assert len(said) == 1 and "has no parser for the form" in said[0]
+
+
+def test_without_a_template_or_a_form_we_know_the_guess_stays_a_guess():
+    assert planned(WRITES[""])[:3] == (None, "hermes", "fallback")
+    m = meta("example-org/mystery-7b")
+    assert m["template_call_form"] is None
+
+
+def test_a_fine_tune_that_writes_other_calls_than_its_family():
+    """Hermes 3 is a llama by its config and was given Llama's parser."""
+    assert planned(WRITES["hermes"], "llama")[1:] == ("hermes", "template", [])
+    assert planned(WRITES["xlam"], "llama", "sglang")[1:3] == ("hermes", "template")
+    assert planned(WRITES["hermes"], "qwen3_5_moe")[1:3] == ("hermes", "template")
+    assert planned(WRITES["nemotron"], "llama")[2] == "none"
+    # The person only chats with it.
+    assert planned(WRITES["nemotron"], "llama", workload="chat")[3] == []
+
+
+@pytest.mark.parametrize("model_type, writes, parser", [
+    ("qwen3", "hermes", "hermes"), ("qwen3_5_moe", "qwen3_coder", "qwen3_coder"),
+    ("glm4_moe", "glm", "glm45"), ("llama", "", "llama3_json"),
+    # Families with a parser of their own, which look like another one's.
+    ("step3p5", "qwen3_coder", "step3p5"), ("granitemoehybrid", "hermes", "granite4"),
+    ("ricursive", "hermes", "ripple"), ("laguna", "glm", "poolside_v1"),
+    ("gpt_oss", "harmony", "openai"), ("k2_horizon", "minicpm5", "k2_horizon")])
+def test_a_known_family_keeps_its_parser(model_type, writes, parser):
+    name = "ibm-granite/granite-4.0-h-micro" if "granite" in model_type else "someone/model"
+    assert planned(WRITES[writes], model_type, name=name)[1:3] == (parser, "known")
+
+
+def test_llama_cpp_goes_by_the_template_itself():
+    gguf = {**meta("bartowski/Qwen_Qwen3-8B-GGUF"), "template_call_form": "nemotron"}
+    plan = compile_serving_plan(gguf, PlanRequest(model_id="someone/x-GGUF"), [option()])
+    assert plan["engine"] == "llamacpp" and plan["recipe"]["tool_call_parser"] == ""
+    assert not any("parser" in w for w in plan["warnings"])
+
+
+@pytest.mark.parametrize("model_id, model_type, vllm", [
+    ("NousResearch/Hermes-3-Llama-3.1-8B", "llama", "hermes"),
+    ("NousResearch/Hermes-2-Pro-Mistral-7B", "mistral", "hermes"),
+    ("NousResearch/Hermes-4.3-36B", "seed_oss", "hermes"),
+    ("Salesforce/Llama-xLAM-2-8b-fc-r", "llama", "xlam"),
+    ("Salesforce/xLAM-2-3b-fc-r", "qwen2", "xlam"),
+    ("ibm-granite/granite-3.3-8b-instruct", "granite", "granite")])
+def test_fine_tunes_with_their_own_calls_are_known_by_name(model_id, model_type, vllm):
+    for kind in (model_type, None):         # the Jobs page has only the name
+        recipe, known = match_recipe(model_id, kind)
+        assert (recipe.vllm_tool_parser, known) == (vllm, "known")
+        assert resolve_parsers(recipe, "vllm", model_id, kind) == (vllm, "")
+
+
+def test_hermes_4_answers_directly_and_keeps_its_answer():
+    """It is a qwen3 by its config, whose parser takes an answer without a closing
+    tag for a thought."""
+    for model_id, kind in (("NousResearch/Hermes-4-14B", "qwen3"),
+                           ("NousResearch/Hermes-4-70B", "llama")):
+        recipe, _ = match_recipe(model_id, kind)
+        assert resolve_parsers(recipe, "vllm", model_id, kind) == ("hermes", "")
 
 
 def test_llama_cpp_never_needs_the_code_from_the_repo():

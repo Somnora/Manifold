@@ -224,6 +224,24 @@ class AgentRecipe:
 # not get it there: MiniCPM-V has its own, and MiMo-V2-Flash and MiniCPM5-2B
 # get none.
 RECIPES: tuple[AgentRecipe, ...] = (
+    # Fine-tunes whose config names the model that they were made from, and that
+    # write their calls in their own way (Phase 391).
+    AgentRecipe(       # Hermes 4 answers directly unless it is asked to think
+        "hermes", model_types=("llama", "mistral", "qwen3", "seed_oss"),
+        name_aliases=("hermes-2-pro", "hermes-2-theta", "hermes-3", "hermes-4",
+                      "hermes-4.3"),
+        require_markers=("hermes-2-pro", "hermes-2-theta", "hermes-3",
+                         "hermes-4", "hermes-4.3"),
+        vllm_tool_parser="hermes", sglang_tool_parser="hermes"),
+    AgentRecipe(
+        "xlam", model_types=("llama", "qwen2"), name_aliases=("xlam-2",),
+        require_markers=("xlam-2",),
+        vllm_tool_parser="xlam", sglang_tool_parser="auto"),
+    AgentRecipe(       # 3.0 would need a chat template of vLLM's
+        "granite-3", model_types=("granite",),
+        name_aliases=("granite-3.1", "granite-3.2", "granite-3.3"),
+        require_markers=("granite-3.1", "granite-3.2", "granite-3.3"),
+        vllm_tool_parser="granite", sglang_tool_parser="auto"),
     AgentRecipe(
         "kimi_k3", model_types=("kimi_k3", "kimi_k31"),
         name_aliases=("kimi-k3", "kimi-k3.1"),
@@ -633,6 +651,31 @@ FALLBACK_RECIPE = AgentRecipe(
     note="unknown model family: the tool-call format is a guess and is "
          "unverified until the readiness probe runs")
 
+# What reads the calls of a model by the form in its chat template (Phase 391):
+# vLLM's parser and SGLang's. None: the engine has none for it. SGLang goes by
+# the template itself when it is told "auto", which does not cover the forms
+# whose parser is named here.
+_READS_FORM: dict[str, tuple[str | None, str | None]] = {
+    "hermes": ("hermes", "hermes"),
+    "mistral": ("mistral", "mistral"),
+    "qwen3_coder": ("qwen3_coder", "auto"),
+    "glm": ("glm47", "auto"),
+    "kimi_k2": ("kimi_k2", "auto"),
+    "minicpm5": ("minicpm5", "auto"),
+    "lfm2": ("lfm2", "auto"),
+    "gemma4": ("gemma4", "auto"),
+    "hy_v3": ("hy_v3", "auto"),
+    "granite": ("granite", None),
+    "xlam": ("xlam", "hermes"),         # it takes a list between the tags too
+    "nemotron": (None, None),
+    # vLLM's is for gpt-oss itself: it goes by the ids of its tokens.
+    "harmony": (None, "auto"),
+}
+# The forms that our table counts on for a family whose parser many share.
+# A family with a parser of its own keeps it, whatever its template looks like.
+_FORM_OF_PARSER = {vllm: form for form, (vllm, _) in _READS_FORM.items() if vllm} | {
+    "glm45": "glm", "llama3_json": "llama"}
+
 
 def _has_marker(name: str, marker: str) -> bool:
     """`marker` as a whole token of the lowercased model id (tokens are
@@ -645,7 +688,8 @@ def _has_marker(name: str, marker: str) -> bool:
 def match_recipe(model_id: str, model_type: str | None
                  ) -> tuple[AgentRecipe, str]:
     """(recipe, parser_confidence): "known" for a table hit, "fallback"
-    otherwise.
+    otherwise. A plan can also say "template" (its chat template decided) and
+    "none" (no parser reads this model's calls).
 
     A model type read from config.json decides on its own: a known type
     that no recipe lists is a fallback, never re-guessed from the name
@@ -724,6 +768,20 @@ def resolve_parsers(recipe: AgentRecipe, engine: str, model_id: str,
         reasoning = (recipe.vllm_reasoning_parser if engine == "vllm"
                      else recipe.sglang_reasoning_parser)
     return tool, reasoning
+
+
+def parser_of_template(model: dict, recipe: AgentRecipe, engine: str
+                       ) -> tuple[str | None, bool]:
+    """(tool parser, whether the template decides). It does for a family that we
+    do not know, and for a fine-tune that writes its calls in another form than
+    the family it says it is: Hermes 3 calls itself a llama. A parser for the
+    wrong form lets every call through as plain text."""
+    form = model.get("template_call_form")
+    ours = _FORM_OF_PARSER.get(recipe.vllm_tool_parser)
+    if engine == "llamacpp" or not form or not ours or (
+            form == ours and recipe is not FALLBACK_RECIPE):
+        return None, False
+    return _READS_FORM[form][engine != "vllm"], True
 
 
 def parsers_by_name(model_id: str) -> dict | None:
@@ -1985,7 +2043,21 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         parser_confidence = "template"
     tool, reasoning = resolve_parsers(recipe, engine, request.model_id,
                                       model.get("model_type"))
-    if parser_confidence == "fallback":
+    from_template, decides = parser_of_template(model, recipe, engine)
+    if from_template:
+        tool, parser_confidence = from_template, "template"
+    if decides and not from_template:
+        parser_confidence = "none"
+        if request.workload != "chat":
+            warnings.append(
+                f"{_ENGINE_NAMES[engine]} has no parser for the form in which this model "
+                f"writes its tool calls, so they arrive as plain text: Claude Code, Codex "
+                f"and other agents cannot work with it")
+    elif from_template and recipe is FALLBACK_RECIPE:
+        warnings.append(
+            "unknown model family: its tool-call parser goes by the form of the calls "
+            "in its chat template, and is unverified until the readiness probe runs")
+    elif parser_confidence == "fallback":
         warnings.append(FALLBACK_RECIPE.note)
     elif recipe.note:
         warnings.append(recipe.note)
@@ -2195,7 +2267,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
     memory = (best or {}).get("memory") or {}
     if memory.get("kv_basis") != "exact":
         weak += 1
-    if parser_confidence == "fallback":
+    if parser_confidence in ("fallback", "none"):
         weak += 1
     if (best or {}).get("online_fp8"):
         weak += 1      # 0.55x is a rule of thumb, not a size that was read

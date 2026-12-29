@@ -28,7 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app import distill  # noqa: E402
 from app.harness import distill_export  # noqa: E402
-from app.model_compiler import FALLBACK_RECIPE, RECIPES  # noqa: E402
+from app.model_compiler import (  # noqa: E402
+    _READS_FORM, FALLBACK_RECIPE, RECIPES)
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 
@@ -227,11 +228,14 @@ def main() -> int:
                 theirs.add("auto")
             ours = {getattr(recipe, f"{engine}_{kind}_parser")
                     for recipe in (*RECIPES, FALLBACK_RECIPE)} - {""}
+            if kind == "tool":
+                ours |= {pair[engine == "sglang"] for pair in _READS_FORM.values()} - {None}
             for name in sorted(ours - theirs):
                 families = [recipe.family for recipe in (*RECIPES, FALLBACK_RECIPE)
                             if getattr(recipe, f"{engine}_{kind}_parser") == name]
                 print(f"FAIL  {engine} {tag} has no {kind} parser {name!r}, "
-                      f"which we give to {', '.join(families)}")
+                      "which we give to "
+                      f"{', '.join(families) or 'models whose template says so'}")
             failed += len(ours - theirs)
             print(f"      {engine} {tag}: {len(ours & theirs)} of our {len(ours)} "
                   f"{kind} parser names are there")

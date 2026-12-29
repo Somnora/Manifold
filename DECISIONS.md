@@ -23265,3 +23265,33 @@ do anything. The same for Gemma 3 in MLX on this computer.
 - A helper took over its parent's way of calling tools, also on another model. It is now asked by itself when its model is another one.
 
 **Not tried** with a real server.
+
+## 2026-12-28 - Phase 391: the model's own chat template chooses the parser of its tool calls
+
+A server turns the text of a tool call into a call with a parser, and there is one for each way of writing calls. With the wrong one the server starts, and every
+call arrives as plain text. We chose the parser by the family of a model, and gave vLLM's `hermes` to every family that we do not know. I rendered one call with the
+chat templates of 315 models that agents could use, and compared it with what our parser reads.
+
+**What was wrong there**
+- Of the unknown families, 27 write another form: Kimi Linear, GLM-OCR, MiniCPM-SALA, LFM3-Omni, Granite 3.2 and 3.3, many fine-tunes, and copies whose
+  config says a type that we do not list.
+- Fine-tunes that name the model they were made from: Hermes 3 and Falcon 3 say that they are a llama and got Llama's parser.
+- The families that we know were right, all of them.
+
+**Decided**
+- The template is read already (Phase 388), so its form is read there too (`_CALL_FORMS` in hf_lookup.py), by the signs that stand in it: 13 forms. All 315 templates
+  and the 233 of Phase 389 are recognized as what they really write, or not at all.
+- It decides for an unknown family, and for a known one whose parser is one that many share (hermes, qwen3_coder, llama3_json, mistral, glm, ...) when the
+  template writes another form. A family with a parser of its own keeps it: Step 3.5 looks like Qwen3-Coder and is not quite the same.
+- vLLM is told the parser by name. SGLang reads the template itself with `auto`, but its rules (read in its code) leave out the plain Hermes form and Mistral's,
+  so it is told those two.
+- For two forms there is no parser: the `<TOOLCALL>` of Nemotron Nano v2 (NVIDIA has a file for it, which we do not load), and a copy of gpt-oss's
+  form in another model on vLLM. The plan says that before anybody pays.
+- `parser_confidence` says "template" or "none" then.
+- The Jobs page knows only the name of a model, so Hermes 2 Pro to 4.3, xLAM 2 and Granite 3.1 to 3.3 are in the table as well. Hermes 4 14B is a qwen3 by its config
+  and answers directly: with the qwen3 reasoning parser its answers would have counted as thoughts.
+
+**Not done**
+- The reasoning parser of an unknown family is still none on vLLM. Its parsers treat an answer without a closing tag differently, and a wrong choice hides the
+  answer. The gateway takes thoughts out of the text (Phases 372 to 377).
+- Not tried with a real engine; the parsers' code was read.
