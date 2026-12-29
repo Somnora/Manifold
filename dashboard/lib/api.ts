@@ -61,13 +61,14 @@ async function request<T>(
       });
     } catch {
       if (ctrl.signal.aborted) {
-        // The backend accepted the connection but did not answer in time:
-        // usually the instance's side of the call, not the backend.
+        // Connected, and no answer in time. A launch that was sent may
+        // still happen, and whoever presses the button again pays twice.
         throw new ApiError(
           0,
           `No answer after ${Math.round(timeoutMs / 1000)}s (${path}). ` +
-            "The backend is likely up but the instance is slow or " +
-            "unreachable.",
+            (method === "GET"
+              ? "Manifold, or the machine it asked, is slow."
+              : "What you asked for may still happen: look before you try again."),
         );
       }
       // Name the address it actually tried, not a hardcoded ":8000": with

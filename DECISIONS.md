@@ -23831,3 +23831,5 @@ at the question who answers there (phase 216).
 - `generate_training_config` keeps its 900 seconds. Its model may write for minutes, and the clients that wait that long
   should get the answer.
 - `manifold-agent` says the same two things. It said "cannot reach Manifold, start the backend".
+- The dashboard says after a launch or a job without an answer that it may still happen. It said that "the instance is slow",
+  also where there was no instance yet.
