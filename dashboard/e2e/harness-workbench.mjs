@@ -339,9 +339,12 @@ await page.getByRole("button", { name: /\+ New Session/i }).click();
 const newSessionHeading = page.locator("#new-session-title");
 await newSessionHeading.waitFor({ state: "visible", timeout: 10000 });
 ok(true, "+ New Session modal opens portalled on /workbench");
-ok(await takes(page.getByLabel(/Spend Cap USD/), "1.25") &&
-   !await takes(page.getByLabel(/Spend Cap USD/), "-1"),
-   "a session's spend cap can be any amount");
+ok(await takes(page.getByLabel(/GPU limit USD/), "1.25") &&
+   !await takes(page.getByLabel(/GPU limit USD/), "-1"),
+   "a session's GPU limit can be any amount");
+ok(await takes(page.getByLabel(/Token limit/), "200000") &&
+   !await takes(page.getByLabel(/Token limit/), "0"),
+   "and it can have a token limit, which bounds what a paid API bills");
 await page.keyboard.press("Escape");
 await newSessionHeading.waitFor({ state: "detached", timeout: 5000 });
 

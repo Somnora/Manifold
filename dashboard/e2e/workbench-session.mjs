@@ -260,6 +260,32 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await noAnswer.waitFor({ state: "detached" });
   ok(true, "and goes on when it answers again");
 
+  // 6c. A token limit, set on a session that is there already. Once one was
+  // reached, only the API could raise it (Phase 451).
+  const tokens = page.getByLabel("Token limit");
+  const allowed = async () => (await view()).token_budget;
+  await tokens.fill("many");
+  await tokens.press("Enter");
+  await page.getByText(/Not saved: "many" is not an amount/).waitFor();
+  await tokens.fill("5");
+  await tokens.press("Enter");
+  await until("the limit", async () => (await allowed()) === 5);
+  const askedBefore = requests.length;
+  await composer.fill("Leave it, once more");
+  await composer.press("Enter");
+  await stop.waitFor();
+  const used = squash(await stop.innerText());
+  ok(used.includes("its token limit is used up") && used.includes("Raise the limit or empty it") &&
+     requests.length === askedBefore, "a session past its token limit asks the model nothing", used);
+  await shot("6c-token-limit");
+  await tokens.fill("");
+  await tokens.press("Enter");
+  await until("no limit", async () => (await allowed()) === null);
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  await stop.waitFor({ state: "detached" });
+  await until("the reply", async () => (await view()).status === "completed");
+  ok(requests.length === askedBefore + 1, "without the limit, Resume goes on");
+
   // 7. Settings lists the folder; removing it closes the session's folder.
   await visit(page, `${base}/settings/`, "/harness/local-folders");
   const card = page.locator("#local-folders");

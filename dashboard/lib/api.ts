@@ -2251,11 +2251,20 @@ export const api = {
 
   resumeHarnessSession: (
     sessionId: string,
-    body?: { token_budget?: number; spend_limit_usd?: number },
   ) =>
     request<HarnessSessionView>(`/harness/sessions/${sessionId}/resume`, {
       method: "POST",
-      body: JSON.stringify(body ?? {}),
+      body: JSON.stringify({}),
+    }),
+
+  // What is left out stays as it is; null takes a limit away.
+  setHarnessSessionLimits: (
+    sessionId: string,
+    limits: { token_budget?: number | null; spend_limit_usd?: number | null },
+  ) =>
+    request<{ session_id: string }>(`/harness/sessions/${sessionId}/limits`, {
+      method: "PUT",
+      body: JSON.stringify(limits),
     }),
 
   forkHarnessSession: (

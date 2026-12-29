@@ -47,14 +47,14 @@ const PAUSED: Record<string, Omit<SessionStop, "tone">> = {
     next: "Send a message to go on.",
   },
   token_budget_reached: {
-    title: "Paused: it used up its token budget",
+    title: "Paused: its token limit is used up",
     detail: null,
-    next: "Going on needs a higher token_budget, set when resuming over the API.",
+    next: "Raise the limit or empty it, under Limits beside the conversation. Then Resume.",
   },
   spend_limit_reached: {
-    title: "Paused: it reached its spend limit",
+    title: "Paused: its GPU spend limit is reached",
     detail: null,
-    next: "Going on needs a higher spend_limit_usd, set when resuming over the API.",
+    next: "Raise the limit or empty it, under Limits beside the conversation. Then Resume.",
   },
   context_exhausted: {
     title: "Paused: the conversation no longer fits the model's context",

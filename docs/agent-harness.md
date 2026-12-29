@@ -60,7 +60,7 @@ The other fields, all optional:
 | `context_window` | the context window to assume. When the model server reports its own, the smaller of the two is used; with neither, 200000 for a current model of Claude, OpenAI or Gemini and `harness.default_context_window` (32768) for every other, lowered to what the server read if it is then seen to cut a prompt short |
 | `temperature` | 0 to 2. Current models of Claude, OpenAI and Gemini choose their own: it is not sent to them |
 | `tool_mode` | `auto` (default), `native` or `fallback` (tool calls written as text, for models without native tool calling). `auto` asks the model's own server whether a prompt with a tool in it is longer than one without: Gemma 3, Phi-4 and others never see the tools of a request, and get `fallback` |
-| `token_budget` | pause once this many tokens are used |
+| `token_budget` | pause once this many tokens are used. The only limit that bounds what a paid API bills |
 | `spend_limit_usd` | pause once the instances this session launched reach this cost |
 | `gated_classes` | approval classes to ADD to `harness.gated_classes` for this session (never remove). The session keeps the resulting set for its life. A fork gates its parent's set plus every class `harness.gated_classes` holds when the fork is made |
 | `mcp_servers` | external MCP servers to give it (names from `mcp_servers.json`); needs the admin role unless every server named has `"operators": true` |
@@ -127,8 +127,9 @@ keeps the prompt it was created with.
   tool call, or went round in circles. When they ended at the output limit,
   `last_error` says so; a session with a higher `max_output_tokens` helps
   then.
-- `token_budget_reached` or `spend_limit_reached`: `resume` with a higher
-  `token_budget` or `spend_limit_usd`, or it pauses again at once.
+- `token_budget_reached` or `spend_limit_reached`: raise the limit first, or it
+  pauses again at once: under Limits in the Workbench, with `/limit` in
+  `manifold-agent`, or with `PUT .../limits`. Then `resume`, or send a message.
 - `context_exhausted` (what must be kept no longer fits the context window,
   even after the rest was summarized; `last_error` has both numbers): `resume`
   tries again and pauses again if it still does not fit; fork from an earlier
@@ -253,6 +254,7 @@ another program or an MCP tool changed meanwhile.
 | `POST /harness/sessions/{id}/messages` | `{"content": ...}`. While it runs, the message steers it at the next safe point; at rest it starts a new run. Answers `{queued, started, deferred, inbox_id}`. `deferred: true` means the message waits and its run starts later: a rollback or a merge holds the workspace (the session keeps its status with `status_reason` `waiting_for_rollback`, whichever it is, and the run starts when it ends), or an interrupt is still stopping the session's run (`after_interrupt: true`; a new run starts once it has stopped). While a `cancel: true` interrupt is still stopping the run, a message gets 409. Text holding a lone UTF-16 surrogate (an unpaired escape such as `\ud83d`) gets 422, because it cannot be stored |
 | `POST /harness/sessions/{id}/interrupt` | `{"cancel": false}`. Stops the run: the reply so far is kept, a running command is killed, a pending approval expires. Ends `paused`, or `cancelled` with `cancel: true` (a plain interrupt sent while a `cancel: true` is still stopping the run does not undo the cancel). Once the stop is accepted the run starts nothing new (no model request, tool call or approval card). While the call waits (up to 30 s) the run is cancelled again every 0.1 s until it has ended, except while a rollback or a command's stop is finishing. Works while the session is running, waiting for an approval, or holding a message whose run waits for a rollback; 409 in any other state |
 | `POST /harness/sessions/{id}/resume` | `{"token_budget"?, "spend_limit_usd"?}`. Continues a paused or failed session, optionally with a new token budget or spend limit |
+| `PUT /harness/sessions/{id}/limits` | `{"token_budget"?, "spend_limit_usd"?}`. Sets, raises or (with `null`) takes away a limit, whatever the session is doing; a running one is held to it before its next model call. What is left out stays |
 | `POST /harness/sessions/{id}/fork` | `{"from_step": N, "title"?, "rollback": false}`. A new idle session with the history up to step N (moved back to the nearest complete step), sharing the same workspace and MCP servers. `"rollback": true` also puts the workspace back to how it was after that step (below). Its gated classes are the parent's plus the current `harness.gated_classes`; its sandbox is the parent's |
 | `POST /harness/sessions/{id}/rollback` | `{"checkpoint_id": ...}`. Restores the workspace (below). Without a `checkpoint_id` it undoes the newest change that is not undone yet, so each call goes one step further back; 409 when none is left. `/undo` in `manifold-agent` is this |
 | `DELETE /harness/sessions/{id}/command-allows/{allow_id}` | takes back one command allowed for the session: it asks again from its next run. Works while the session runs; a command already started is not stopped |
@@ -299,7 +301,7 @@ Who can do what:
   cards and previews, and every command, path, argument and diff. To anyone
   else, reading it (`GET`, the event feed, SSE) answers 404, the session
   list leaves it out, and its cards are hidden from Approvals. Its control
-  routes (messages, interrupt, resume, fork, rollback, command-allows)
+  routes (messages, interrupt, resume, limits, fork, rollback, command-allows)
   answer 403 to a non-admin, which does confirm that the id exists.
   This is a rule of the harness routes, not a wall around this machine.
   Whoever is at it has the dashboard's own terminal, which opens nowhere
@@ -1120,6 +1122,9 @@ One small ref per comparison, `refs/manifold/worktrees/<id>/base`, stays in
 the repository, so that the commit its results name can still be looked at.
 
 ## Budgets and limits
+
+Both limits can be given at the start (in the Workbench's form, or with
+`manifold-agent --token-limit N --gpu-limit USD`) and changed at any time.
 
 - `token_budget`: counts prompt plus completion tokens as the model server
   reports them, for every model call the session and its helpers make (the

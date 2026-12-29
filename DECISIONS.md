@@ -24380,3 +24380,19 @@ which said "No live model is serving yet".
 - The Workbench and the model comparison offer these aliases beside the served models. The comparison fills in served ones
   only: two paid models are chosen by hand.
 - The Workbench says "Looking for models..." until it knows. It said there was none.
+
+## 2026-12-29 - Phase 451: limits that somebody can set and raise
+
+**Found** after Phase 450 let sessions spend on a paid API with one click: what bounds that bill? The form's "Spend Cap USD"
+counts only the GPU machines that a session launches, and did not say so. A token budget bounds it, but neither the form nor
+`manifold-agent` had one. And a session that had reached a limit told people in the Workbench and in the terminal to raise it
+"when resuming over the API": for them it stayed paused for good.
+
+**Decided**
+- `PUT /harness/sessions/{id}/limits` sets, raises or takes away either limit at any time. The run reads its limits from the
+  database before each model call, so a running session is held to a new one. `resume` keeps its two fields for who uses them.
+- Whoever controls the session may do it, as with `resume`, which could raise them already. A helper stays under the limits
+  of the sessions above it.
+- The Workbench has both limits in the form and beside the conversation; `manifold-agent` has `--token-limit`, `--gpu-limit`
+  and `/limit`. All of them say that the dollars are for GPUs.
+- No dollar limit for a paid API. Manifold has no prices for them, and one that is made up or old would be a wrong limit.

@@ -37,6 +37,7 @@ import {
   SESSION_ALLOW_HINT,
 } from "@/lib/approvalCard";
 import { useSessionModels } from "@/lib/sessionModels";
+import { LIMITS_COVER, SessionLimits } from "@/components/SessionLimits";
 import { describeStop } from "@/lib/sessionStatus";
 
 type WorkbenchTab = "cockpit" | "evals";
@@ -369,6 +370,19 @@ export default function WorkbenchPage() {
     } catch (ex) {
       setActionErr(ex instanceof ApiError ? ex.message : String(ex));
     }
+  }
+
+  async function setLimits(
+    limits: Parameters<typeof api.setHarnessSessionLimits>[1],
+  ) {
+    if (!activeId) return;
+    setActionErr("");
+    try {
+      await api.setHarnessSessionLimits(activeId, limits);
+    } catch (ex) {
+      setActionErr(ex instanceof ApiError ? ex.message : String(ex));
+    }
+    refreshSession();
   }
 
   async function forkAt(stepIndex: number) {
@@ -1207,7 +1221,7 @@ export default function WorkbenchPage() {
                         <dd>{cacheHitPct != null ? `${cacheHitPct}%` : "—"}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="text-zinc-500">Session Spend</dt>
+                        <dt className="text-zinc-500">GPU Spend</dt>
                         <dd>
                           {session.spend_usd != null
                             ? formatMoney(session.spend_usd)
@@ -1238,17 +1252,18 @@ export default function WorkbenchPage() {
                             </dd>
                           </div>
                         )}
-                      {session.token_budget != null && (
-                        <div className="flex justify-between">
-                          <dt className="text-zinc-500">Token Budget</dt>
-                          <dd title="Covers this session and every helper it starts.">
-                            {session.token_budget.toLocaleString()}
-                          </dd>
-                        </div>
-                      )}
                     </dl>
                   )}
                 </div>
+
+                {session && (
+                  <div className="border-t border-zinc-100 pt-3">
+                    <h2 className="mb-2 font-semibold uppercase tracking-wide text-zinc-500">
+                      Limits
+                    </h2>
+                    <SessionLimits session={session} onSave={setLimits} />
+                  </div>
+                )}
 
                 {session?.tier_policy && (
                   <div className="border-t border-zinc-100 pt-3">
@@ -1460,6 +1475,7 @@ function NewSessionModal({
   const [instanceId, setInstanceId] = useState(instances[0]?.id ?? "");
   const [message, setMessage] = useState("");
   const [spendCap, setSpendCap] = useState("");
+  const [tokenCap, setTokenCap] = useState("");
   const [deepModel, setDeepModel] = useState("");
   const [swarm, setSwarm] = useState(true);
   const [mcpServers, setMcpServers] = useState<string[]>([]);
@@ -1486,6 +1502,7 @@ function NewSessionModal({
         mcp_servers: mcpServers.length ? mcpServers : undefined,
         message: message.trim() || undefined,
         spend_limit_usd: spendCap ? Number(spendCap) : undefined,
+        token_budget: tokenCap ? Number(tokenCap) : undefined,
         swarm,
         model_tier_policy: deepModel.trim()
           ? { deep_model: deepModel.trim() }
@@ -1623,7 +1640,7 @@ function NewSessionModal({
           </label>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-3 gap-3">
           <label className="space-y-1">
             <span className="font-medium text-zinc-700">Workspace</span>
             <select
@@ -1642,7 +1659,7 @@ function NewSessionModal({
           </label>
           <label className="space-y-1">
             <span className="font-medium text-zinc-700">
-              Spend Cap USD (optional)
+              GPU limit USD (optional)
             </span>
             <input
               type="number"
@@ -1653,7 +1670,21 @@ function NewSessionModal({
               className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
             />
           </label>
+          <label className="space-y-1">
+            <span className="font-medium text-zinc-700">
+              Token limit (optional)
+            </span>
+            <input
+              type="number"
+              step="1"
+              min="1"
+              value={tokenCap}
+              onChange={(e) => setTokenCap(e.target.value)}
+              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+            />
+          </label>
         </div>
+        <p className="text-[11px] text-zinc-500">{LIMITS_COVER}</p>
 
         {workspaceKind === "local" && (
           <>

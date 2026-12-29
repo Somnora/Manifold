@@ -119,7 +119,8 @@ function ForOthers({
         <span>
           Agent sessions and other programs may use {model} too, as the model{" "}
           <span className="font-mono">{through.join(", ") || name}</span>. Each step of a
-          session sends the whole conversation and is billed.
+          session sends the whole conversation and is billed; a token limit on the session
+          bounds that.
         </span>
       </label>
       {error && <p className="mt-1 break-words text-red-700">{error}</p>}

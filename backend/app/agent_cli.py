@@ -397,10 +397,10 @@ STOP_TEXT = {
     "tool_call_not_run": "Paused: {error} Send a message to let it try again, or use a "
                          "model that is better at calling tools.",
     "no_answer": "Paused: {error} Send a message to go on.",
-    "token_budget_reached": "Paused: it used up its token budget. Going on needs a higher "
-                            "token_budget, set when resuming over the API.",
-    "spend_limit_reached": "Paused: it reached its spend limit. Going on needs a higher "
-                           "spend_limit_usd, set when resuming over the API.",
+    "token_budget_reached": "Paused: {error} /limit tokens <number> raises one of this "
+                            "session; then send a message to go on.",
+    "spend_limit_reached": "Paused: {error} /limit gpu <dollars> raises one of this "
+                           "session; then send a message to go on.",
     "context_exhausted": "Paused: the conversation no longer fits the model's context "
                          "window. {error} Fork it from an earlier step to go on.",
     "access_revoked": "Paused: {error} An admin has to restore that access before it can "
@@ -421,6 +421,22 @@ def describe_stop(view: dict) -> str | None:
     return STOP_TEXT[reason].format(error=error if error.endswith(".") else error + ".")
 
 
+def read_limit(typed: str) -> dict | None:
+    """What /limit was given, as the route takes it. None: it makes no sense."""
+    words = typed.split()
+    if len(words) != 2 or words[0] not in ("tokens", "gpu"):
+        return None
+    kind, amount = words
+    field = "token_budget" if kind == "tokens" else "spend_limit_usd"
+    if amount == "off":
+        return {field: None}
+    try:
+        number = int(amount.replace(",", "")) if kind == "tokens" else float(amount.lstrip("$"))
+    except ValueError:
+        return None
+    return {field: number} if 0 < number < float("inf") else None
+
+
 def describe_tokens(view: dict) -> str:
     """The session's token count against its budget. tokens_used is the one
     total the backend keeps (prompt plus completion of every model call);
@@ -439,6 +455,8 @@ def describe_tokens(view: dict) -> str:
     text += f"; budget {budget}" if budget is not None else "; no token budget"
     if view.get("spend_usd") is not None:
         text += f"; GPU spend ${float(view['spend_usd']):.3f}"
+    if view.get("spend_limit_usd") is not None:
+        text += f" of at most ${float(view['spend_limit_usd']):.2f}"
     return text + "."
 
 
@@ -1043,6 +1061,7 @@ class AgentCLI:
         sandbox: str = "auto",
         sandbox_image: str | None = None,
         mcp_servers: list[str] | None = None,
+        limits: dict | None = None,
     ) -> dict:
         if resume_id:
             view = await self._req("GET", f"/harness/sessions/{resume_id}")
@@ -1053,6 +1072,9 @@ class AgentCLI:
                 params={"stream": "false", "after": 0, "wait_seconds": 0},
             )
             self.cursor = int(ev.get("next_after") or 0)
+            if limits:
+                await self._req("PUT", f"/harness/sessions/{self.session_id}/limits",
+                                json_body=limits)
             if view.get("status") == "paused":
                 view = await self._req("POST", f"/harness/sessions/{self.session_id}/resume", json_body={})
             if initial_message:
@@ -1095,6 +1117,7 @@ class AgentCLI:
             body["sandbox_image"] = sandbox_image
         if mcp_servers:
             body["mcp_servers"] = mcp_servers
+        body.update(limits or {})
 
         view = await self._req("POST", "/harness/sessions", json_body=body)
         self.session_id = view["id"]
@@ -1397,6 +1420,8 @@ class AgentCLI:
                 "  /undo [checkpoint_id] undo the last change (again: the one before), or go to a checkpoint\n"
                 "  /compact              show context usage and compaction status\n"
                 "  /cost                 show session token budget, cache %, and live GPU spend\n"
+                "  /limit tokens|gpu N   pause the session after N tokens, or once the GPUs it started\n"
+                "                        cost N dollars (off: no limit)\n"
                 "  /allows [revoke N]    list the commands allowed for this session, or take one back\n"
                 "  /teardown [save-here] saves the files of the session's GPU instance and ends it;\n"
                 "                        save-here copies them to the computer that runs Manifold\n"
@@ -1536,6 +1561,21 @@ class AgentCLI:
             self.ui.line(describe_account_spend(spend))
             return "continue"
 
+        if cmd == "/limit":
+            if not self.session_id:
+                self.ui.error("no active session")
+                return "continue"
+            limit = read_limit(arg)
+            if limit is None:
+                self.ui.error("usage: /limit tokens 500000, /limit gpu 5.50, or off instead "
+                              "of the number")
+                return "continue"
+            await self._req("PUT", f"/harness/sessions/{self.session_id}/limits",
+                            json_body=limit)
+            view = await self._req("GET", f"/harness/sessions/{self.session_id}")
+            self.ui.line(describe_tokens(view))
+            return "continue"
+
         if cmd == "/allows":
             if not self.session_id:
                 self.ui.error("no active session")
@@ -1632,6 +1672,7 @@ class AgentCLI:
         sandbox: str = "auto",
         sandbox_image: str | None = None,
         mcp_servers: list[str] | None = None,
+        limits: dict | None = None,
     ) -> int:
         await self.open_or_resume_session(
             model=model,
@@ -1645,6 +1686,7 @@ class AgentCLI:
             sandbox=sandbox,
             sandbox_image=sandbox_image,
             mcp_servers=mcp_servers,
+            limits=limits,
         )
         view = await self.follow_until_settled(interactive=False)
         status = view.get("status")
@@ -1687,6 +1729,7 @@ class AgentCLI:
         sandbox: str = "auto",
         sandbox_image: str | None = None,
         mcp_servers: list[str] | None = None,
+        limits: dict | None = None,
     ) -> int:
         view = await self.open_or_resume_session(
             model=model,
@@ -1699,6 +1742,7 @@ class AgentCLI:
             sandbox=sandbox,
             sandbox_image=sandbox_image,
             mcp_servers=mcp_servers,
+            limits=limits,
         )
         where = view.get("sandbox_image") or view.get("sandbox")
         self.ui.banner(
@@ -1774,6 +1818,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Docker image for those commands, such as node:22 (implies --sandbox docker)")
     p.add_argument("--mcp", action="append", metavar="NAME",
                    help="Give a new session this server of mcp_servers.json (may be repeated)")
+    p.add_argument("--token-limit", type=int, metavar="N",
+                   help="Pause the session after N tokens, its helpers' included. The only limit "
+                        "that bounds what a paid API bills")
+    p.add_argument("--gpu-limit", type=float, metavar="USD",
+                   help="Pause the session once the GPU machines it started have cost this much")
     p.add_argument("--resume", metavar="SESSION_ID", help="Resume an existing durable harness session")
     p.add_argument("-p", "--prompt", help="One-shot headless prompt (exits with truthful status code)")
     p.add_argument("--json", dest="json_mode", action="store_true", help="Emit machine-readable JSON in -p mode")
@@ -1793,6 +1842,9 @@ async def _async_main(args: argparse.Namespace) -> int:
         json_mode=bool(args.json_mode),
         use_sse=not bool(args.poll),
     )
+    limits = {field: value for field, value in (("token_budget", args.token_limit),
+                                                ("spend_limit_usd", args.gpu_limit))
+              if value is not None}
     try:
         if args.auto_gpu:
             if not args.model:
@@ -1812,6 +1864,7 @@ async def _async_main(args: argparse.Namespace) -> int:
                 sandbox=args.sandbox,
                 sandbox_image=args.sandbox_image,
                 mcp_servers=args.mcp,
+                limits=limits,
             )
         return await cli.run_repl(
             model=args.model,
@@ -1824,6 +1877,7 @@ async def _async_main(args: argparse.Namespace) -> int:
             sandbox=args.sandbox,
             sandbox_image=args.sandbox_image,
             mcp_servers=args.mcp,
+            limits=limits,
         )
     except CliHttpError as exc:
         if args.json_mode:

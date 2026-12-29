@@ -78,6 +78,10 @@ PHASE_123_ROUTES = {
     ("POST", "/harness/evals/{eval_id}/cancel"): "operator",
 }
 
+PHASE_451_ROUTES = {
+    ("PUT", "/harness/sessions/{session_id}/limits"): "operator",
+}
+
 PHASE_126_ROUTES = {
     ("DELETE", "/harness/sessions/{session_id}/command-allows/{allow_id}"): "operator",
 }
@@ -95,6 +99,7 @@ ALL_HARNESS_ROUTES = {
     **PHASE_121_ROUTES,
     **PHASE_123_ROUTES,
     **PHASE_126_ROUTES,
+    **PHASE_451_ROUTES,
     **PHASE_127_ROUTES,
 }
 

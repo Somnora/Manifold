@@ -1154,6 +1154,12 @@ class HarnessResumeRequest(RequestModel):
     spend_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
+class HarnessLimitsRequest(RequestModel):
+    """What is left out stays as it is; null takes a limit away."""
+    token_budget: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER)
+    spend_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
 class HarnessForkRequest(RequestModel):
     from_step: int = Field(ge=0)
     title: str | None = Field(default=None, max_length=200)
@@ -7312,6 +7318,19 @@ def create_app(
                 principal=current_principal(),
                 role=current_role(),
             )
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.put("/harness/sessions/{session_id}/limits")
+    async def set_harness_session_limits(session_id: str, req: HarnessLimitsRequest):
+        """Set, raise or take away a session's token_budget and
+        spend_limit_usd, whatever it is doing: a running session is held to
+        them before its next model call. One that is paused on a limit goes on
+        with POST .../resume (Phase 451)."""
+        try:
+            return harness.set_limits(
+                session_id, req.model_dump(exclude_unset=True),
+                principal=current_principal(), role=current_role())
         except HarnessError as exc:
             raise _harness_refusal(exc) from exc
 

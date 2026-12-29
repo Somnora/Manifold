@@ -2612,6 +2612,21 @@ class HarnessRuntime:
             {"session": session_id, "from_status": status, **updates}, sort_keys=True))
         return {"session_id": session_id, "status": "running", "from_status": status}
 
+    def set_limits(self, session_id: str, limits: dict, *, principal: str | None,
+                   role: str) -> dict:
+        """`limits` holds token_budget, spend_limit_usd or both; None takes one
+        away. The limits of the sessions above a helper go on counting."""
+        self._control_session(session_id, principal, role)
+        if not limits:
+            raise HarnessError(422, "send token_budget, spend_limit_usd or both")
+        _refuse_unstorable_limits(limits.get("token_budget"), limits.get("spend_limit_usd"))
+        self.db.update_harness_session(session_id, **limits)
+        self.db.record_audit(principal or "api", "harness_session_limits", json.dumps(
+            {"session": session_id, **limits}, sort_keys=True))
+        now = self.db.get_harness_session(session_id)
+        return {"session_id": session_id, "token_budget": now["token_budget"],
+                "spend_limit_usd": now["spend_limit_usd"]}
+
     # ==================================================================================
     # fork / rollback (DESIGN 11.2 + 20.12)
     # ==================================================================================

@@ -1041,6 +1041,8 @@ BASE_BODIES = {
     ("POST", "/harness/subagents/{subagent_id}/wait"): {"timeout_seconds": 1.0},
     ("POST", "/harness/subagents/{subagent_id}/integrate"): {"strategy": "apply_check"},
     ("POST", "/harness/subagents/{subagent_id}/cancel"): {"cleanup_worktree": True},
+    ("PUT", "/harness/sessions/{session_id}/limits"): {
+        "token_budget": 100000, "spend_limit_usd": 2.5},
     ("PUT", "/harness/sessions/{session_id}/tier-policy"): {
         "deep_model": "cloud-70b", "auto_escalate_after_failures": 2,
         "max_escalations": 5, "require_approval": False},
