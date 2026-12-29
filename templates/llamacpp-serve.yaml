@@ -25,7 +25,7 @@ secret_env: [HF_TOKEN]
 command: >
   -c 'set -eu
 
-  model="$1"; ctx="$2"; parallel="$3"; port="$4"; cache="$5"; ngl="$6"; fa="$7"; alias="$8"
+  model="$1"; ctx="$2"; parallel="$3"; port="$4"; cache="$5"; ngl="$6"; fa="$7"; alias="$8"; embeddings="$9"
 
   case "$model" in
     *..*) echo "manifold: model path may not contain .." >&2; exit 64 ;;
@@ -49,10 +49,14 @@ command: >
 
   if [ -n "$alias" ]; then set -- "$@" --alias "$alias"; fi
 
+  case "$embeddings" in
+    [Tt]rue) set -- "$@" --embeddings --batch-size "$((ctx / parallel))" --ubatch-size "$((ctx / parallel))" ;;
+  esac
+
   echo "manifold: launching llama-server -> $*"
 
   exec "$@"
-  ' llamacpp-serve {{model}} {{ctx_size}} {{parallel}} {{port}} {{cache_type}} {{n_gpu_layers}} {{flash_attn}} {{alias}}
+  ' llamacpp-serve {{model}} {{ctx_size}} {{parallel}} {{port}} {{cache_type}} {{n_gpu_layers}} {{flash_attn}} {{alias}} {{embeddings}}
 
 parameters:
   - name: model
@@ -86,6 +90,10 @@ parameters:
     type: string
     default: ""
     description: Name the API reports in /v1/models (empty = the file name).
+  - name: embeddings
+    type: boolean
+    default: false
+    description: For an embedding model. The server then answers at /v1/embeddings, and no longer to a chat.
 
 volumes:
   # llama-server's -hf download cache. Persistent when the box has a

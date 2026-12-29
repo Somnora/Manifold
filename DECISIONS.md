@@ -23391,3 +23391,26 @@ been paid for. Of the 1,000 most downloaded GGUF repos that were 123, and of the
 detect config format" there (read in its source, not run).
 
 **Left:** a repo that holds only a draft model (DFlash) or steering vectors is still planned as if it were the model.
+
+## 2026-12-29 - Phase 397: an embedding model is started as one
+
+`docs/openai-proxy.md` asks `BAAI/bge-m3` for embeddings, and Manifold could not deploy it: the repo has no safetensors, so its size was unknown. Others were planned like a chat model:
+- llama.cpp answers `/v1/embeddings` with 501 unless it is started with `--embeddings`, and it answers a text of more than 512 tokens with 500 unless its batch is as long as the text.
+- vLLM got `--enable-prefix-caching`. For a model that reads a text in both directions it says that this "may cause the engine to crash or produce incorrect outputs".
+- vLLM got the length in config.json. `all-MiniLM-L6-v2` has 512 there and 256 in the file that vLLM goes by, and vLLM does not start with more than that.
+
+**Decided**
+- What a model gives (text, embeddings, scores, drafts) is read from the repo by vLLM's own signs: `modules.json`, or the name of the architecture. The name alone is not enough, because
+  `ChatGLMModel` chats, so HuggingFace's task has to agree. For a GGUF file it is the kind of model, the task, or "embed" in the repo's name (Qwen3-Embedding names nothing else).
+- vLLM gets `--max-model-len -1`, which is "as long as the model takes". No prefix caching, no fp8 cache, no reasoning parser. SGLang is not planned: it needs a switch of its own.
+- `llamacpp-serve` has a new parameter `embeddings`. It sets the switch and a batch as long as a slot.
+- A reranker or classifier is planned on vLLM with a note that the gateway does not pass on `/score` and `/classify`. On llama.cpp it is refused.
+- A draft model (DFlash, DSpark, Eagle) is refused by itself, with the name of the parameter where it belongs.
+- Repos that have only `pytorch_model.bin` files are counted by the size of those.
+- `parsers_by_name` says nothing for a name with "embed" or "rerank": it asked for a reasoning parser for Qwen3-Embedding.
+
+**Checked** with the real llama.cpp 1.1.1 on the CPU: started with exactly what the plan and the template make of `nomic-embed-text-v1.5-GGUF`, it gives vectors for a text of 1,502 tokens. The longer
+batch takes up to 1.9 GB of buffers (Qwen3-Embedding-8B), of which the plan counts 1.5; the 5 percent of the card that a plan leaves free cover the rest. vLLM's behaviour is read in the source of
+0.36.0, not run.
+
+**Left:** the server still appears among the models to chat with, where it answers with an error. The llama.cpp that Manifold runs on this computer does not get the switch.

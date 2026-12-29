@@ -526,6 +526,9 @@ with `--enable-prompt-tokens-details`, and SGLang with
 - **Errors** come back in the envelope of the protocol you spoke. A model
   that is still loading is a `503` with `Retry-After`.
 - **Legacy completions** (`/v1/completions`) are not served.
-- **Embeddings** need a server that serves them. A vLLM chat server does
-  not; run an embedding model (`vllm serve <model> --runner pooling`) or
-  use a local engine.
+- **Embeddings** need a server that serves them. A chat server does not.
+  Deploy an embedding model such as `BAAI/bge-m3` like any other: Manifold
+  sees what it is and starts vLLM, or llama.cpp for a GGUF file, the way
+  such a model needs it. If you queue `llamacpp-serve` yourself, set
+  `embeddings` to true. A local engine works too. Rerankers and classifiers
+  are not passed on by the gateway.

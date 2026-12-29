@@ -206,7 +206,11 @@ _OTHER_TASKS = {
         "image-to-image", "image-text-to-image", "unconditional-image-generation",
         "text-to-video", "image-to-video", "image-text-to-video", "video-to-video",
         "text-to-speech", "text-to-audio", "audio-to-audio", "audio-classification",
-        "voice-activity-detection", "text-to-3d", "image-to-3d"), "")}
+        "voice-activity-detection", "text-to-3d", "image-to-3d", "image-classification",
+        "zero-shot-image-classification", "image-feature-extraction", "object-detection",
+        "zero-shot-object-detection", "image-segmentation", "mask-generation",
+        "depth-estimation", "keypoint-detection", "time-series-forecasting",
+        "tabular-classification", "tabular-regression", "robotics"), "")}
 
 _KV_DTYPE_BYTES = {
     "auto": 2.0, "bf16": 2.0, "fp16": 2.0, "f16": 2.0,
@@ -689,6 +693,8 @@ FALLBACK_RECIPE = AgentRecipe(
     note="unknown model family: the tool-call format is a guess and is "
          "unverified until the readiness probe runs")
 
+_NO_CHAT = AgentRecipe("embeddings or scores")      # needs no parser at all (Phase 397)
+
 # What reads the calls of a model by the form in its chat template (Phase 391):
 # vLLM's parser and SGLang's. None: the engine has none for it. SGLang goes by
 # the template itself when it is told "auto", which does not cover the forms
@@ -827,7 +833,8 @@ def parsers_by_name(model_id: str) -> dict | None:
     alone. None when the name says nothing: another family, or a path to
     somebody's own model."""
     recipe, known = match_recipe(model_id, None)
-    if known != "known" or model_id.startswith("/"):
+    if known != "known" or model_id.startswith("/") or re.search(
+            r"(?i)embed|rerank", model_id):         # Qwen3-Embedding is no Qwen3 to talk to
         return None
     return {engine: dict(zip(("tool_call_parser", "reasoning_parser"),
                              resolve_parsers(recipe, engine, model_id, None)))
@@ -1505,7 +1512,14 @@ def cannot_load(model: dict, engine: str) -> str | None:
     it can, and when nobody can tell: a new kind of language model is no reason,
     because llama.cpp learns one every week and our list is older."""
     name, task, form = model.get("model_id"), model.get("task"), model.get("repo_form")
-    if engine == "llamacpp":
+    if model.get("gives") == "drafts":
+        return (f"{name} cannot be served by itself: it is a draft model, which only "
+                f"speeds up another one. Serve that model, and name this one as its "
+                f"speculative_model")
+    if engine == "llamacpp" and model.get("gives") == "scores":
+        why = ("it gives scores, and Manifold starts llama.cpp for text and for "
+               "embeddings only")
+    elif engine == "llamacpp":
         kind = model.get("gguf_architecture")
         if kind is None or kind in LLAMACPP_HAS or task not in _OTHER_TASKS:
             return None
@@ -1521,6 +1535,10 @@ def cannot_load(model: dict, engine: str) -> str | None:
         why = (f"{_ENGINE_NAMES[engine]} starts from a config.json, and this repo has none"
                + (": it is a pipeline for the diffusers library" if form == "diffusers"
                   else ""))
+    elif (task in _OTHER_TASKS and model.get("config_available")
+            and not model.get("architectures")):
+        why = (f"HuggingFace lists it under {task}, and its config.json names no "
+               f"architecture, as {_ENGINE_NAMES[engine]} needs")
     else:
         return None
     job = _OTHER_TASKS.get(task)
@@ -1554,6 +1572,10 @@ def select_engine(model: dict, request: PlanRequest
                         "none; planned on vLLM instead")
         return "vllm", warnings
     mt = (model.get("model_type") or "").lower()
+    if model.get("gives") in ("embeddings", "scores"):
+        if pref == "sglang":
+            warnings.append("Manifold starts SGLang for text only; planned on vLLM instead")
+        return "vllm", warnings
     if pref in ("vllm", "sglang"):
         if engine_has(pref, mt) is False:
             warnings.append(f"{_ENGINE_NAMES[pref]} has no code for model type "
@@ -1878,14 +1900,16 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
 
     mem = budget(target, kv_dtype)
     smaller = {"auto": "fp8", "f16": "q8_0"}.get(kv_dtype)
-    if (mem["verdict"] in ("no", "tight") and smaller
+    vectors = model.get("gives") in ("embeddings", "scores")
+    if (mem["verdict"] in ("no", "tight") and smaller and not vectors
             and (engine == "llamacpp" or arch in FP8_KV_ARCHES)):
         alt = budget(target, smaller)
         if _VERDICT_RANK[alt["verdict"]] < _VERDICT_RANK[mem["verdict"]]:
             mem, kv_dtype = alt, smaller
             notes.append(f"KV cache in {smaller} to make room")
     context, lowered_from = target, None
-    floor = MIN_AGENT_CONTEXT if request.workload != "chat" else 4096
+    floor = (512 if vectors else
+             MIN_AGENT_CONTEXT if request.workload != "chat" else 4096)
     if (mem["verdict"] == "no" and mem["max_safe_context"]
             and mem["max_safe_context"] >= floor):
         lowered_from, context = target, mem["max_safe_context"]
@@ -2024,6 +2048,7 @@ def _parameters(engine: str, model: dict, request: PlanRequest,
             "n_gpu_layers": 999,
             "flash_attn": "auto",
             "alias": "",
+            "embeddings": model.get("gives") == "embeddings",
         }
     if (fit.get("nodes") or 1) > 1:
         # Phase 118: vllm-cluster / sglang-cluster. The per-node facts
@@ -2070,6 +2095,10 @@ def _parameters(engine: str, model: dict, request: PlanRequest,
             # bfloat16; modern HF configs default to torch_dtype=bfloat16 and
             # vLLM refuses to boot unless --dtype half is passed.
             extra.append("--dtype half")
+        if model.get("gives") in ("embeddings", "scores"):
+            # -1: as long as the model takes, which vLLM reads in more files than
+            # we do. One token more than that, and it does not start.
+            common["max_context"] = -1
         if fit["gpu_memory_utilization"] is not None:
             # A busy box: vLLM's default 0.90 of the WHOLE card is more
             # than is free, and it refuses to start. On the template's
@@ -2130,6 +2159,10 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         warnings.append(f"model metadata unavailable: {model['error']}")
     engine, engine_warnings = select_engine(model, request)
     warnings += engine_warnings
+    # A model that gives embeddings or scores has no conversation to keep (Phase 397).
+    vectors = model.get("gives") in ("embeddings", "scores")
+    if vectors and engine == "vllm" and not request.max_num_seqs:
+        concurrency = 1                     # one text of full length; shorter ones share
     template = ENGINE_TEMPLATES[engine]
     # Phase 118: a cluster (one option of `nodes` > 1 machines) is served
     # by the cluster templates, tensor parallel inside a node and pipeline
@@ -2152,9 +2185,17 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                                              model.get("model_type"))
     if engine == "llamacpp":
         parser_confidence = "template"
+    if vectors:
+        recipe, parser_confidence = _NO_CHAT, "not needed"
+        warnings.append(
+            "this is an embedding model: it answers at /v1/embeddings and cannot chat"
+            if model["gives"] == "embeddings" else
+            "this model gives scores and no text: its server answers at /score or "
+            "/classify on the machine itself, and Manifold's gateway passes on neither")
     tool, reasoning = resolve_parsers(recipe, engine, request.model_id,
                                       model.get("model_type"))
-    from_template, decides = parser_of_template(model, recipe, engine)
+    from_template, decides = ((None, False) if vectors else
+                              parser_of_template(model, recipe, engine))
     if from_template:
         tool, parser_confidence = from_template, "template"
     if decides and not from_template:
@@ -2174,7 +2215,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         warnings.append(FALLBACK_RECIPE.note)
     elif recipe.note:
         warnings.append(recipe.note)
-    shown = sees_tools(model, recipe, engine)
+    shown = None if vectors else sees_tools(model, recipe, engine)
     if shown is False and request.workload != "chat":
         warnings.append(
             "this model never sees the tools of a request, because its chat template "
@@ -2202,17 +2243,19 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                         "HuggingFace first")
 
     max_pos = model.get("max_position_embeddings")
-    target = int(request.target_context or profile.target_context)
+    target = int(request.target_context or (
+        WORKLOADS["chat"] if vectors else profile).target_context)
     if max_pos and target > max_pos:
-        warnings.append(f"target context {target} exceeds the model's "
-                        f"max_position_embeddings ({max_pos}); capped")
+        if not vectors:                     # hardly one of those takes 8,192
+            warnings.append(f"target context {target} exceeds the model's "
+                            f"max_position_embeddings ({max_pos}); capped")
         target = max_pos
 
     weights_gb, weights_basis, gguf, weights_warnings, weights_from_name = \
         _weights(model, request, engine)
     warnings += weights_warnings
     prefix = request.prefix_caching
-    prefix_on = prefix != "off"
+    prefix_on = prefix != "off" and not vectors
 
     # Only a size that was read; a guess refuses no machine.
     download_gb = weights_gb if str(weights_basis).startswith("exact") else None
@@ -2434,7 +2477,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         "model": {k: model.get(k) for k in (
             "source", "reachable", "error", "refused", "hf_commit_sha", "gated",
             "params_b", "weights_gb", "weights_basis", "architectures",
-            "model_type", "is_gguf", "quantization_config",
+            "model_type", "gives", "task", "is_gguf", "quantization_config",
             "max_position_embeddings", "num_hidden_layers",
             "num_attention_heads", "num_key_value_heads", "head_dim",
             "num_local_experts", "num_experts_per_tok", "custom_code",

@@ -11,8 +11,13 @@ falls back to the name parse. A preflight must never become a wall."""
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import logging
 import math
+import re
+import time
+from typing import Any, Awaitable, Callable
 
 import httpx
 
@@ -114,6 +119,57 @@ def _repo_form(names: list[str]) -> str:
             "adapter" if "adapter_config.json" in names else "no config")
 
 
+_DRAFTS = re.compile(r"(?i)draft|d-?spark|dspine|d-?flash|eagle|medusa|speculator|mtp|"
+                     r"assistant(model|forcausallm)|xpress|dfly")
+_SCORES = ("Classification", "ClassificationModel", "RewardModel", "ForRewardModeling")
+_EMBEDS = ("feature-extraction", "sentence-similarity")
+_ENCODERS = ("bert", "gemma-embedding", "llama-embed", "t5encoder")     # parts of llama.cpp's names
+
+
+def _gives(repo: str, api: dict, names: list[str], architecture: str) -> str | None:
+    """What comes out of the model: "text", "embeddings", "scores" (a classifier, a
+    reranker) or "drafts" (it only speeds up another model). None when nothing says.
+
+    vLLM decides it the same way: a modules.json, the file of the
+    sentence-transformers library, means embeddings, and so does the name of the
+    architecture (Phase 397)."""
+    task = api.get("pipeline_tag")
+    if _is_gguf(names):
+        kind = str((api.get("gguf") or {}).get("architecture") or "")
+        models = [group["files"][0] for group in _group_gguf(api["siblings"])]
+        if _DRAFTS.search(kind) and all(_DRAFTS.search(name) for name in models):
+            return "drafts"
+        if task == "text-ranking" or "rerank" in repo.lower():
+            return "scores"
+        if (task in _EMBEDS or any(part in kind for part in _ENCODERS)
+                or "embed" in repo.lower()):
+            return "embeddings"
+        return "text" if kind else None
+    if _DRAFTS.search(architecture) and not architecture.endswith("ConditionalGeneration"):
+        return "drafts"
+    if task == "text-ranking" or architecture.endswith(_SCORES):
+        return "scores"
+    if "modules.json" in names or (task in _EMBEDS and architecture.endswith("Model")):
+        return "embeddings"
+    return "text" if architecture else None
+
+
+async def _read_text_limit(fetch: Fetch, base: str, repo: str, api: dict,
+                           headers: dict) -> None:
+    """Put the longest text of a sentence-transformers model into `api`. It can be
+    shorter than the config says, and vLLM goes by it."""
+    name = "sentence_bert_config.json"
+    if not any(s.get("rfilename") == name for s in api.get("siblings") or []):
+        return
+    try:
+        status, said = await fetch(
+            f"{base}/{repo}/resolve/{_revision(api)}/{name}", headers)
+        if status < 400:
+            api["text_limit"] = int(said["max_seq_length"])
+    except Exception:   # noqa: BLE001 - the config's own limit is shown then
+        logger.debug("%s of %s not read", name, repo, exc_info=True)
+
+
 def _published_bytes(api: dict) -> int | None:
     """The size of the weight files that vLLM loads (Phase 383): Mistral's
     consolidated ones where there are any, else those that the index names, and
@@ -196,11 +252,6 @@ async def lookup_weights_gb(model_id: str, token: str = "") -> dict | None:
 # without its provenance. A miss is never filled with a plausible default:
 # the compiler decides what an unknown means, and says so.
 
-import copy
-import hashlib
-import re
-import time
-from typing import Any, Awaitable, Callable
 
 HF_BASE = "https://huggingface.co"
 INSPECT_TTL_SECONDS = 600.0          # metadata barely moves in ten minutes
@@ -409,6 +460,7 @@ def empty_metadata(model_id: str, source: str, *,
         "gguf_architecture": None,    # llama.cpp's name for the kind; "": none in the file
         "task": None,                 # what it is for, in HuggingFace's words
         "repo_form": None,            # what an engine finds there: _repo_form
+        "gives": None,                # text, embeddings, scores or drafts: _gives
         "hf_commit_sha": None,
         "custom_code": None,          # the repo brings Python for its model
         "custom_tokenizer": None,     # and for its tokenizer
@@ -869,6 +921,10 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
                 and isinstance(gguf.get("context_length"), int)):
             meta["max_position_embeddings"] = gguf["context_length"]
 
+    meta["gives"] = _gives(model_id, api, names, (meta["architectures"] or [""])[0])
+    if api.get("text_limit"):
+        meta["max_position_embeddings"] = api["text_limit"]
+
     # -- size --
     method = (meta["quantization_config"] or {}).get("method")
     if meta["is_gguf"]:         # what is counted there is not the model
@@ -883,6 +939,12 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     if published and not per_dtype:         # Mistral's own files, for example
         meta["weights_gb"] = round(published / 1e9, 2)
         meta["weights_basis"] = "exact: size of the safetensors files"
+    elif not per_dtype and not any(name.endswith(".safetensors") for name in names):
+        older = [s.get("size") for s in api.get("siblings") or []
+                 if re.fullmatch(r"pytorch_model.*\.bin", str(s.get("rfilename")))]
+        if older and all(older):
+            meta["weights_gb"] = round(sum(older) / 1e9, 2)
+            meta["weights_basis"] = "exact: size of the pytorch_model.bin files"
     if per_dtype:
         try:
             nbytes = sum(_DTYPE_BYTES.get(str(d).upper(), 0.0) * int(n)
@@ -1073,6 +1135,7 @@ class ModelInspector:
             return unknown, True
         revision = _revision(api)
         await _read_index(self._fetch, self._base, repo, api, headers)
+        await _read_text_limit(self._fetch, self._base, repo, api, headers)
         config, note, refused, made_from = None, None, None, None
         retry_soon = _index_decides(api) and not api.get("indexed_files")
         try:
