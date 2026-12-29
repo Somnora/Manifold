@@ -23557,3 +23557,20 @@ Not tried with a real vLLM on a GPU.
 **Alternatives:** refusing the job beside such a server. A small scorecard on the CPU is what people had to ask for by hand. All answers of the student first and the judge afterwards: the judge would have to be served in between.
 
 Checked against the source of transformers 5.27.1 and PyTorch; not tried with a real model or a GPU.
+
+## 2026-12-29 - Phase 408: a job may stop the server that is in its way
+
+Since Phase 406 a training waits while a server keeps all GPU memory of its machine. The chain that the distill guide builds (generate, judge, train, merge) then stands still at the training until somebody stops the teacher. Overnight nobody does, and the idle timeout ends the machine with the jobs that wait there.
+
+**Decided**
+- `POST /tasks` takes `stop_server`, `run_job` has it, and the job form a box to tick. When it is the job's turn and a server on its machine leaves it no memory, Manifold stops that server and starts the job.
+- It is off unless somebody asks for it, for one job on one named machine. It is refused where it could not count: without `target_instance_id`, for a server, and for a job that needs no GPU memory of its own.
+- The server is stopped the way a person stops it (`cancel_task`), so one that somebody else started stays, and the job says whose it is. The server's log names the job that it was stopped for.
+- Not while another job asks the server, running or queued, unless that job comes after this one: it would wait for this one.
+- Not on a guess: only when the server answers and the machine said that too little memory is free. One that is still loading is left alone until then.
+- A stop that failed is tried again after a minute, and the reason stands on the job.
+- Who chats with the model through the gateway is not asked. The box says so.
+
+**Alternatives:** stopping such a server for every job. It may be somebody's only model. A server that stops itself after the jobs that ask it: which jobs those are is only known once all are queued, and a server queued for chatting would need the opposite. The idle timeout does that already, for the whole machine.
+
+`stop_server` is not part of a run capsule: running one again never stops a server.

@@ -588,6 +588,7 @@ def storage_plan(template: JobTemplate, filesystem: str | None) -> tuple[str, st
 GROUP_HOLD_SECONDS = 30.0
 # How often a job without its log stream is asked about on its box.
 LOOK_AGAIN_SECONDS = 5.0
+STOP_AGAIN_SECONDS = 60.0       # after a server was to be stopped and still runs
 LOOK_AT_GPUS_SECONDS = 60.0     # how often a waiting job has a machine asked, and
 LOOK_AT_GPUS_TIMEOUT = 10.0     # how long all others wait for the answer
 
@@ -1409,6 +1410,10 @@ class Dispatcher:
         # {task: (when, GB)}: what a server that takes all GPU memory has left on its
         # machine, None while it is loading (_look_at_the_gpus).
         self._gpu_left: dict[str, tuple[float, float | None]] = {}
+        # Servers that leave no memory for a job that may stop them: {server: job},
+        # and {server: (when it was tried, why it did not work)}.
+        self._in_the_way: dict[str, dict] = {}
+        self._stops: dict[str, tuple[float, str]] = {}
         # Agent-readiness probe results (Phase 115): task_id -> the probe's
         # verdict, and the probe tasks still in flight. Dropped when the
         # model stops answering (a restarted server is re-verified) and when
@@ -2004,6 +2009,7 @@ class Dispatcher:
         # /v1/models reads, and a dead server must drop off it now.
         self._readiness.pop(task_id, None)
         self._gpu_left.pop(task_id, None)
+        self._stops.pop(task_id, None)
         self._drop_agent_probe(task_id)
 
         if task_id in self._cancel_requested:
@@ -2917,6 +2923,43 @@ class Dispatcher:
                 looks.append(look(task, iid, conn))
         await asyncio.gather(*looks)
 
+    def _stopped_for(self, task: dict, server: dict, iid: str, queued: list[dict]) -> str:
+        """Note that `server` is to be stopped for `task`, which was queued with
+        stop_server, and say how far that is. Not while another job asks it, other
+        than those that come after `task` (Phase 408)."""
+        after = {task["id"]}
+        for _ in queued:
+            after |= {job["id"] for job in queued if after & set(job["depends_on"])}
+        slots = self._server_slots(server)
+        for job in [*self.db.running_tasks(), *queued]:
+            if (job["id"] not in after and self._model_slot(job) in slots
+                    and iid == (job.get("instance_id") or job.get("target_instance_id") or iid)):
+                return f"{iid} runs {_job(server)}, which is stopped for it after {_job(job)}"
+        self._in_the_way[server["id"]] = task
+        _, why_not = self._stops.get(server["id"], (0.0, ""))
+        return (f"{iid} runs {_job(server)}, which could not be stopped for it: {why_not}"
+                if why_not else f"{_job(server)} on {iid} is being stopped for it")
+
+    def _make_room(self) -> None:
+        """Stop the servers that _stopped_for noted, once a minute if need be."""
+        for server_id, task in self._in_the_way.items():
+            tried, why_not = self._stops.get(server_id, (float("-inf"), ""))
+            if self._clock() - tried >= STOP_AGAIN_SECONDS:
+                self._stops[server_id] = (self._clock(), why_not)
+                self._spawn(self._stop_server(server_id, task))
+
+    async def _stop_server(self, server_id: str, task: dict) -> None:
+        why = f"{_job(task)} needs its GPU memory and was queued with stop_server"
+        why_not = ""
+        try:
+            await self.cancel_task(server_id, caller=task.get("created_by"), why=why)
+            self.queue.append_log(task["id"], f"[manifold] stopped job {server_id} for "
+                                              f"its GPU memory")
+        except (LaunchRejected, TerminationRefused) as exc:
+            why_not = str(exc)
+        if server_id in self._stops:        # it has not ended yet
+            self._stops[server_id] = (self._clock(), why_not)
+
     def _server_port(self, task: dict) -> int:
         slot = next(iter(self._server_slots(task)))
         return int(slot.removeprefix("port:"))
@@ -3128,6 +3171,7 @@ class Dispatcher:
         here, where it is decided, or the two would drift apart.
         """
         self._waiting = waiting = {}
+        self._in_the_way = {}
         queued = self.db.queued_tasks()
         if not queued:
             return []
@@ -3162,6 +3206,8 @@ class Dispatcher:
             # nvidia-smi shows 22.5 GB on a card that is sold with 24.
             if left is not None and left >= 0.9 * needed:
                 return None
+            if task["stop_server"] and left is not None:
+                return self._stopped_for(task, takes[iid], iid, queued)
             return (f"{iid} runs {_job(takes[iid])}, which takes all GPU memory there, "
                     f"and this job needs {needed:g} GB. It starts when that server is "
                     f"stopped")
@@ -3612,6 +3658,7 @@ class Dispatcher:
                 await self._look_at_models()
                 await self._look_at_the_gpus()
                 self._dispatch_once()
+                self._make_room()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -6420,7 +6467,7 @@ class Dispatcher:
         return launch if launch and launch["status"] in LIVE_LAUNCH_STATUSES else None
 
     async def cancel_task(self, task_id: str, *, caller: str | None = None,
-                          confirm_owner: str = "") -> dict:
+                          confirm_owner: str = "", why: str = "") -> dict:
         """Cancel any job, in any pre-terminal state. One that somebody else
         started only for a `caller` who names them, as with a machine
         (Orchestrator.terminate; Phase 252).
@@ -6485,10 +6532,11 @@ class Dispatcher:
             self._cancel_requested.discard(task_id)
             raise LaunchRejected(
                 502, f"could not stop the container on {instance_id}: {exc}")
-        self.queue.append_log(task_id, "[manifold] stop requested by user")
+        self.queue.append_log(task_id, f"[manifold] {why or 'stop requested by user'}")
         self.db.record_audit(
             actor, "task_cancelled",
-            f"{task_id} on {instance_id}: container stopped by user")
+            f"{task_id} on {instance_id}: container stopped"
+            + (f": {why}" if why else " by user"))
         return {"cancelled": task_id}
 
     async def cancel_auto_managed(self, task_id: str, *,

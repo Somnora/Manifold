@@ -1271,28 +1271,31 @@ async def list_templates(name: str = "", note: str = "") -> dict:
 async def run_job(template: str, parameters: dict, note: str = "",
                   target_instance_id: str = "",
                   depends_on: list[str] | None = None,
+                  stop_server: bool = False,
                   code_revision: str = "",
                   input_artifacts: list[dict] | None = None,
                   auto_manage: bool = False, instance_type: str = "",
                   region: str = "", filesystem: str = "",
                   provider: str = "") -> dict:
     """Enqueue a job from a template; its parameters are checked at once. It
-    runs on target_instance_id, or without one on the first free instance
-    (never a cluster's node). While it is queued, get_job_status says why.
+    runs on target_instance_id, or else on the first free instance (never a
+    cluster's node). get_job_status says why it is still queued.
 
     auto_manage=true launches a GPU only for this job, saves its files and
-    terminates it when the job ends. Copy instance_type, region, filesystem
-    and provider from a target of list_launch_options that has a filesystem.
+    terminates it. Copy instance_type, region, filesystem and provider from
+    a target of list_launch_options with a filesystem.
 
-    depends_on: ids of earlier jobs. It waits until ALL of them succeed and
-    is 'skipped' if one fails. They must exist and may not be servers (a
-    server never exits; to run a batch job against a live server, just run
-    it: both share the instance)."""
+    depends_on: ids of earlier jobs. It waits until ALL succeed and is
+    'skipped' if one fails. No servers: they never exit; a job that asks
+    one runs beside it. stop_server=true stops the one on
+    target_instance_id if it leaves this job no GPU memory."""
     body: dict = {"template": template, "parameters": parameters}
     if target_instance_id:
         body["target_instance_id"] = target_instance_id
     if depends_on:
         body["depends_on"] = depends_on
+    if stop_server:
+        body["stop_server"] = True
     machine = {"auto_manage": auto_manage, "gpu_type": instance_type, "region": region,
                "filesystem": filesystem, "provider": provider}
     body |= {key: value for key, value in machine.items() if value}
@@ -1303,7 +1306,7 @@ async def run_job(template: str, parameters: dict, note: str = "",
     return await _call(
         "run_job", "POST", "/tasks",
         note=note, args={"template": template, "parameters": parameters,
-                         **{k: body[k] for k in ("target_instance_id", "depends_on", *machine)
+                         **{k: body[k] for k in ("target_instance_id", "depends_on", "stop_server", *machine)
                             if k in body}},
         body=body,
     )

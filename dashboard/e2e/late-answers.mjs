@@ -633,6 +633,47 @@ async function jobOnItsOwnMachine() {
   await page.close();
 }
 
+// The box that lets a training stop the server in its way: for a job that needs
+// the GPU, on a machine that was chosen, and only for the one job.
+async function stopTheServer() {
+  const page = await newPage();
+  await page.route(`${BASE}/instances`, (route) => route.fulfill({ json: { instances: [{
+    id: "box-1", name: "box", status: "active", connection_state: "connected", region: "r1",
+    instance_type: "gpu_1x_a10", gpu_description: "A10", ip: null, hourly_rate_cents: 100,
+  }] } }));
+  const sent = [];
+  await page.route(`${BASE}/tasks`, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { task: { id: "t1", template: "x" } } });
+  });
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  const template = page.locator("select", { has: page.locator('option[value="gpu-smoke"]') }).first();
+  await template.selectOption("axolotl-finetune");
+  await page.getByLabel(/^config_path/).first().fill("c.yaml");
+  const box = page.getByLabel(/^Stop a model server there/);
+  const runOn = page.locator("label", { hasText: /^Run on/ }).locator("select");
+  await runOn.waitFor();
+  const before = await box.count();
+  await runOn.selectOption("box-1");
+  ok(before === 0 && await until(async () => (await box.count()) === 1),
+     "a training on a chosen machine may stop the server there");
+  const queue = async () => {
+    const had = sent.length;
+    await page.getByRole("button", { name: /^Queue/ }).click();
+    await until(() => sent.length > had);
+    return sent.at(-1)?.stop_server;
+  };
+  await box.check();
+  const first = await queue();
+  await until(async () => !(await box.isChecked()));
+  const second = await queue();
+  ok(first === true && second === undefined, `it counts for one job (${first}, then ${second})`);
+  await template.selectOption("vllm-serve");
+  ok(await until(async () => (await box.count()) === 0), "a server is not offered it");
+  await page.close();
+}
+
 // Google asks more in some regions: the form shows the price of the chosen one.
 async function regionalPrice() {
   const page = await newPage();
@@ -695,7 +736,7 @@ async function presetOfAModel() {
   await page.close();
 }
 
-const checks = [presetOfAModel, deployWizard, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+const checks = [presetOfAModel, deployWizard, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, launchForm, launchChoices, regionalPrice, stopTheServer, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

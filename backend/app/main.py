@@ -141,7 +141,7 @@ from .image_checker import MockImageChecker, RealImageChecker
 from .storage import MockStorage, S3AdapterStorage, StorageClient
 from .strict_yaml import yes_or_no
 from .task_queue import SQLiteTaskQueue
-from .templates import (AUTOPILOT_AUTHOR, load_templates, model_port,
+from .templates import (AUTOPILOT_AUTHOR, gpu_memory_needed, load_templates, model_port,
                         parse_template)
 from .run_capsules import (UNSTORABLE_TEXT, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
@@ -637,6 +637,9 @@ class TaskRequest(RequestModel):
     # reference tasks that already exist; immutable after enqueue (which is
     # what makes cycles impossible - see DECISIONS.md).
     depends_on: list[str] = Field(default_factory=list)
+    # A server on target_instance_id that leaves this job no GPU memory is
+    # stopped when it is the job's turn (Phase 408).
+    stop_server: bool = False
     # Optional provenance supplied by the caller. Manifold records unknowns
     # as unknown; it never fabricates source or artifact hashes after a run.
     code_revision: str | None = None
@@ -5164,6 +5167,12 @@ def create_app(
             parameters = coerce_parameters(template, req.parameters)
         except ParameterError as exc:
             raise HTTPException(422, str(exc))
+        if req.stop_server and not (
+                req.target_instance_id and gpu_memory_needed(template, parameters)):
+            raise HTTPException(
+                422, "Nothing was queued: stop_server only counts for a job that "
+                     "needs GPU memory of its own (a training, a merge) on the "
+                     "machine that target_instance_id names.")
         # --trust-remote-code is policy-gated (Phase 115); a refusal is a
         # 403 from the orchestrator, audited, before anything is queued.
         orchestrator.guard_remote_code(
@@ -5253,13 +5262,15 @@ def create_app(
                                     target_instance_id=req.target_instance_id,
                                     depends_on=depends_on,
                                     created_by=current_principal(),
-                                    capsule_snapshot=snapshot)
+                                    capsule_snapshot=snapshot,
+                                    stop_server=req.stop_server)
             db.record_audit(
                 current_principal(), "task_enqueue",
                 f"{task_id} ({req.template})"
                 + (f" -> {req.target_instance_id}"
                    if req.target_instance_id else "")
-                + (f" after {', '.join(depends_on)}" if depends_on else ""))
+                + (f" after {', '.join(depends_on)}" if depends_on else "")
+                + (", may stop a server there" if req.stop_server else ""))
         return {"task": queue.get(task_id), **parser_advice(template, parameters)}
 
     @app.get("/run-capsules")

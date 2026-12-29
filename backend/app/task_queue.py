@@ -67,7 +67,8 @@ class TaskQueue(abc.ABC):
                 provider: str | None = None,
                 target_launch_id: str | None = None,
                 for_session: str | None = None,
-                exact_type: bool = False) -> str:
+                exact_type: bool = False,
+                stop_server: bool = False) -> str:
         """Add a task; returns its id.
 
         When auto_manage is set, the dispatcher owns the instance lifecycle
@@ -148,7 +149,8 @@ class SQLiteTaskQueue(TaskQueue):
                 provider: str | None = None,
                 target_launch_id: str | None = None,
                 for_session: str | None = None,
-                exact_type: bool = False) -> str:
+                exact_type: bool = False,
+                stop_server: bool = False) -> str:
         task_id = self._db.create_task(
             template=template, parameters=parameters, auto_manage=auto_manage,
             gpu_type=gpu_type, region=region, filesystem=filesystem,
@@ -156,7 +158,7 @@ class SQLiteTaskQueue(TaskQueue):
             created_by=created_by, capsule_snapshot=capsule_snapshot,
             parent_capsule_id=parent_capsule_id, provider=provider,
             target_launch_id=target_launch_id, for_session=for_session,
-            exact_type=exact_type)
+            exact_type=exact_type, stop_server=stop_server)
         self._db.record_task_event(
             task_id, "queued",
             detail=f"after {', '.join(depends_on)}" if depends_on else None)

@@ -1392,6 +1392,7 @@ export const api = {
     auto?: AutoManageConfig,
     targetInstanceId?: string,
     dependsOn?: string[],
+    stopServer?: boolean,
   ) =>
     request<{ task: Task; advice?: string }>("/tasks", {
       method: "POST",
@@ -1403,6 +1404,7 @@ export const api = {
           ? { target_instance_id: targetInstanceId }
           : {}),
         ...(dependsOn && dependsOn.length ? { depends_on: dependsOn } : {}),
+        ...(stopServer ? { stop_server: true } : {}),
       }),
     }),
 

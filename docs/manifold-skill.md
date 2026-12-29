@@ -364,7 +364,9 @@ after a live test, and a cluster of more nodes is refused until then.
   polling loop needed to sequence a pipeline; enqueue the whole chain up
   front. Servers cannot be parents (they never exit); to use a live
   server, just run the batch job beside it. One that needs the GPU itself
-  (training, merging) waits until a vLLM or SGLang server there is stopped.
+  (training, merging) waits until a vLLM or SGLang server there is stopped;
+  with `stop_server=true` Manifold stops it when it is the job's turn and
+  no other job asks it.
 - `upload_file` and `download_file` move inputs and results; outputs belong
   on the persistent filesystem ("Commands and files" above says why).
 
@@ -392,8 +394,8 @@ held-out rows. All are templates on one instance. Chain the batch ones
 up front with `depends_on`: each holds until its parent succeeds and is
 skipped if it fails. The teacher is NOT a valid parent (a server never
 exits); start it first and point the batch jobs at that box with
-`target_instance_id` instead. Stop it when `llm-judge` is done: it keeps
-the whole GPU, and the fine-tune waits for that. `llm-eval` asks a served
+`target_instance_id` instead. It keeps the whole GPU, so queue the
+fine-tune with `stop_server=true`, or it waits. `llm-eval` asks a served
 model to judge unless `judge_base_url` names an API; beside a server that
 keeps the whole GPU the student answers on the CPU, which is slow.
 `generate_training_config` asks a brain

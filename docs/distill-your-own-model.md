@@ -121,7 +121,9 @@ servers do not finish. Stop it (**Cancel** on its job card) before you train:
 vLLM keeps all the memory of the GPU for itself, so `axolotl-finetune`,
 `lora-merge` and `llm-eval` wait in the queue until it is stopped, and say so.
 An instance whose server nobody asks any more is ended after the idle timeout,
-with the jobs that wait there.
+with the jobs that wait there. For a chain that runs while you are away, tick
+**Stop a model server there** on the training: Manifold stops the teacher when it
+is the training's turn and no other job asks the teacher any more.
 
 ## 3. Generate the training set, with a holdout
 
@@ -480,7 +482,7 @@ Two things the chain cannot include, and why:
   succeeds' would mean never", and it is right. Start `vllm-serve` first,
   then bind the batch jobs to that box with the **Run on** picker instead.
   Jobs that ask the server run beside it; those that need the GPU themselves
-  wait until it is stopped.
+  wait until it is stopped, or stop it when you ticked that.
 - **`llm-eval` only joins the chain if there is no local teacher.** Chained
   behind `lora-merge`, it would start while the teacher server was still
   holding the card (see the VRAM section). With an API teacher and an API

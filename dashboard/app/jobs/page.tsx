@@ -101,6 +101,8 @@ export default function JobsPage() {
     (i: Instance) => i.connection_state === "connected",
   );
   const [targetInstance, setTargetInstance] = useState("");
+  // This job may stop a server there that leaves it no GPU memory.
+  const [stopServer, setStopServer] = useState(false);
 
   // "Run after" (Phase 77): parents this job waits on. Only unsettled
   // non-server jobs are offered - a dep on an already-succeeded task is
@@ -167,6 +169,11 @@ export default function JobsPage() {
   }, []);
 
   const template = templates.find((t) => t.name === selected);
+  const offersToStop =
+    !auto.enabled &&
+    targetInstance !== "" &&
+    template?.role !== "server" &&
+    !!template?.gpu?.min_vram_gib;
   const isVllm = selected === "vllm-serve";
 
   // Advisory model-vs-VRAM preflight. The GPU it checks against follows the
@@ -246,6 +253,7 @@ export default function JobsPage() {
         autoConfig,
         !autoConfig && targetInstance ? targetInstance : undefined,
         dependsOn,
+        offersToStop && stopServer,
       );
       const chained = dependsOn.length
         ? `; runs after ${dependsOn.length} job${dependsOn.length === 1 ? "" : "s"}`
@@ -257,6 +265,7 @@ export default function JobsPage() {
           (advice ? `. ${advice}` : ""),
       );
       setDependsOn([]);
+      setStopServer(false);
       refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -507,6 +516,22 @@ export default function JobsPage() {
                       </option>
                     ))}
                   </select>
+                </label>
+              )}
+              {offersToStop && (
+                <label className="flex items-start gap-2 text-xs text-zinc-600">
+                  <input
+                    type="checkbox"
+                    checked={stopServer}
+                    onChange={(e) => setStopServer(e.target.checked)}
+                    className="mt-0.5 rounded border-zinc-300"
+                  />
+                  <span>
+                    Stop a model server there if it leaves no GPU memory for
+                    this job. It is stopped when it is this job&apos;s turn, even
+                    if somebody is chatting with it. Otherwise the job waits
+                    until you stop it.
+                  </span>
                 </label>
               )}
               {/* Gated on instances != null: before /instances has answered
