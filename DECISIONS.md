@@ -24500,3 +24500,13 @@ The Workbench did the same to a message that somebody wrote on while the one bef
 - Autopilot: the goal box is locked until the answer is there. It is a form, and the next goal is a new one.
 - Workbench: only what was sent goes. People write on while they wait, so a lock would swallow their keys.
 - Not done: letting the check wait longer. It had waited ten seconds for a button that would never have come back.
+
+## 2026-12-29 - Phase 462: a picture for a model that gets text alone
+
+`claude`, `codex` and `gemini` as models of Manifold's own get one prompt of text. A picture in the conversation was left
+out without a word, and the model answered as if nobody had sent one.
+
+- The prompt says where a picture, a sound recording or a file stood, and that it did not come along.
+- Not done: refusing the request, as a text model on vLLM does. In an agent's conversation the picture stays in the
+  history, so every later step would be refused as well.
+- Not done: handing the picture on as a file. The three programs take pictures in three ways, and nobody has asked for it.
