@@ -530,12 +530,14 @@ class BrainRegistry:
     """Discovers brains and resolves a ref to a chat client."""
 
     def __init__(self, settings: Settings, orchestrator, queue, templates,
-                 *, http_get=None, which=None, local_runners=None):
+                 *, http_get=None, which=None, local_runners=None,
+                 gives_embeddings=lambda task_id: False):
         self.settings = settings
         self.orchestrator = orchestrator
         self.queue = queue
         self.templates = templates
         self.local_runners = local_runners
+        self._gives_embeddings = gives_embeddings      # Dispatcher.gives_embeddings
         # Injectable prober for tests: async (url) -> list[model_id] | None.
         self._http_get = http_get or self._probe_models
         # Injectable executable lookup for tests.
@@ -680,7 +682,9 @@ class BrainRegistry:
                      else f"instance:{ep.instance_id}:{ep.port}"),
                 kind="instance",
                 label=f"{ep.model_id} (GPU instance"
-                      + (", registered" if ep.registered else "") + ")",
+                      + (", registered" if ep.registered else "")
+                      + (", embeddings only" if self._gives_embeddings(ep.task_id)
+                         else "") + ")",
                 model=ep.model_id,
                 detail=f"served on {ep.instance_id}:{ep.port}",
                 context_length=context_length,

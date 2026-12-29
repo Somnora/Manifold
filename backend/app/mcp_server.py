@@ -1468,12 +1468,12 @@ async def deploy_model(purpose: str, model_id: str = "",
 @mcp.tool()
 async def get_model_status(instance_id: str, model_id: str = "",
                            port: int | None = None, note: str = "") -> dict:
-    """Is the model on this instance serving, answering, and verified for
-    agents? `ready` = its API answers; `agent_ready` = a real tool call
-    came back from it (checked once each time it becomes ready; false
-    with `probe_error` when tool calling did not work, null fields while
-    `agent_probe` is still running). `context_window_reported` is what
-    the server itself says, or null."""
+    """Is the model on this instance answering, and verified for agents?
+    `ready` = its API answers; `agent_ready` = a real tool call came back
+    (false with `probe_error` when it did not, null while `agent_probe`
+    is running).
+    `gives_embeddings`: it cannot chat, agent_ready stays false.
+    `context_window_reported` is what the server says, or null."""
     params: dict = {}
     if model_id:
         params["model_id"] = model_id

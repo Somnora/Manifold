@@ -93,7 +93,7 @@ parameters:
   - name: embeddings
     type: boolean
     default: false
-    description: For an embedding model. The server then answers at /v1/embeddings, and no longer to a chat.
+    description: For an embedding model. The server then answers at /v1/embeddings, and is of no use for a chat.
 
 volumes:
   # llama-server's -hf download cache. Persistent when the box has a

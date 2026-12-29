@@ -149,12 +149,16 @@ _FABRIC_READY_STATES = ("completed", "n/a", "not supported", "none", "")
 
 AGENT_PROBE_FIELDS = ("agent_ready", "tool_calling_verified",
                       "reasoning_detected", "reasoning_inline",
-                      "context_window_reported", "probe_error")
+                      "context_window_reported", "gives_embeddings", "probe_error")
 # What a probe that RAN starts from: not agent-ready until a real tool call
 # proves otherwise. A probe that got no answer keeps this false.
 AGENT_PROBE_DEFAULTS = {"agent_ready": False, "tool_calling_verified": None,
                         "reasoning_detected": None, "reasoning_inline": None,
-                        "context_window_reported": None, "probe_error": None}
+                        "context_window_reported": None, "gives_embeddings": None,
+                        "probe_error": None}
+# Whoever waits for agent_ready would wait forever (Phase 398).
+EMBEDDINGS_ONLY = ("this is an embedding model: it answers at /v1/embeddings and cannot "
+                   "chat, so it never becomes agent ready")
 # What a reader sees while NO probe has finished (waiting for the server,
 # running, or never asked for). Every field is null, agent_ready included:
 # "not tested yet" is not "failed the test", and an agent that reads false
@@ -178,9 +182,40 @@ PROBE_TOOL = {
 }
 
 
+async def _gives_only_embeddings(client, port: int, model: str, timeout: float) -> bool:
+    """Whether a server that refused the tool call refuses any chat and gives a
+    vector instead. Its own list of models does not say: llama.cpp writes
+    "completion" beside an embedding model."""
+    try:
+        await asyncio.wait_for(client.chat_completion(port, {
+            "model": model, "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1}), timeout)
+        return False
+    except ModelClientError as exc:
+        if exc.status is None:
+            return False                    # it did not answer: nothing is known
+    except Exception:   # noqa: BLE001 - a probe reports, never raises
+        return False
+    return await _gives_a_vector(client, port, model, timeout)
+
+
+async def _gives_a_vector(client, port: int, model: str, timeout: float) -> bool:
+    try:
+        answer = await asyncio.wait_for(
+            client.embeddings(port, {"model": model, "input": "Hi"}), timeout)
+        return bool(answer["data"][0]["embedding"])
+    except Exception:   # noqa: BLE001
+        return False
+
+
 async def agent_readiness_probe(client, port: int, model_info: dict | None,
-                                *, timeout: float, max_tokens: int) -> dict:
+                                *, timeout: float, max_tokens: int,
+                                embeddings: bool = False) -> dict:
     """One tiny tool-call round trip against a served model.
+
+    embeddings: Manifold started the server for them. It is asked for one
+    vector and no chat: llama.cpp lets a model like Qwen3-Embedding answer
+    a chat too, with text that means nothing (Phase 398).
 
     Verified means: the server returned a tool call to the probe tool
     with JSON-object arguments, extracted by its own tool-call parser.
@@ -204,6 +239,13 @@ async def agent_readiness_probe(client, port: int, model_info: dict | None,
     if not model_name:
         out["probe_error"] = ("GET /v1/models listed no model, so there "
                               "was nothing to probe")
+        return out
+    if embeddings:
+        if await _gives_a_vector(client, port, model_name, timeout):
+            out["gives_embeddings"], out["probe_error"] = True, EMBEDDINGS_ONLY
+        else:
+            out["probe_error"] = ("the server was started for embeddings, and it "
+                                  "gave none when it was asked for one")
         return out
     payload = {
         "model": model_name,
@@ -232,6 +274,9 @@ async def agent_readiness_probe(client, port: int, model_info: dict | None,
         return out
     except Exception as exc:   # noqa: BLE001 - a probe reports, never raises
         out["probe_error"] = f"the tool-call probe failed: {exc}"[:300]
+        if getattr(exc, "status", None) and await _gives_only_embeddings(
+                client, port, model_name, timeout):
+            out["gives_embeddings"], out["probe_error"] = True, EMBEDDINGS_ONLY
         return out
     choices = response.get("choices") if isinstance(response, dict) else None
     choice = choices[0] if choices and isinstance(choices[0], dict) else {}
@@ -2536,6 +2581,10 @@ class Dispatcher:
         entry = self._readiness.get(task_id)
         return entry.get("served") if entry else None
 
+    def gives_embeddings(self, task_id: str) -> bool:
+        """Whether this task's server was found to give embeddings and no chat."""
+        return bool((self._agent_probe.get(task_id) or {}).get("gives_embeddings"))
+
     def served_engine(self, task_id: str) -> str | None:
         """"vllm" / "sglang" when the server's own model list says which
         engine it is, else None."""
@@ -2579,7 +2628,9 @@ class Dispatcher:
             else:
                 verdict = await agent_readiness_probe(
                     client, port, info, timeout=self.AGENT_PROBE_TIMEOUT,
-                    max_tokens=self.AGENT_PROBE_MAX_TOKENS)
+                    max_tokens=self.AGENT_PROBE_MAX_TOKENS,
+                    embeddings=str(((self.queue.get(task_id) or {}).get("parameters")
+                                    or {}).get("embeddings")).lower() == "true")
             if self._agent_probe_tasks.get(task_id) is task:
                 self._agent_probe[task_id] = {
                     **verdict, "probed_at": utcnow()}

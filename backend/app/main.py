@@ -1569,6 +1569,7 @@ def create_app(
     brains = BrainRegistry(
         settings, orchestrator, queue, templates,
         local_runners=local_runners,
+        gives_embeddings=dispatcher.gives_embeddings,
     )
     # Shells outlive their WebSocket (a refresh reattaches instead of
     # re-setting up whatever was running); see terminal_sessions.py.
@@ -3948,6 +3949,8 @@ def create_app(
             "reasoning_detected": readiness["reasoning_detected"],
             "reasoning_inline": readiness["reasoning_inline"],
             "context_window_reported": readiness["context_window_reported"],
+            # true: it cannot chat, and agent_ready stays false (Phase 398).
+            "gives_embeddings": readiness["gives_embeddings"],
             "probe_error": readiness["probe_error"],
             **advice,
             "task_id": task["id"],
@@ -3992,6 +3995,10 @@ def create_app(
                 f"({readiness['error']}). Large models take a few minutes to "
                 f"download and load; try again shortly.",
             )
+        if readiness.get("gives_embeddings"):
+            raise HTTPException(
+                409, f"{task['model_id']} is an embedding model. It answers at "
+                     f"/v1/embeddings and cannot chat.")
 
         db.record_audit(
             current_principal(), "chat",
@@ -8335,7 +8342,10 @@ def create_app(
             "instance_id": target_instance,
             "plan": plan,
             "next": ("poll GET /instances/{id}/model (agent_ready turns "
-                     "true once a real tool call has come back)"),
+                     "true once a real tool call has come back)"
+                     if (plan["model"] or {}).get("gives") in (None, "text") else
+                     "poll GET /instances/{id}/model until ready is true (this "
+                     "model does not chat, so agent_ready stays false)"),
         }
 
     # -- scale-from-zero model aliases (Phase 117) ---------------------------------

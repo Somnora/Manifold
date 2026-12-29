@@ -103,6 +103,8 @@ class Endpoint:
     served: tuple[tuple[str, str | None], ...] | None = None
     # What the server itself says it is ("vllm" / "sglang"), when it says.
     engine_hint: str | None = None
+    # It was asked, and it cannot chat (Phase 398). False: not known to be one.
+    gives_embeddings: bool = False
 
     @property
     def key(self) -> str:
@@ -366,7 +368,8 @@ def validate_gateway_config(raw, *, api_names: Sequence[str] = ()) -> dict:
 
 def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
             local_refs: Sequence[str] = (),
-            api_refs: Sequence[str] = ()) -> list[Resolution]:
+            api_refs: Sequence[str] = (),
+            embeddings: bool = False) -> list[Resolution]:
     """The ordered list of resolutions to try for `requested` (more than
     one only for an alias with fallbacks). Raises RouteError when there is
     nothing to try.
@@ -449,7 +452,10 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
                  + ", ".join(ep.key for ep in unknown)
                  + " has not listed its models (still loading). Try again "
                    "shortly.", "model_loading", "api_error", retry_after=5)
-    only = resolve_only_model(requested, endpoints)           # rule 5
+    # An embedding model beside a chat model is no second one to choose from.
+    fitting = [ep for ep in endpoints if ep.gives_embeddings == embeddings]
+    only = resolve_only_model(requested, fitting if any(      # rule 5
+        ep.gives_embeddings for ep in endpoints) else endpoints)
     if only is not None:
         return [only]
     if not endpoints:
@@ -999,7 +1005,8 @@ class Gateway:
                 served=tuple(tuple(pair) for pair in served)
                 if served is not None else None,
                 engine_hint=view.get("engine")
-                or engine_hint(view.get("info"))))
+                or engine_hint(view.get("info")),
+                gives_embeddings=bool(view.get("gives_embeddings"))))
         return out
 
     async def _local_refs(self) -> list[str]:
@@ -1219,7 +1226,8 @@ class Gateway:
     async def plan(self, requested: str, *,
                    affinity: str | None = None,
                    principal: str | None = None,
-                   wake: bool = False) -> Plan:
+                   wake: bool = False,
+                   embeddings: bool = False) -> Plan:
         """Where to send a request for `requested`, in the order to try.
         Raises RouteError when nothing can serve it.
 
@@ -1249,7 +1257,7 @@ class Gateway:
                 resolutions = resolve(
                     requested, endpoints, config,
                     local_refs=await self._local_refs() if needs_local else (),
-                    api_refs=self._api_refs())
+                    api_refs=self._api_refs(), embeddings=embeddings)
             except RouteError as exc:
                 if exc.code != "no_model_served":
                     raise
@@ -1263,6 +1271,14 @@ class Gateway:
                 # A 503 asks for the same request again. Claude Code does so for
                 # minutes without a word, and nobody can answer it (Phase 356).
                 raise RouteError(404, message, exc.code) from None
+        if not embeddings:
+            chatting = [r for r in resolutions if r.kind != "instance" or not all(
+                target.endpoint.gives_embeddings for target in r.targets)]
+            if not chatting:
+                raise RouteError(
+                    400, f"'{requested}' is an embedding model. It answers at "
+                         f"/v1/embeddings and cannot chat.", "embedding_model")
+            resolutions = chatting
         attempts: list[Attempt] = []
         balance: Balance | None = None
         first_error: RouteError | None = None

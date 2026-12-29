@@ -766,7 +766,7 @@ def register_gateway_routes(app, *, gateway: Gateway, settings,
             # No conversation to keep near its cache: each request hashes
             # to a replica by its own id, which spreads them evenly, and a
             # saturated replica is still shed from.
-            plan = await gateway.plan(requested, affinity=request_id)
+            plan = await gateway.plan(requested, affinity=request_id, embeddings=True)
             out = await while_there(request, gateway.embeddings(plan, body, log))
             usage = out.get("usage") if isinstance(out, dict) else None
             tokens = usage.get("prompt_tokens") \

@@ -256,7 +256,9 @@ or `auto_launch=true` (+ `max_active_seconds`) to launch the planned GPU
 through the normal guarded path. Then wait for the instance's model
 status to say `agent_ready: true`: that flips only after the server
 returned a real tool call. `agent_ready: false` with `probe_error` means
-tool calling did NOT work - fix the parser, do not ship the agent.
+tool calling did NOT work - fix the parser, do not ship the agent. An
+embedding model cannot chat: wait for `ready: true` and ask it at
+`/v1/embeddings`.
 `--trust-remote-code` is refused unless policy.yaml permits it.
 
 ### Serve a model (vLLM, by hand)

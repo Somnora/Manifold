@@ -23413,4 +23413,19 @@ detect config format" there (read in its source, not run).
 batch takes up to 1.9 GB of buffers (Qwen3-Embedding-8B), of which the plan counts 1.5; the 5 percent of the card that a plan leaves free cover the rest. vLLM's behaviour is read in the source of
 0.36.0, not run.
 
-**Left:** the server still appears among the models to chat with, where it answers with an error. The llama.cpp that Manifold runs on this computer does not get the switch.
+**Left:** the llama.cpp that Manifold runs on this computer does not get the switch.
+
+## 2026-12-29 - Phase 398: a running embedding server says that it cannot chat
+
+`deploy_model` tells an agent to wait until `agent_ready` is true. An embedding model never calls a tool, so it waited for good. The chat, the gateway and the lists of models took such a server for a chat model too, and handed on whatever the server said ("the current context does not support logits computation").
+
+**Decided**
+- When the readiness check's tool call is refused, the server is asked for a plain chat, and when that is refused too, for one embedding. A vector then means `gives_embeddings: true`, with a sentence that says where to ask. Both questions are needed: Ollama refuses tools for some chat models and gives embeddings for them as well.
+- A server that Manifold started with `embeddings` is asked for a vector only. Tried with a real llama-server: a model built like a chat model (Qwen3-Embedding is one) also answers a chat there, with text that means nothing.
+- The server's own list of models is not used: llama.cpp writes "completion" beside an embedding model.
+- A chat sent to it by name is refused with 400 (409 in the chat panel) and the address to ask. In the lists it is marked "embeddings only"; it stays there, because it is running and costs money.
+- Another name still means "the only model", now the only one that can answer: Claude Code keeps working when an embedding model runs beside the chat model.
+
+**Alternatives:** going by the model's name (a guess), or a new parameter on `vllm-serve` (whoever starts a server by hand would not set it).
+
+**Left:** nobody knows it before the readiness check has run, which happens when somebody looks at the model's status. Until then everything is as it was.
