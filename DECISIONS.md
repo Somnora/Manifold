@@ -23054,3 +23054,16 @@ refused the context that we chose, on a machine that is already paid for. For In
 - With the real config, vLLM and 32k tokens, a 32 GB GPU used to "fit" Inkling 2 Mini, and vLLM does not start there. 48 GB do.
 - For SGLang the plan stays careful: it counts windows in full, so it says at most 30k tokens on 32 GB where SGLang's cookbook runs 64k.
 - Read in vLLM 0.36.0 and SGLang's main branch of today, not measured on a GPU.
+
+## 2026-12-28 - Phase 380: which engine has the model
+
+For many conversations with the same beginning (workload `swarm`) the plan prefers SGLang, but only for types on a list. That list had 18
+types and nothing newer than gpt-oss, so Qwen3.5, Gemma 4, GLM-5, DeepSeek V4 and all later families were planned on vLLM. In the other
+direction nothing said that vLLM cannot serve a model: Hy4-flash was planned there and would not have started.
+
+- **The list is turned around**: `NOT_IN_ENGINE` names the types from our own table that an engine has no code for, 9 for SGLang 1.0.1 and 3
+  for vLLM 0.36.0. What is missing is short and changes with a release; what is there is nearly everything.
+- **What vLLM lacks and SGLang has goes to SGLang** when nobody chose an engine. An engine that somebody chose is kept, with a warning.
+- **GLM-5.4 is in neither.** Its maker names an image of its own for SGLang. The plan says so and does not refuse, because our template takes
+  the newest image, which may have the model before this list does.
+- The weekly check reads both engines' newest source. Mistral's models are left out there: their own files name another architecture than config.json.

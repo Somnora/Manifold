@@ -9,7 +9,11 @@ December 2026 that was the case for 125 of the 357 models in these recipes
 (Phase 378). check-engine-names.py asks whether our names still exist; this one
 asks whether they are the right ones.
 
-Reads the recipes and the config.json of each model. Costs nothing.
+It also asks the newest vLLM and SGLang which of these models they have code
+for, and compares that with NOT_IN_ENGINE, which decides the engine (Phase 380).
+
+Reads the recipes, the config.json of each model and the two engines' source
+(SGLang's is an archive of 53 MB). Costs nothing.
 
     cd backend && uv run python ../scripts/check-model-families.py
 """
@@ -28,7 +32,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
-from app.model_compiler import match_recipe, resolve_parsers  # noqa: E402
+from app.model_compiler import (  # noqa: E402
+    engine_has, match_recipe, resolve_parsers)
 
 ARCHIVE = "https://codeload.github.com/vllm-project/recipes/tar.gz/refs/heads/main"
 
@@ -88,15 +93,72 @@ def recipes() -> dict[str, tuple[str, str]]:
     return found
 
 
-def model_type(model_id: str) -> str | None:
-    """From its config.json, as the app reads it. None when it is gated."""
+def newest(repo: str) -> str:
+    """The tag of its newest release: where /releases/latest leads."""
+    request = urllib.request.Request(
+        f"https://github.com/{repo}/releases/latest", method="HEAD",
+        headers={"User-Agent": "check-model-families"})
+    with urllib.request.urlopen(request, timeout=60) as answer:
+        return answer.url.rpartition("/tag/")[2]
+
+
+def architectures() -> dict[str, tuple[str, set[str]]]:
+    """For each engine its newest release and the models it has code for."""
+    vllm = newest("vllm-project/vllm")
+    registry = get(f"https://raw.githubusercontent.com/vllm-project/vllm/{vllm}"
+                   f"/vllm/model_executor/models/registry.py").decode()
+    sglang, entries = newest("sgl-project/sglang"), ""
+    source = get("https://codeload.github.com/sgl-project/sglang/tar.gz/refs/tags/"
+                 + sglang)
+    with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+        for member in archive:
+            if re.search(r"/python/sglang/srt/models/.*\.py$", member.name):
+                text = archive.extractfile(member).read().decode()
+                entries += " ".join(re.findall(
+                    r"^EntryClass\b[^=\n]*=\s*(\[.*?\]|\(.*?\)|\w+)", text,
+                    re.M | re.S)) + " "
+    return {"vllm": (vllm, set(re.findall(r'^\s+"(\w+)":\s*\(', registry, re.M))),
+            "sglang": (sglang, set(re.findall(r"\w+", entries)))}
+
+
+def check_engines(kinds: dict[str, tuple[str | None, str]]) -> int:
+    """How many types stand on the wrong side of NOT_IN_ENGINE. `kinds` is each
+    model's (type, architecture)."""
+    failed = 0
+    for engine, (release, has) in architectures().items():
+        if len(has) < 100:
+            print(f"FAIL  only {len(has)} models found in {engine} {release}: its "
+                  "list has moved. Correct this script.")
+            failed += 1
+            continue
+        types: dict[str, set[bool]] = {}
+        for kind, architecture in kinds.values():
+            # Mistral's own files name another architecture than config.json.
+            if kind and architecture and "Mistral" not in architecture \
+                    and engine_has(engine, kind) is not None:
+                types.setdefault(kind, set()).add(architecture in has)
+        wrong = sorted(kind for kind, found in types.items()
+                       if engine_has(engine, kind) not in found)
+        for kind in wrong:
+            print(f"FAIL  {engine} {release} {'has no' if engine_has(engine, kind) else 'has'} "
+                  f"code for {kind}: correct NOT_IN_ENGINE in model_compiler.py")
+        failed += len(wrong)
+        print(f"      {engine} {release}: {len(types) - len(wrong)} of {len(types)} "
+              "model types are as our table says")
+    return failed
+
+
+def model_type(model_id: str) -> tuple[str | None, str]:
+    """Its type and architecture from config.json, as the app reads them.
+    None when it is gated."""
     try:
         config = get(f"https://huggingface.co/{model_id}/resolve/main/config.json")
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 404):
-            return None
+            return None, ""
         raise
-    return json.loads(config).get("model_type")
+    config = json.loads(config)
+    return config.get("model_type"), (config.get("architectures") or [""])[0]
 
 
 def main() -> int:
@@ -107,7 +169,8 @@ def main() -> int:
               "this script.")
         return 1
     with ThreadPoolExecutor(8) as pool:
-        types = dict(zip(theirs, pool.map(model_type, theirs)))
+        kinds = dict(zip(theirs, pool.map(model_type, theirs)))
+    types = {model_id: kind for model_id, (kind, _) in kinds.items()}
     failed = meant = unread = 0
     for model_id, (tool, reasoning) in sorted(theirs.items()):
         recipe, known = match_recipe(model_id, types[model_id])
@@ -128,6 +191,7 @@ def main() -> int:
     print(f"      {len(theirs) - failed - meant - unread} of {len(theirs)} models in "
           f"vLLM's recipes get the parsers named there; {meant} differ on "
           f"purpose, {unread} could not be read")
+    failed += check_engines(kinds)
     print("\nall checks passed" if not failed else f"\n{failed} failed")
     return 1 if failed else 0
 

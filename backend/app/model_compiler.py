@@ -138,14 +138,19 @@ SERVING_TEMPLATES = frozenset(ENGINE_TEMPLATES.values())
 # llama.cpp has none: it serves one machine.
 CLUSTER_TEMPLATES = {"vllm": "vllm-cluster", "sglang": "sglang-cluster"}
 
-# Model types SGLang is known to serve. vLLM is the broad default and is
-# not gated on a list; an unknown type there is caught by the readiness
-# probe, and the plan says its family is unverified.
-SGLANG_MODEL_TYPES = frozenset({
-    "llama", "llama4", "qwen2", "qwen2_moe", "qwen3", "qwen3_moe",
-    "deepseek_v2", "deepseek_v3", "kimi_k2", "mistral", "mixtral",
-    "gemma2", "gemma3", "glm4", "glm4_moe", "gpt_oss", "phi3", "olmo2",
-})
+# The model types of RECIPES (below) that an engine's newest release has no code
+# for: read on 2026-12-28 in the registries of vLLM 0.36.0 and SGLang 1.0.1.
+# scripts/check-model-families.py compares them every Monday (Phase 380).
+NOT_IN_ENGINE = {
+    "vllm": frozenset({"glm_loop", "hy_v4_flash", "mistral_large5"}),
+    "sglang": frozenset({
+        "deepseek_v41", "glm", "glm_loop", "minicpm5_moe", "mistral_large5",
+        "olmo3", "qwen4_moe", "ricursive", "seed_oss"}),
+}
+# Types that both engines have and that need no recipe.
+_PLAIN_TYPES = frozenset({"gemma2", "gemma3", "phi3", "olmo2", "mixtral",
+                          "qwen2_moe", "deepseek_v2"})
+_ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang"}
 
 _KV_DTYPE_BYTES = {
     "auto": 2.0, "bf16": 2.0, "fp16": 2.0, "f16": 2.0,
@@ -1311,12 +1316,23 @@ MAX_CANDIDATES = 12
 ROOM_BESIDE_THE_MODEL_GB = 50
 
 
+def engine_has(engine: str, model_type: str | None) -> bool | None:
+    """Whether this engine has code for this type of model; None for a type
+    that is not known here."""
+    mt = (model_type or "").lower()
+    if mt in NOT_IN_ENGINE[engine]:
+        return False
+    if mt in _PLAIN_TYPES or any(mt in recipe.model_types for recipe in RECIPES):
+        return True
+    return None
+
+
 def select_engine(model: dict, request: PlanRequest
                   ) -> tuple[str, list[str]]:
     """(engine, warnings). GGUF always goes to llama.cpp; otherwise the
     stated preference wins (with a warning when it is a poor match),
     and "auto" picks SGLang for prefix-heavy swarms on a supported
-    architecture, vLLM for everything else."""
+    architecture and for what vLLM cannot serve, vLLM for everything else."""
     warnings: list[str] = []
     model_id = request.model_id
     is_gguf = bool(model.get("is_gguf")) or model_id.lower().endswith(
@@ -1332,17 +1348,28 @@ def select_engine(model: dict, request: PlanRequest
                         "none; planned on vLLM instead")
         return "vllm", warnings
     mt = (model.get("model_type") or "").lower()
-    if pref == "sglang":
-        if mt and mt not in SGLANG_MODEL_TYPES:
+    if pref in ("vllm", "sglang"):
+        if engine_has(pref, mt) is False:
+            warnings.append(f"{_ENGINE_NAMES[pref]} has no code for model type "
+                            f"'{mt}' in its newest release that Manifold "
+                            f"knows; it may refuse to load")
+        elif pref == "sglang" and mt and engine_has(pref, mt) is None:
             warnings.append(f"SGLang support for model type '{mt}' is not "
                             f"in Manifold's known list; it may refuse to "
                             f"load")
-        return "sglang", warnings
-    if pref == "vllm":
+        return pref, warnings
+    if engine_has("vllm", mt) is False:
+        if engine_has("sglang", mt):
+            warnings.append(f"vLLM has no code for model type '{mt}' yet: "
+                            f"planned on SGLang, which has")
+            return "sglang", warnings
+        warnings.append(f"neither vLLM nor SGLang has code for model type "
+                        f"'{mt}' in a release that Manifold knows. Its maker "
+                        f"may name an image that has: see its model card")
         return "vllm", warnings
     prefix = request.prefix_caching
     if request.workload == "swarm" or prefix == "aggressive":
-        if mt in SGLANG_MODEL_TYPES:
+        if engine_has("sglang", mt):
             return "sglang", warnings
         warnings.append(
             f"SGLang's RadixAttention suits this workload, but model type "

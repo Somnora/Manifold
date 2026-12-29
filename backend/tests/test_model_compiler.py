@@ -25,10 +25,10 @@ from app.hf_fixtures import FIXTURES
 from app.hf_lookup import (FixtureInspector, ModelInspector,
                            parse_model_metadata, split_model_ref)
 from app.model_compiler import (
-    FALLBACK_RECIPE, RECIPES, HardwareOption, PlanRequest,
+    FALLBACK_RECIPE, NOT_IN_ENGINE, RECIPES, HardwareOption, PlanRequest,
     choose_tensor_parallel,
     compile_serving_plan, compute_memory_budget, gpu_arch, kv_bytes_per_token,
-    match_recipe, resolve_parsers,
+    match_recipe, resolve_parsers, select_engine,
 )
 from app.templates import load_templates
 
@@ -634,6 +634,44 @@ def test_swarm_on_a_supported_moe_prefers_sglang_with_tp_by_heads():
         [eight])
     assert plan["parameters"]["tensor_parallel"] == 4
     assert "--dp-size 2" in plan["parameters"]["extra_args"]
+
+
+@pytest.mark.parametrize("model_type, workload, engine, warned", [
+    ("qwen3_5_moe", "swarm", "sglang", ""),         # was planned on vLLM
+    ("gemma4", "swarm", "sglang", ""), ("gemma3", "swarm", "sglang", ""),
+    ("kimi_k3", "swarm", "sglang", ""),
+    ("olmo3", "swarm", "vllm", "RadixAttention"),
+    ("something_new", "swarm", "vllm", "RadixAttention"),
+    ("qwen3_5_moe", "agent", "vllm", ""),
+    ("hy_v4_flash", "agent", "sglang", "vLLM has no code"),
+    ("glm_loop", "agent", "vllm", "neither vLLM nor SGLang")])
+def test_the_engine_is_one_that_has_the_model(model_type, workload, engine, warned):
+    """The list of what SGLang serves was 18 types long and a year old, and
+    nothing said what vLLM does not serve (Phase 380)."""
+    got, warnings = select_engine({"model_type": model_type}, PlanRequest(
+        model_id="someone/model", workload=workload))
+    assert got == engine
+    assert (warned in " ".join(warnings)) if warned else not warnings
+
+
+@pytest.mark.parametrize("model_type, wanted, warned", [
+    ("olmo3", "sglang", "SGLang has no code"), ("olmo3", "vllm", ""),
+    ("hy_v4_flash", "vllm", "vLLM has no code"), ("hy_v4_flash", "sglang", ""),
+    ("something_new", "sglang", "not in Manifold's known list"),
+    ("something_new", "vllm", "")])
+def test_an_engine_that_was_asked_for_is_kept_and_doubts_are_said(
+        model_type, wanted, warned):
+    got, warnings = select_engine({"model_type": model_type}, PlanRequest(
+        model_id="someone/model", engine_preference=wanted))
+    assert got == wanted
+    assert (warned in " ".join(warnings)) if warned else not warnings
+
+
+def test_what_an_engine_lacks_is_a_type_that_a_recipe_has():
+    """A type that leaves the table must leave this list as well."""
+    known = {kind for recipe in RECIPES for kind in recipe.model_types}
+    for engine, types in NOT_IN_ENGINE.items():
+        assert types <= known, engine
 
 
 def test_gguf_compiles_to_llamacpp():
