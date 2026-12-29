@@ -70,8 +70,10 @@ While the agent (or any job) works, the instance card gives you:
 - **Files**: a newest-first list of files recently created or modified on
   both volumes, so you can watch outputs appear as they are produced
 - The **Storage page**: browse and clean up the persistent filesystem, on
-  Lambda even after the instance is gone (that needs the S3 keys from Lambda's
-  console, under Settings)
+  Lambda even after the instance is gone. That needs the S3 keys from Lambda's
+  console, under Settings, and a filesystem in one of the
+  [few regions](https://docs.lambda.com/platform/regions/#filesystem-s3-adapter)
+  where Lambda offers it
 
 ### Other agents (Gemini CLI, Codex, ...)
 

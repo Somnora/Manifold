@@ -100,7 +100,7 @@ def test_s3_adapter_lists_across_pages(monkeypatch):
     assert [f.key for f in files] == ["a.bin", "b/c.bin", "d.bin"]
     assert sum(f.size_bytes for f in files) == 600
     # Dialed the regional adapter endpoint, not AWS.
-    assert captured["endpoint_url"] == "https://files.us-east-3.lambda.ai"
+    assert captured["endpoint_url"] == "https://files.us-east-3.lambda.com"
 
     s3.delete_file("b/c.bin")
     assert fake.deleted == [("fs-uuid-123", "b/c.bin")]

@@ -38,6 +38,7 @@ export default function StoragePage() {
   const [listing, setListing] = useState<{
     of: string;
     files: StoredFile[];
+    onlyFirst?: number;
   } | null>(null);
   const [error, setError] = useState("");
   // Unreachable is UNKNOWN, not empty: only trust the file list (and the
@@ -127,9 +128,9 @@ export default function StoragePage() {
     let cancelled = false;
     api
       .storageFiles(selected, prefix)
-      .then((f) => {
+      .then((r) => {
         if (!cancelled) {
-          setListing({ of: selected, files: f });
+          setListing({ of: selected, files: r.files, onlyFirst: r.only_first });
           setError("");
           setReadFailure(null);
         }
@@ -154,7 +155,7 @@ export default function StoragePage() {
       setListing(
         (prev) =>
           prev && {
-            of: prev.of,
+            ...prev,
             files:
               prev.of === selected
                 ? prev.files.filter((f) => f.key !== key)
@@ -441,7 +442,7 @@ export default function StoragePage() {
                         : !known && !failure
                           ? `Loading the files of ${selected}...`
                           : failure
-                            ? "Can't read files right now: the backend or storage is unreachable, so this list is unknown (not necessarily empty)."
+                            ? "The files could not be listed (the reason is above), so this list is unknown, not necessarily empty."
                             : "No files match."}
                 </td>
               </tr>
@@ -459,6 +460,8 @@ export default function StoragePage() {
           <p className="text-xs text-zinc-500">
             {files.length} file{files.length === 1 ? "" : "s"},{" "}
             {formatBytes(totalBytes)} total
+            {listing?.onlyFirst !== undefined &&
+              `. These are only the first ${listing.onlyFirst.toLocaleString()} of this filesystem: type a prefix to see others.`}
           </p>
         ) : (
           <p className="text-xs text-zinc-400">File count unavailable.</p>

@@ -2020,7 +2020,11 @@ def _listing_in_short(answer: dict, key: str) -> dict:
     are: a folder of training images has thousands."""
     entries = answer.get(key) or []
     if len(entries) > 200:
-        answer.update({key: entries[:200], "left_out": len(entries) - 200})
+        # `only_first`: the storage has more than the backend read.
+        others = len(entries) - 200
+        if answer.pop("only_first", None):
+            others = f"more than {others}"
+        answer.update({key: entries[:200], "left_out": others})
     return answer
 
 

@@ -1633,7 +1633,7 @@ export const api = {
     }),
 
   setS3Keys: (accessKeyId: string, secretAccessKey: string) =>
-    request<{ saved: boolean; validated: boolean }>("/settings/s3-keys", {
+    request<{ saved: boolean; validated: boolean; note: string }>("/settings/s3-keys", {
       method: "POST",
       body: JSON.stringify({
         access_key_id: accessKeyId,
@@ -1941,13 +1941,15 @@ export const api = {
     request<{ watch: Watch }>(`/watches/${watchId}`, { method: "DELETE" }),
 
   storageFiles: (filesystem: string, prefix = "") =>
-    request<{ files: StoredFile[] }>(
+    // only_first: the filesystem holds more than the backend reads.
+    request<{ files: StoredFile[]; only_first?: number }>(
       `/storage/files?filesystem=${encodeURIComponent(filesystem)}&prefix=${encodeURIComponent(prefix)}`,
-    ).then((r) => r.files),
+    ),
 
   deleteFile: (filesystem: string, key: string) =>
     request<{ deleted: string }>(
-      `/storage/files/${encodeURI(key)}?filesystem=${encodeURIComponent(filesystem)}`,
+      // Piece by piece: encodeURI leaves # and ? alone, which end a path.
+      `/storage/files/${key.split("/").map(encodeURIComponent).join("/")}?filesystem=${encodeURIComponent(filesystem)}`,
       { method: "DELETE" },
     ),
 

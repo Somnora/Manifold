@@ -23965,3 +23965,32 @@ since Phase 117 (`ProviderCreateUnconfirmed`); Google never raised it.
 anyway, for a Manifold that was closed meanwhile, and a second way to the same end would have to be kept right as well.
 
 **Not tried:** the real Google. The words of the stand-in come from its documentation and from what is on record here.
+
+## 2026-12-29 - Phase 430: what the storage said
+
+**Found** like Phase 429: no test ran the branch that tries new S3 keys, and nothing caught an error of boto3. Asked with
+made-up keys, Lambda's own addresses showed the rest: `files.us-east-1.lambda.com` does not exist, `files.us-south-3` has
+an address and never answers, and us-east-2, us-east-3 and us-midwest-2 answer. Lambda's documentation lists those three
+and says that a key pair is made for one region.
+
+**What was wrong**
+- Each refusal was "Internal Server Error". For a region without the service it came after ten seconds, for one that never
+  answers after minutes (boto3 waits a minute, five times).
+- New keys were tried on the first filesystem only. Was that one in another region, right keys were "rejected" and could
+  not be saved, by any way that the app has.
+- The try listed every file of that filesystem.
+- A file with `#` or `?` in its name could not be deleted: `encodeURI` leaves both alone.
+- A deletion on the Storage page left no line in the audit log; one in the Files panel does.
+
+**Decided**
+- `StorageError` has four kinds: no address, keys, refused, silent. Only "silent" leaves open whether a deletion happened,
+  and the answer says that.
+- That a region has no such service is read from the DNS, not from a list of ours, which would be old when Lambda adds a
+  region. An offline computer looks the same, but the route has just read Lambda's list of filesystems.
+- Keys are tried on one filesystem of each region. They are not saved only when Lambda turned them down and no region is
+  left in doubt.
+- The address is the documented one (`.lambda.com`). The old one (`.lambda.ai`) still answers the same.
+- At most 5,000 files are read, and the answer says when there are more (`only_first`).
+
+**Not done:** a key pair for each region. `.env` holds one, so of filesystems in two of those regions one can be listed
+without a machine. **Not tried:** real keys.

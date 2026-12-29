@@ -128,7 +128,8 @@ def test_s3_keys_saved_without_validation_when_unconfigured(tmp_path):
             "access_key_id": "AKIA_TEST", "secret_access_key": "s3secret99",
         })
         assert resp.status_code == 200
-        assert resp.json() == {"saved": True, "validated": False}
+        assert resp.json() == {"saved": True, "validated": False,
+                               "note": "no filesystem visible to try them on"}
         env_text = (tmp_path / ".env").read_text()
         assert "S3_ACCESS_KEY_ID=AKIA_TEST" in env_text
         assert client.get("/settings/status").json()["s3_configured"] is True

@@ -140,7 +140,8 @@ from .preferences import (GATEABLE_ACTIONS, PreferenceStore,
 from . import spend
 from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
-from .storage import MockStorage, S3AdapterStorage, StorageClient
+from .storage import (LIST_LIMIT, MockStorage, S3AdapterStorage, StorageClient,
+                      StorageError)
 from .strict_yaml import yes_or_no
 from .task_queue import SQLiteTaskQueue
 from .templates import (AUTOPILOT_AUTHOR, gpu_memory_needed, load_templates, model_port,
@@ -2336,31 +2337,43 @@ def create_app(
 
     @app.post("/settings/s3-keys")
     async def set_s3_keys(req: S3KeysRequest):
-        """Persist S3-adapter credentials to .env. Validated against the
-        first filesystem when one is visible; saved either way."""
+        """Persist S3-adapter credentials to .env. Tried on one filesystem
+        of each region first. Not saved only when Lambda turned them down
+        and they open none; `note` says what came of it."""
         nonlocal settings
         _require_one_line("An S3 key", req.access_key_id, req.secret_access_key)
-        validated = False
+        note = "no filesystem visible to try them on"
+        opened: list[str] = []       # the regions where they opened one
         try:
             filesystems = await lambda_client.list_filesystems()
         except (LambdaAPIError, ProviderUnreachable):
             filesystems = []
         if filesystems and not mock:
-            probe = S3AdapterStorage(
-                region=filesystems[0].region,
-                bucket=filesystems[0].id,
-                access_key_id=req.access_key_id,
-                secret_access_key=req.secret_access_key,
-            )
-            try:
-                await run_in_threadpool(probe.list_files, "")
-                validated = True
-            except Exception as exc:
-                raise HTTPException(
-                    400,
-                    f"S3 adapter rejected these keys against filesystem "
-                    f"'{filesystems[0].name}': {str(exc)[:200]}",
-                )
+            # One filesystem of each region: a key pair belongs to one region.
+            one_each = {fs.region: fs for fs in reversed(filesystems)}
+
+            async def tried(fs: FilesystemInfo) -> StorageError | None:
+                probe = S3AdapterStorage(
+                    region=fs.region, bucket=fs.id,
+                    access_key_id=req.access_key_id,
+                    secret_access_key=req.secret_access_key)
+                try:
+                    await run_in_threadpool(probe.check)
+                except StorageError as exc:
+                    return exc
+                return None
+            answers = dict(zip(one_each, await asyncio.gather(
+                *map(tried, one_each.values()))))
+            opened = sorted(region for region, no in answers.items() if no is None)
+            note = f"they open the filesystems in {', '.join(opened)}"
+            if not opened:
+                said: dict[str, list[str]] = {}
+                for region in sorted(answers):
+                    said.setdefault(answers[region].kind, []).append(str(answers[region]))
+                if "keys" in said and not said.keys() & {"silent", "refused"}:
+                    raise HTTPException(400, " ".join(["Not saved.", *said["keys"]]))
+                note = next(said[kind][0] for kind in ("silent", "refused", "no_address")
+                            if kind in said)
         _save_env({
             "S3_ACCESS_KEY_ID": req.access_key_id,
             "S3_SECRET_ACCESS_KEY": req.secret_access_key,
@@ -2376,9 +2389,9 @@ def create_app(
         db.record_audit(
             current_principal(), "settings_s3_keys",
             f"S3 adapter keys saved to .env "
-            f"({'validated against a filesystem' if validated else 'not validated: no filesystem visible'})",
+            f"({'validated' if opened else 'not validated'}: {note})",
         )
-        return {"saved": True, "validated": validated}
+        return {"saved": True, "validated": bool(opened), "note": note}
 
     # -- preferences (the Settings-page policies; not secrets) ---------------------
 
@@ -9189,7 +9202,8 @@ def create_app(
                 # blind (field report: "no instance = blind filesystem").
                 raise HTTPException(
                     503,
-                    f"{exc}. Without these keys, files are still browsable "
+                    f"{exc}. Lambda gives them out for some regions only "
+                    f"(docs.lambda.com/platform/regions). Without these keys, files are still browsable "
                     f"whenever an instance mounting this filesystem is "
                     f"running: use its Files panel, or the agent's "
                     f"list_persistent_files which rides the SSH connection.",
@@ -9199,13 +9213,18 @@ def create_app(
     @app.get("/storage/files")
     async def list_storage_files(filesystem: str, prefix: str = ""):
         storage = await _storage_for(filesystem)
-        files = await run_in_threadpool(storage.list_files, prefix)
+        try:
+            files = await run_in_threadpool(storage.list_files, prefix, LIST_LIMIT + 1)
+        except StorageError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        cut = {"only_first": LIST_LIMIT} if len(files) > LIST_LIMIT else {}
         return {
             "filesystem": filesystem,
+            **cut,
             "files": [
                 {"key": f.key, "size_bytes": f.size_bytes,
                  "last_modified": f.last_modified}
-                for f in files
+                for f in files[:LIST_LIMIT]
             ],
         }
 
@@ -9216,6 +9235,11 @@ def create_app(
             await run_in_threadpool(storage.delete_file, key)
         except KeyError:
             raise HTTPException(404, f"file '{key}' not found")
+        except StorageError as exc:
+            unsure = (" Whether the file was deleted is not known: load the list again."
+                      if exc.kind == "silent" else "")
+            raise HTTPException(exc.status, f"{exc}{unsure}") from exc
+        db.record_audit(current_principal(), "file_delete", f"{filesystem}:{key}")
         return {"deleted": key}
 
     # -- the dashboard itself (static export) ------------------------------------------

@@ -328,6 +328,25 @@ async function storage() {
     ok(await until(async () => !(await page.getByText("The storage did not answer.").count()))
        && await says(page, /\d+ files?, .* total/), "and are shown");
   }
+
+  // A name with characters that end an address, and a filesystem with more
+  // files than the backend reads.
+  const deleted = [];
+  await page.route((url) => url.pathname.startsWith("/storage/files"), (route) => {
+    if (route.request().method() === "DELETE") {
+      deleted.push(route.request().url());
+      return route.fulfill({ json: { deleted: "" } });
+    }
+    return route.fulfill({ json: { only_first: 5000, files: [
+      { key: "runs/loss #1?.png", size_bytes: 3, last_modified: "2026-12-29T10:00:00+00:00" }] } });
+  });
+  await page.getByPlaceholder("e.g. models/").fill("runs/");
+  ok(await says(page, /only the first 5,000 of this filesystem/), "a list that was cut says so");
+  await page.getByRole("button", { name: "Delete", exact: true }).first().click();
+  await page.getByRole("button", { name: "Yes", exact: true }).click();
+  ok(await until(() => deleted.length === 1)
+     && deleted[0].includes("/storage/files/runs/loss%20%231%3F.png?filesystem="),
+     "a file is deleted by its whole name");
   await page.close();
 }
 

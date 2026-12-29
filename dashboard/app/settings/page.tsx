@@ -215,8 +215,9 @@ export default function SettingsPage() {
               </li>
               <li>
                 Generate storage keys under{" "}
-                <span className="font-mono">S3 Adapter Keys</span> (needed for
-                the Storage page).
+                <span className="font-mono">S3 Adapter Keys</span>, for the
+                region of your filesystem. Only the file list on the Storage
+                page needs them, and Lambda offers it in some regions only.
               </li>
               <li>
                 Register an SSH key in the Lambda console. Persistent
@@ -933,8 +934,8 @@ function S3KeysForm({ onSaved }: { onSaved: () => void }) {
       const result = await api.setS3Keys(accessKey.trim(), secretKey.trim());
       setNotice(
         result.validated
-          ? "Keys validated against your filesystem and saved."
-          : "Keys saved (no filesystem visible yet to validate against).",
+          ? `Keys saved: ${result.note}.`
+          : `Keys saved, but they have not opened a filesystem yet: ${result.note}`,
       );
       setAccessKey("");
       setSecretKey("");
