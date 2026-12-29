@@ -2052,7 +2052,9 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             warnings.append(
                 f"{_ENGINE_NAMES[engine]} has no parser for the form in which this model "
                 f"writes its tool calls, so they arrive as plain text: Claude Code, Codex "
-                f"and other agents cannot work with it")
+                f"and other agents cannot work with it"
+                + (". An agent session in Manifold can, because it reads them from the "
+                   "text" if model["template_call_form"] == "nemotron" else ""))
     elif from_template and recipe is FALLBACK_RECIPE:
         warnings.append(
             "unknown model family: its tool-call parser goes by the form of the calls "

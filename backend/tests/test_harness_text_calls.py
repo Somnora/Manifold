@@ -102,6 +102,88 @@ def test_calls_written_as_text_are_read(text, calls):
     assert found.tools == [name for name, _ in calls]
 
 
+CODE = 'def f(a):\n    return {"k": [a, 1]}  # <b>&amp; ü\n'
+LINE = ("read_file", {"path": "a.py", "start_line": 3})
+
+
+@pytest.mark.parametrize("text, calls", [
+    # GLM 4.5 and 5, Hunyuan 3 and 4
+    ("<tool_call>read_file\n<arg_key>path</arg_key>\n<arg_value>a.py</arg_value>\n"
+     "<arg_key>start_line</arg_key>\n<arg_value>3</arg_value>\n</tool_call>", [LINE]),
+    ("<tool_call>write_file<arg_key>path</arg_key><arg_value>a.py</arg_value><arg_key>content"
+     f"</arg_key><arg_value>{CODE}</arg_value></tool_call><tool_call>git_status</tool_call>",
+     [write(CODE), STATUS]),
+    ("<tool_calls:opensource>\n<tool_call:opensource>read_file<tool_sep:opensource>\n"
+     "<arg_key:opensource>path</arg_key:opensource>\n<arg_value:opensource>a.py"
+     "</arg_value:opensource>\n</tool_call:opensource>\n</tool_calls:opensource>", [READ]),
+    ("<tool_calls>\n<tool_call>git_status<tool_sep>\n</tool_call>\n</tool_calls>", [STATUS]),
+    # Gemma 4
+    ('<|tool_call>call:read_file{path:<|"|>a.py<|"|>,start_line:3}<tool_call|>', [LINE]),
+    (f'<|tool_call>call:write_file{{content:<|"|>{CODE}<|"|>,path:<|"|>a.py<|"|>}}<tool_call|>'
+     "<|tool_call>call:git_status{}<tool_call|>", [write(CODE), STATUS]),
+    # LFM2, Llama 4 (which puts every value into quotes), Olmo 3
+    ("<|tool_call_start|>[read_file(path='a.py', start_line=3), git_status()]<|tool_call_end|>",
+     [LINE, STATUS]),
+    ('[read_file(path="a.py", start_line="3")]', [LINE]),
+    ("<function_calls>git_status()</function_calls>", [STATUS]),
+    # Kimi K2
+    ('<|tool_calls_section_begin|><|tool_call_begin|>functions.read_file:0'
+     '<|tool_call_argument_begin|>{"path": "a.py"}<|tool_call_end|><|tool_call_begin|>'
+     "functions.git_status:1<|tool_call_argument_begin|>{}<|tool_call_end|>"
+     "<|tool_calls_section_end|>", [READ, STATUS]),
+    # MiniCPM 5
+    ('<function name="write_file"><param name="path">a.py</param><param name="content">'
+     f"<![CDATA[{CODE}</param></function>]]></param></function>",
+     [write(CODE + "</param></function>")]),
+    ('<function name="write_file"><param name="path">a.py</param><param name="content">1 &lt; 2'
+     "</param></function>", [write("1 < 2")]),
+    # Nemotron Nano, for which no engine has a parser
+    (f"<TOOLCALL>[{READ_JSON}, {STATUS_JSON}]</TOOLCALL>", [READ, STATUS]),
+    # DeepSeek V3, V3.1 and V4
+    ('<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>read_file\n```json\n'
+     '{"path": "a.py"}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>', [READ]),
+    ('<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>read_file<｜tool▁sep｜>{"path": "a.py"}'
+     "<｜tool▁call▁end｜><｜tool▁calls▁end｜>", [READ]),
+    ('<｜DSML｜tool_calls>\n<｜DSML｜invoke name="write_file">\n<｜DSML｜parameter name="path" '
+     f'string="true">a.py</｜DSML｜parameter>\n<｜DSML｜parameter name="content" string="true">{CODE}'
+     "</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>", [write(CODE)]),
+    # MiniMax M2, Seed-OSS, Intern-S1, two of Mistral's
+    ('<minimax:tool_call>\n<invoke name="read_file">\n<parameter name="path">a.py</parameter>\n'
+     "</invoke>\n</minimax:tool_call>", [READ]),
+    ("<seed:tool_call>\n<function=read_file>\n<parameter=path>a.py</parameter>\n</function>\n"
+     "</seed:tool_call>\n<seed:tool_call>\n<function=git_status>\n</function>\n</seed:tool_call>",
+     [READ, STATUS]),
+    (f"<|action_start|><|plugin|>\n{READ_JSON}\n<|action_end|>", [READ]),
+    ('[TOOL_CALLS]read_file[ARGS]{"path": "a.py"}[TOOL_CALLS]git_status[ARGS]{}', [READ, STATUS]),
+])
+def test_calls_as_the_templates_of_the_families_write_them(text, calls):
+    """What arrives from a server that was started without the parser for its
+    model (Phase 392). The forms are from the chat templates on HuggingFace."""
+    for before in ("", "I will look.\n\n"):
+        found = find_stray_calls(before + text, DECLARED)
+        assert found is not None and found.problem is None, found
+        assert (found.calls, found.before) == (calls, before.strip())
+
+
+@pytest.mark.parametrize("written, value", [
+    ("True", True), ("true", True), ("[{'old': 'a'}]", [{"old": "a"}]), ("\n3\n", 3),
+    ("three", "three")])
+def test_a_value_that_is_no_string_is_read_as_json_or_python(written, value):
+    declared = {"f": params(["x"], x={"type": "array"})}
+    found = find_stray_calls(f"<function=f><parameter=x>{written}</parameter></function>", declared)
+    assert found.calls == [("f", {"x": value})]
+
+
+@pytest.mark.parametrize("written, content", [
+    ("\nx = 1\n", "x = 1"), ("x = 1\ny = 2\n", "x = 1\ny = 2\n"), ("x = 1\n", "x = 1"),
+    ("\nx = 1\n\n", "x = 1\n")])
+def test_the_line_break_at_the_end_of_a_file_stays(written, content):
+    """MiMo and DeepSeek write a value without line breaks around it. The one
+    that a file ends with was taken for one of those."""
+    text = f"<function=write_file><parameter=path>a.py</parameter><parameter=content>{written}"
+    assert find_stray_calls(text + "</parameter></function>", DECLARED).calls == [write(content)]
+
+
 def test_the_text_before_the_call_is_kept_without_its_fence():
     found = find_stray_calls(f"I will read it.\n\n```json\n{READ_JSON}\n```", DECLARED)
     assert found.before == "I will read it."
@@ -116,6 +198,13 @@ def test_the_text_before_the_call_is_kept_without_its_fence():
      "its JSON is not valid (Expecting ',' delimiter after"),
     ('write_file {"path": "a.py", "content": "one', "its JSON is not valid (Unterminated string"),
     ('write_file(path="a.py", content="print("hi")")', "its arguments could not be read"),
+    ('[write_file(path="a.py", content="print("hi")")]', "its arguments could not be read"),
+    ("<|tool_call>call:read_file{path:a.py}<tool_call|>", "its arguments could not be read"),
+    ('<|tool_call>call:read_file{path:<|"|>a.py', "its arguments could not be read"),
+    ("<tool_call>read_file<arg_key>path</arg_key><arg_value>a.p", "its arguments could not be read"),
+    ("<tool_call>write_file<arg_key>path</arg_key><arg_value>a.py</arg_value><arg_key>content"
+     "</arg_key><arg_value>a </arg_value> b</arg_value></tool_call>", TEXT_AFTER),
+    ("<tool_call>git_status</tool_call> shows what changed.", TEXT_AFTER),
 ])
 def test_calls_that_cannot_run_as_written_say_why(text, problem):
     assert find_stray_calls(text, DECLARED).problem.startswith(problem)
@@ -135,6 +224,10 @@ def test_calls_that_cannot_run_as_written_say_why(text, problem):
     '{"name": "git_status", "description": "x", "parameters": {"type": "object", "properties": {}}}',
     '{"name": "read_file", "parameters": {"type": "object", "properties": {"path": {}}}}',
     "{ name: read_file }",
+    "<tool_call>read_file</tool_call>", "<function_calls>read_file()</function_calls>",
+    'read_file(path="a.py", **{"start_line": 3})', "git_status() lists the changes.", "- git_status(): what changed", "[git_status](docs.md)",
+    "[read_file(path)]", "[read_file(path=p), 1]", "[1, read_file(path='a.py')]",
+    "call: read_file", "<arg_key>path</arg_key>",
 ])
 def test_other_text_is_not_a_call(text):
     assert find_stray_calls(text, DECLARED) is None
@@ -155,6 +248,14 @@ def test_an_mcp_tool_schema_can_be_anything():
     "read_file\n" + " " * 50_000 + "x", STATUS_JSON + " \n" * 30_000 + "x",
     "<function=read_file>" + "<parameter=path>" * 5_000, "read_file " + "{{" * 20_000,
     "read_file\n" + "[" * 50_000,
+    "<tool_call>read_file" + "<arg_key>path</arg_key><arg_value>" * 5_000,
+    "<tool_call>read_file" + "<arg_key>p</arg_key><arg_value>a</arg_value>" * 5_000 + "x",
+    "<tool_call>git_status</tool_call>" * 5_000 + "x", "call:read_file{" + '<|"|>' * 20_001,
+    "call:read_file{" + "a:{" * 20_000, "[read_file(path='a')]\n" * 5_000 + "x",
+    "[read_file(" * 10_000, "[read_file(path=p)]\n" * 5_000,
+    '<function name="read_file"><param name="path">' + "<![CDATA[" * 10_000 + "</function>",
+    '<function name="read_file">' + "<![CDATA[]]>" * 10_000 + "</function>",
+    "<a_" * 20_000 + "read_file", "<tool_call>" * 10_000 + "read_file",
 ])
 def test_hostile_text_costs_little(text):
     """Each takes a few hundredths of a second; an open repeat in a pattern
@@ -168,8 +269,11 @@ def test_mangled_calls_never_raise():
     rng = random.Random(130)
     pieces = [SEEN_7B, SEEN_DOUBLED, SEEN_FENCED, READ_JSON, STATUS_JSON, 'read_file(path="a.py")',
               "<function=read_file>", "<parameter=path>", "</parameter>", "</function>",
+              "<tool_call>", "</tool_call>", "git_status", "<arg_key>path</arg_key>", "<arg_value>",
+              "</arg_value>", "call:read_file{", '<|"|>', "path:", "<![CDATA[", "]]>",
+              '<param name="path">', "</param>", "[read_file(path='a')", "[TOOL_CALLS]",
               "\ud800", "\0", "\u2028", "```", '"', "\\", "{", "}", "[", "]", "(", ")", "\n", " "]
-    for _ in range(4_000):
+    for _ in range(12_000):
         text = "".join(rng.choices(pieces, k=rng.randint(1, 8)))
         cut = sorted(rng.choices(range(len(text) + 1), k=2))
         find_stray_calls(text[:cut[0]] + text[cut[1]:], DECLARED)
@@ -213,6 +317,26 @@ async def test_a_call_sent_again_runs(tmp_path, repo, runtimes, mode):  # noqa: 
         assert sent["tool_calls"][0]["function"]["name"] == "write_file"
     else:
         assert "<tool_call>{" in sent["content"]
+
+
+@pytest.mark.parametrize("mode", ["native", "fallback"])
+@pytest.mark.parametrize("text", [
+    f"<tool_call>write_file<arg_key>path</arg_key><arg_value>hello.py</arg_value><arg_key>content"
+    f"</arg_key><arg_value>{GREET}</arg_value></tool_call>",
+    f'<|tool_call>call:write_file{{content:<|"|>{GREET}<|"|>,path:<|"|>hello.py<|"|>}}<tool_call|>',
+    "<TOOLCALL>[" + json.dumps({"name": "write_file", "arguments": {
+        "path": "hello.py", "content": GREET}}) + "]</TOOLCALL>"], ids=["glm", "gemma", "nemotron"])
+async def test_a_model_whose_server_has_no_parser_gets_its_work_done(  # noqa: F811
+        tmp_path, repo, runtimes, mode, text):
+    """Such a session ended "completed" after its first reply, or paused after the
+    third (GLM, whose <tool_call> was seen), and nothing was done."""
+    runtime, sid, model, row = await run(
+        tmp_path, repo, runtimes,
+        [Reply(content=text), Reply(content=text), Reply(content="Created.")], tool_mode=mode)
+    assert row["status"] == "completed", (row["status_reason"], row["last_error"])
+    assert (repo / "hello.py").read_text() == GREET and len(model.payloads) == 3
+    (note,) = repair_turns(runtime, sid)
+    assert "nothing in" in note["content"].lower() or "None of the tool calls" in note["content"]
 
 
 async def test_an_example_is_never_run(tmp_path, repo, runtimes):  # noqa: F811

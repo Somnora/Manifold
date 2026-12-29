@@ -209,6 +209,13 @@ that comes again), stops the reply, which ends the work on the GPU too, and
 asks again in the same way. Of the circles only the beginning is kept. What a
 model writes into a file is not looked at: a file may have many equal lines.
 
+Calls also arrive as text from every model whose server was started without
+the tool-call parser for it. Manifold knows how GLM, Kimi K2, Gemma 4, LFM2,
+Llama 4, DeepSeek, MiniMax M2, MiniCPM 5, Nemotron and others write them, and
+treats them by the same three rules. It does not read the text forms of
+gpt-oss, MiniMax M3 and Inkling: start their servers with their own parser,
+which a plan on the Models page does.
+
 Small models do this most. With Qwen2.5-Coder 1.5B every call arrived as
 text, in native and in fallback mode; the smaller the model, the more it
 helps to pick one that is good at calling tools.

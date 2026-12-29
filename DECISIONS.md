@@ -23295,3 +23295,23 @@ chat templates of 315 models that agents could use, and compared it with what ou
 - The reasoning parser of an unknown family is still none on vLLM. Its parsers treat an answer without a closing tag differently, and a wrong choice hides the
   answer. The gateway takes thoughts out of the text (Phases 372 to 377).
 - Not tried with a real engine; the parsers' code was read.
+
+## 2026-12-28 - Phase 392: a session reads calls as the model's family writes them
+
+Phase 391 gives a server the right parser. Servers that were started by hand, or before, have none, and for Nemotron Nano there is none. Then a call arrives as the text that
+the model wrote. An agent session has a reader for such calls since Phase 130, made from what Qwen2.5-Coder wrote. I had it read six kinds of calls as the chat templates of
+the surveyed models write them: 291 different texts. It read 100. It overlooked 132, among them all of GLM, Kimi K2, Gemma 4, LFM2 and Llama 4, and the session ended
+"completed" with nothing done. Of the rest it refused most because of a tag that it did not know, and got some values wrong.
+
+**Decided**
+- The reader knows the forms of the families now, 239 of the 291. The rule stays: the first such reply runs nothing and the model is told, a call that it sends again runs.
+- A file that ends with a line break keeps it. MiMo, DeepSeek and Seed write a value without line breaks around it, and the one at the end was taken for the form's own.
+- `True` and `[{'old': ...}]` are read for a parameter that is no string: many templates write Python there.
+- Several calls may stand in one line behind each other's closing tag. In running text a call still has to start its own line.
+- `git_status()` counts only between tags. In a list of what tools do it is prose.
+- A plan for a Nemotron says that a session can work with it.
+
+**Not read:** gpt-oss, Beam, Ergo, Inkling and MiniMax M3, whose text around a call is a language of its own and whose servers always need their own parser; and code with
+line breaks in a Python call without triple quotes (LFM2 and Llama 4 write that): there the quotes cannot be told apart, and the model is shown a form without quotes.
+
+**Not tried** with a real model.
