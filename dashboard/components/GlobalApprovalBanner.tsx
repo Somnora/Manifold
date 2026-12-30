@@ -251,57 +251,66 @@ export function ApprovalList() {
   );
 }
 
-function ApprovalCard({ card }: { card: Approval }) {
+// One card with its buttons below it. In the Workbench (inItsSession) it stands
+// between the conversation and the message field, so a long one scrolls in itself
+// and the buttons stay in view.
+export function ApprovalCard({
+  card,
+  inItsSession = false,
+}: {
+  card: Approval;
+  inItsSession?: boolean;
+}) {
   const { timeoutSeconds, stale, lastSuccess, busyId, decide } = useApprovals();
   const view = describeApproval(card);
   const busy = busyId === card.id;
 
   return (
-    <div
-      className="rounded-lg border border-amber-300 bg-amber-50/70 p-4"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-1">
-          <ApprovalWords card={card} view={view} />
+    <div className="space-y-2.5 rounded-lg border border-amber-300 bg-amber-50/70 p-3.5">
+      <div className={inItsSession ? "max-h-[38vh] overflow-y-auto" : ""}>
+        <ApprovalWords card={card} view={view} inItsSession={inItsSession} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={busy || stale}
+          onClick={() => decide(card.id, true)}
+          className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+        >
+          {busy ? "..." : "Approve"}
+        </button>
+        {view.sessionAllow && (
+          <button
+            type="button"
+            disabled={busy || stale}
+            data-testid="approval-allow-session"
+            onClick={() => decide(card.id, true, true)}
+            className="rounded border border-emerald-400 bg-white px-3 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+          >
+            Allow for session
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={busy || stale}
+          onClick={() => decide(card.id, false)}
+          className="rounded border border-red-300 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+        >
+          Deny
+        </button>
+        {stale && inItsSession ? (
+          <p className="text-xs text-red-800">
+            Manifold does not answer, so nothing can be decided now.
+          </p>
+        ) : (
           <ApprovalCountdown
             createdAt={card.created_at}
             timeout={timeoutSeconds}
             expiresAt={view.expiresAt}
             nowMs={lastSuccess ? lastSuccess.getTime() : null}
           />
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            disabled={busy || stale}
-            onClick={() => decide(card.id, true)}
-            className="rounded bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
-            {busy ? "..." : "Approve"}
-          </button>
-          {view.sessionAllow && (
-            <button
-              type="button"
-              disabled={busy || stale}
-              data-testid="approval-allow-session"
-              onClick={() => decide(card.id, true, true)}
-              className="rounded border border-emerald-400 bg-white px-3 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
-            >
-              Allow for session
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={busy || stale}
-            onClick={() => decide(card.id, false)}
-            className="rounded border border-red-300 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
-          >
-            Deny
-          </button>
-        </div>
+        )}
       </div>
-
     </div>
   );
 }
@@ -309,7 +318,7 @@ function ApprovalCard({ card }: { card: Approval }) {
 // What a card asks for, in words (Phase 484): who wants to do what, the whole
 // command or change, and what else there is to know. Here and in the Workbench,
 // where the open session is not named once more.
-export function ApprovalWords({
+function ApprovalWords({
   card,
   view,
   inItsSession = false,
@@ -318,18 +327,25 @@ export function ApprovalWords({
   view: ApprovalCardView;
   inItsSession?: boolean;
 }) {
+  const { setOpen } = useApprovals();
   return (
     <div data-testid="approval-words" className="space-y-1.5 text-xs text-zinc-700">
       <p className="text-sm font-medium text-zinc-900">
         {view.does}
         {view.to && <span className="break-all font-mono text-[13px]"> {view.to}</span>}
       </p>
-      {!inItsSession && (
+      {inItsSession ? (
+        <p className="font-medium text-amber-900">This waits for your approval.</p>
+      ) : (
         <p>
           {view.who} asks.{" "}
           {card.run_goal &&
             (view.href ? (
-              <Link href={view.href} className="text-teal-700 underline">
+              <Link
+                href={view.href}
+                onClick={() => setOpen(false)}
+                className="text-teal-700 underline"
+              >
                 {card.run_goal}
               </Link>
             ) : (
@@ -377,7 +393,7 @@ export function ApprovalWords({
 // and Autopilot timeouts are separate settings, so a harness card counted
 // down on Autopilot's clock can show the wrong time. Without expiresAt the
 // deadline is createdAt + timeout, as before.
-export function ApprovalCountdown({
+function ApprovalCountdown({
   createdAt,
   timeout,
   nowMs,

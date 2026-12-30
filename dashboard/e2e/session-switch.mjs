@@ -137,6 +137,43 @@ await box.press("Enter");
 await page.getByRole("button", { name: "Send", exact: true }).waitFor({ timeout: 10000 });
 ok(await box.inputValue() === "" && sentTo.length === 3, "and what was sent goes");
 
+// 7. A link to another session, on the Workbench itself. The page read its
+// address once, as it opened, and such a link did nothing (Phase 485).
+const at = new Date().toISOString();
+await page.route(/\/approvals\/pending$/, (route) => route.fulfill({ json: { timeout_seconds: 600, approvals: [{
+  id: "card", run_id: "harness:c", run_goal: "Gamma", seq: 1, status: "pending", action: "shell_mutating",
+  created_at: at, args: { tool: "run_shell", expires_at: at, preview: { command: "make", sandbox: "host" } } }] } }));
+await page.getByText("Something in another run or session waits for your approval.").waitFor({ timeout: 15000 });
+await page.getByTestId("global-approvals-chip").click();
+await page.getByRole("dialog").getByRole("link", { name: "Gamma" }).click();
+await talk("Gamma").waitFor({ timeout: 10000 });
+ok(await page.getByRole("dialog").count() === 0, "a card's link opens its session, and the list closes");
+ok((await pane.innerText()).includes("This waits for your approval."), "where the card waits as well");
+await page.reload({ waitUntil: "domcontentloaded" });
+await talk("Gamma").waitFor({ timeout: 30000 });
+ok(true, "the session that was open is open after a reload");
+
+// 8. The same with what the command palette offers, and more than once.
+const pick = async (entry) => {
+  await page.keyboard.press("ControlOrMeta+k");
+  const looked = page.getByRole("dialog").getByRole("textbox");
+  await looked.fill(entry);
+  await looked.press("Enter");
+};
+for (const [where, entry, title] of [
+  ["/workbench", "New agent session", "#new-session-title"],
+  ["/models", "Deploy Any Model", "#deploy-wizard-title"]]) {
+  await page.goto(`${BASE}${where}`, { waitUntil: "networkidle" });
+  let opened = 0;
+  for (let i = 0; i < 2; i++) {
+    await pick(entry);
+    opened += await page.locator(title).waitFor({ timeout: 5000 }).then(() => 1, () => 0);
+    await page.keyboard.press("Escape");
+    await page.locator(title).waitFor({ state: "detached", timeout: 5000 });
+  }
+  ok(opened === 2, `"${entry}" works on ${where} itself, twice (${opened})`);
+}
+
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
 process.exit(fail.length ? 1 : 0);

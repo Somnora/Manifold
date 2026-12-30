@@ -14,6 +14,7 @@ import {
 import { followSession, type SessionEvent } from "@/lib/sessionEvents";
 import { usePolling } from "@/lib/usePolling";
 import { useFollow } from "@/lib/useFollow";
+import { Asked, remember } from "@/components/Asked";
 import { CopyButton } from "@/components/CopyButton";
 import { LocalFolderField } from "@/components/LocalFolders";
 import { McpServersField } from "@/components/McpServersField";
@@ -28,12 +29,10 @@ import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
 import { SwarmTree } from "@/components/SwarmTree";
 import { ToolLine } from "@/components/ToolLine";
 import {
-  ApprovalCountdown,
-  ApprovalWords,
+  ApprovalCard,
   useApprovals,
 } from "@/components/GlobalApprovalBanner";
 import { formatMoney } from "@/lib/format";
-import { describeApproval } from "@/lib/approvalCard";
 import { NoModelYet } from "@/components/NoModelYet";
 import { useSessionModels } from "@/lib/sessionModels";
 import { LIMITS_COVER, SessionLimits } from "@/components/SessionLimits";
@@ -159,32 +158,9 @@ export default function WorkbenchPage() {
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const {
     pending: allPendingApprovals,
-    timeoutSeconds: approvalTimeoutSeconds,
-    stale: approvalsStale,
-    lastSuccess: approvalsLastSuccess,
-    busyId: approvalBusyId,
     decideError: approvalDecideError,
-    decide: decideApproval,
     setOpen: setGlobalApprovalsOpen,
   } = useApprovals();
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const t = params.get("tab");
-    const m = params.get("model");
-    const sid = params.get("session");
-    const act = params.get("action");
-    queueMicrotask(() => {
-      if (t === "evals") setPageTab("evals");
-      if (m) {
-        setPrefillModel(m);
-        setShowNewModal(true);
-      } else if (act === "new") {
-        setShowNewModal(true);
-      }
-      if (sid) setSelectedId(sid);
-    });
-  }, []);
 
   const {
     data: sessions,
@@ -234,10 +210,14 @@ export default function WorkbenchPage() {
   } = usePolling(loadSwarm, 4000, activeId);
 
   // What was said about the session before is not about this one.
-  function choose(id: string) {
+  function show(id: string) {
     setSelectedId(id);
     setActionErr("");
     setActionMsg("");
+  }
+  function choose(id: string) {
+    show(id);
+    remember("session", id);
   }
 
   // Live text and output, between the polls above.
@@ -397,7 +377,7 @@ export default function WorkbenchPage() {
       const forked = await api.forkHarnessSession(activeId, {
         from_step: stepIndex,
       });
-      setSelectedId(forked.id);
+      choose(forked.id);
       setActionMsg(`Forked new session ${forked.id} from step ${stepIndex}.`);
       refreshSessions();
     } catch (ex) {
@@ -478,11 +458,31 @@ export default function WorkbenchPage() {
         ) / 10
       : null;
 
+  function openForm() {
+    setPrefillModel("");
+    setShowNewModal(true);
+  }
+
   const stop = session ? describeStop(session) : null;
   const { results, answered } = resultsOfCalls(session?.turns ?? []);
 
   return (
     <div className="space-y-4">
+      <Asked
+        keep={["session"]}
+        answers={{
+          tab: (tab) => setPageTab(tab === "evals" ? "evals" : "cockpit"),
+          action: openForm,
+          model: (model) => {
+            setPrefillModel(model);
+            setShowNewModal(true);
+          },
+          session: (id) => {
+            setPageTab("cockpit");
+            if (id !== selectedId) show(id);
+          },
+        }}
+      />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
@@ -534,7 +534,7 @@ export default function WorkbenchPage() {
             )}
             <button
               type="button"
-              onClick={() => setShowNewModal(true)}
+              onClick={openForm}
               data-testid="new-workbench-session-btn"
               className="rounded bg-zinc-900 px-3 py-1.5 font-medium text-white hover:bg-zinc-800"
             >
@@ -668,7 +668,7 @@ export default function WorkbenchPage() {
               ) : !session ? (
                 <NothingOpen
                   first={sessions !== null && sessions.length === 0}
-                  onNew={() => setShowNewModal(true)}
+                  onNew={openForm}
                 />
               ) : (
                 <>
@@ -966,73 +966,23 @@ export default function WorkbenchPage() {
                             {approvalDecideError}
                           </p>
                         )}
-                        {mine.map((card: Approval) => {
-                          const view = describeApproval(card);
-                          const busy = approvalBusyId === card.id;
-                          return (
-                            <div
-                              key={card.id}
-                              className="flex flex-wrap items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <ApprovalWords card={card} view={view} inItsSession />
-                                <ApprovalCountdown
-                                  createdAt={card.created_at}
-                                  timeout={approvalTimeoutSeconds}
-                                  expiresAt={view.expiresAt}
-                                  nowMs={
-                                    approvalsLastSuccess
-                                      ? approvalsLastSuccess.getTime()
-                                      : null
-                                  }
-                                />
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={busy || approvalsStale}
-                                  onClick={() => decideApproval(card.id, true)}
-                                  className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                                >
-                                  {busy ? "..." : "Approve"}
-                                </button>
-                                {view.sessionAllow && (
-                                  <button
-                                    type="button"
-                                    disabled={busy || approvalsStale}
-                                    data-testid="workbench-allow-session"
-                                    onClick={() =>
-                                      decideApproval(card.id, true, true)
-                                    }
-                                    className="rounded border border-emerald-400 bg-white px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
-                                  >
-                                    Allow for session
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={busy || approvalsStale}
-                                  onClick={() => decideApproval(card.id, false)}
-                                  className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
-                                >
-                                  Deny
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
+                        {mine.map((card) => (
+                          <ApprovalCard key={card.id} card={card} inItsSession />
+                        ))}
                         {mine.length === 0 && others > 0 && (
                           <div className="flex items-center justify-between gap-2 text-[11px] text-amber-900">
                             <span>
-                              {others} pending approval{others === 1 ? "" : "s"}{" "}
-                              in another run or session.
+                              {others === 1
+                                ? "Something in another run or session waits"
+                                : `${others} things in other runs or sessions wait`}{" "}
+                              for your approval.
                             </span>
                             <button
                               type="button"
                               onClick={() => setGlobalApprovalsOpen(true)}
                               className="rounded border border-amber-300 bg-amber-100 px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-200"
                             >
-                              Review queue
+                              Show
                             </button>
                           </div>
                         )}
@@ -1336,7 +1286,7 @@ export default function WorkbenchPage() {
           onClose={() => setShowNewModal(false)}
           onCreated={(created) => {
             setShowNewModal(false);
-            setSelectedId(created.id);
+            choose(created.id);
             refreshSessions();
           }}
         />

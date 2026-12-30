@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, type Launch, type Utilization } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { StatusBadge } from "@/components/Badge";
+import { Asked, remember } from "@/components/Asked";
 import { AuditLog } from "@/components/AuditLog";
 import { PageTitle } from "@/components/PageTitle";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -19,17 +20,14 @@ type Tab = "spend" | "audit" | "worklog";
 export default function ActivityPage() {
   const [tab, setTab] = useState<Tab>("spend");
 
-  // Deep links: /history?tab=audit or /history?tab=worklog.
-  // Read on the client only - the static export prerenders without a query.
-  useEffect(() => {
-    const q = new URLSearchParams(window.location.search).get("tab");
-    if (q === "audit" || q === "worklog") {
-      queueMicrotask(() => setTab(q));
-    }
-  }, []);
-
   return (
     <div className="space-y-4">
+      <Asked
+        keep={["tab"]}
+        answers={{
+          tab: (asked) => setTab(asked === "audit" || asked === "worklog" ? asked : "spend"),
+        }}
+      />
       <PageTitle name="Activity">
         What your machines cost, what was done and by whom, and a log of finished work.
       </PageTitle>
@@ -43,7 +41,7 @@ export default function ActivityPage() {
         ).map(([key, label]) => (
           <button
             key={key}
-            onClick={() => setTab(key)}
+            onClick={() => remember("tab", key)}
             className={`px-4 py-1.5 ${
               tab === key
                 ? "bg-zinc-900 text-white"

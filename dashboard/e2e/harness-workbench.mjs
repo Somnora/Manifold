@@ -96,7 +96,8 @@ const agentCard = {
   action: "harness_shell", created_at: new Date(now).toISOString(),
   args: {
     tool: "run_shell", call_id: "c1", expires_at: new Date(now + 170_000).toISOString(),
-    preview: { command: "npm test -- --runInBand", cwd: "/work/demo", sandbox: "host", risk: "mutating",
+    preview: { files_changed_by_session: ["a.js", "b, c.js"],
+               command: "npm test -- --runInBand", cwd: "/work/demo", sandbox: "host", risk: "mutating",
                note: "Runs directly on the computer that Manifold runs on." },
   },
 };
@@ -116,7 +117,7 @@ const jobCard = {
 };
 const wakeCard = {
   ...autopilotCard, id: "card-wake", run_id: "autowake:coder", run_goal: null,
-  args: { alias: "coder", model_id: "Qwen/Qwen3-8B", instance_type: "gpu_1x_a100", hourly_rate_usd: 1.99 },
+  args: { alias: "coder", idle_timeout_seconds: 900, model_id: "Qwen/Qwen3-8B", instance_type: "gpu_1x_a100", hourly_rate_usd: 1.99 },
 };
 const reply = (status, json) =>
   ({ status, json, headers: { "access-control-allow-origin": "*" } });
@@ -150,6 +151,8 @@ ok(/In the folder:\s*\/work\/demo/.test(cards) && /Region:\s*us-west-1/.test(car
    "with where it happens", cards);
 ok(/Start the job gpu-smoke\s+Autopilot asks/.test(cards) && cards.includes("$0.75 per hour"),
    "a job that gets a machine of its own has its price too", cards);
+ok(/changed:\s*a\.js, "b, c\.js"/.test(cards) && /unused for:\s*15m/.test(cards),
+   "files and times are not written as in the code", cards);
 ok(cards.includes("A request to the model name coder asks.") && cards.includes("$1.99 per hour"),
    "a name that starts a machine is not called Autopilot", cards);
 ok(cards.includes("$1.29 per hour"), "a card that rents a GPU names its price");

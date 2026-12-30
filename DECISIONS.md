@@ -24948,3 +24948,20 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   a class or an action, that has no words.
 - **Not changed:** what asks, who may decide, the stored cards, and
   `manifold-agent`, whose cards name the fields as an agent's tools do.
+
+## 2026-12-30 - Phase 485: a link works on the page it leads to
+
+- The Workbench, Models, Autopilot and Activity pages read their address once, as
+  they opened. On the Workbench "New agent session" in the command palette did
+  nothing, on Models "Deploy Any Model" did nothing, and the new link on an
+  approval card could not open another session.
+- **What:** `components/Asked.tsx` does what the address asks whenever it changes.
+  It takes out what was done, so that the same link works again. What says which
+  part is open (`tab`, `session`, `brain`) stays, and the pages write it there
+  (`remember`): after a reload the same session is open.
+- **Why not each page with `useSearchParams`:** the static export needs a Suspense
+  boundary around it, and all four need the same three rules.
+- **The approval card:** its buttons stand below the text and no longer beside it,
+  where they left it half the width. The Workbench draws the same card, says "This
+  waits for your approval", and lets a long one scroll in itself so that the
+  buttons stay in view. Files and times are written as a person writes them.

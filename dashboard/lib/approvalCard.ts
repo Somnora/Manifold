@@ -11,7 +11,7 @@
 // look for args.command and args.path, found neither on a harness card, and
 // showed only the approval class: "Approve" with nothing to approve.
 import type { Approval } from "./api";
-import { cloudName, formatMoney } from "./format";
+import { cloudName, formatDuration, formatMoney } from "./format";
 import { toolInWords } from "./toolWords";
 
 export type ApprovalCardView = {
@@ -80,9 +80,9 @@ const LABELS: Record<string, string> = {
   max_escalations: "Times allowed",
   alias: "Name for the model",
   model_id: "Model",
-  max_active_seconds: "Longest time awake, in seconds",
-  idle_timeout_seconds: "Ends when unused for, in seconds",
-  max_lifetime_seconds: "Ends in any case after, in seconds",
+  max_active_seconds: "Longest time awake",
+  idle_timeout_seconds: "Ends when unused for",
+  max_lifetime_seconds: "Ends in any case after",
   requested_by: "Asked by",
   preview_notes: "Not shown exactly as it is",
 };
@@ -123,6 +123,11 @@ function inWords(field: string, value: unknown): string {
       ? "yes, there is a checkpoint"
       : value.replace(/^unavailable/, "no");
   }
+  if (field.endsWith("_seconds") && typeof value === "number") return formatDuration(value);
+  if (field === "files_changed_by_session" && Array.isArray(value)) {
+    // A name with a comma in it keeps its quotes, so that it is not two.
+    return value.map((n) => (String(n).includes(",") ? JSON.stringify(n) : n)).join(", ");
+  }
   return shown(value);
 }
 
@@ -143,7 +148,7 @@ export function describeApproval(card: Approval): ApprovalCardView {
     does = `Run a command ${WHERE[String(body.sandbox)] ?? ""}`.trim();
     to = "";
   } else if (typeof body.server === "string" && typeof body.tool === "string") {
-    does = `Ask the MCP server ${body.server} for`;
+    does = `Use a tool of the MCP server ${body.server}:`;
     to = body.tool;
   }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import {
   api,
@@ -11,6 +11,7 @@ import {
   type GateableAction,
 } from "@/lib/api";
 import { ApprovalsPanel } from "@/components/ApprovalsPanel";
+import { Asked } from "@/components/Asked";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { PageTitle } from "@/components/PageTitle";
@@ -43,11 +44,6 @@ const KIND_TONE: Record<Brain["kind"], string> = {
 // guards bind the autopilot exactly as they bind you.
 export default function AutopilotPage() {
   const [pickedBrain, setPickedBrain] = useState("");
-  // The Models page sends a visitor here with the one to use.
-  useEffect(() => {
-    const ref = new URLSearchParams(window.location.search).get("brain");
-    if (ref) queueMicrotask(() => setPickedBrain(ref));
-  }, []);
   const [goal, setGoal] = useState("");
   const [maxSteps, setMaxSteps] = useState(20);
   const [tokenCap, setTokenCap] = useState("");
@@ -147,6 +143,8 @@ export default function AutopilotPage() {
 
   return (
     <div className="space-y-6">
+      {/* The Models page sends a visitor here with the one to use. */}
+      <Asked keep={["brain"]} answers={{ brain: setPickedBrain }} />
       <PageTitle name="Autopilot">
         Give it a goal, and a model launches GPU machines, runs jobs and reads the
         results by itself until it is done. To work on code and files with an agent, use

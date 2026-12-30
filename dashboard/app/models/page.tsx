@@ -28,6 +28,7 @@ import { HubDownload } from "@/components/HubDownload";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
 import { StartRunner, type RunnerChoice } from "@/components/StartRunner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
+import { Asked, remember } from "@/components/Asked";
 import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatMoney } from "@/lib/format";
@@ -52,20 +53,6 @@ export default function ModelsHubPage() {
   // What the form for a new local runner starts with. null: it is closed.
   const [runnerForm, setRunnerForm] = useState<RunnerChoice | null>(null);
   const { openModelShell } = useTerminalDock();
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const q = params.get("tab");
-    const action = params.get("action");
-    queueMicrotask(() => {
-      if (q === "evals" || q === "local" || q === "models") {
-        setTab(q);
-      }
-      if (action === "deploy") setShowDeploy(true);
-      else if (action === "connect") setConnectModel("");
-      else if (action === "runner") setRunnerForm({});
-    });
-  }, []);
 
   const {
     data: brains,
@@ -127,13 +114,25 @@ export default function ModelsHubPage() {
 
   function runnerStarted() {
     setRunnerForm(null);
-    setTab("models");
+    remember("tab", "models");
     refreshRunners();
     refreshBrains();
   }
 
   return (
     <div className="space-y-6">
+      <Asked
+        keep={["tab"]}
+        answers={{
+          tab: (asked) =>
+            setTab(asked === "evals" || asked === "local" ? asked : "models"),
+          action: (asked) => {
+            if (asked === "deploy") setShowDeploy(true);
+            else if (asked === "connect") setConnectModel("");
+            else if (asked === "runner") setRunnerForm({});
+          },
+        }}
+      />
       <div className="flex flex-wrap items-center justify-between gap-4">
         <PageTitle name="Models">
           Every model you can use: on GPU machines, on this computer, or from a
@@ -177,7 +176,7 @@ export default function ModelsHubPage() {
           <button
             key={key}
             type="button"
-            onClick={() => setTab(key)}
+            onClick={() => remember("tab", key)}
             className={`px-4 py-1.5 ${
               tab === key
                 ? "bg-zinc-900 text-white"
@@ -585,7 +584,7 @@ export default function ModelsHubPage() {
           onClose={() => setShowDeploy(false)}
           onDeployed={() => {
             setShowDeploy(false);
-            setTab("models");
+            remember("tab", "models");
             refreshServers();
             refreshBrains();
           }}
