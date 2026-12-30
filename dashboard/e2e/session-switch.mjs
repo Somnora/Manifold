@@ -19,15 +19,15 @@ const ok = (cond, msg) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const session = (id, title) => ({
-  id, title, status: "paused", model_ref: "local:test", workspace_kind: "none",
-  workspace_root: null, parent_session_id: null, forked_from_step: null,
+  id, title, status: "paused", model_ref: "local:test", workspace_kind: "local",
+  workspace_root: "/w", parent_session_id: null, forked_from_step: null,
   sandbox: "none", tool_mode: "native", tool_names: [], running: false,
   pending_approvals: [], last_error: null,
   checkpoints: [{ id: `cp-${id}`, step_index: 1, kind: "auto", files_changed: [] }],
   turns: [{ step_index: 0, role: "user", content: `This is the talk of ${title}.` }],
 });
 const views = { a: session("a", "Alpha"), b: session("b", "Beta"), c: session("c", "Gamma") };
-const delay = { a: 0, b: 0, c: 0, messages: 0 };
+const delay = { a: 0, b: 0, c: 0, messages: 0, rollback: 0 };
 const broken = new Set();
 const asked = [];
 const sentTo = [];
@@ -50,6 +50,12 @@ await page.route(/\/harness\/sessions(\/|$|\?)/, async (route) => {
     if (part === "messages") {
       sentTo.push(id);
       await sleep(delay.messages);
+    }
+    if (part === "rollback") {
+      await sleep(delay.rollback);
+      return json({ performed: true, ok: false, incomplete: true, checkpoint_id: "cp-a",
+        restored_files: ["one.py"], errors: [{ path: "two.py", error: "no space left" }],
+        safety_checkpoint_id: "cp-before" });
     }
     return json({});
   }
@@ -153,6 +159,24 @@ await sleep(1500);
 ok(await box.inputValue() === "Only for Beta" && sentTo.at(-1) === "a",
    "what is on its way to one session takes nothing from another");
 await box.fill("");
+
+// 6c. Files that could not be put back. The page said "Rolled back" whatever the answer
+// was (Phase 513), and said it in whichever session was open by then.
+await choose("Alpha");
+await talk("Alpha").waitFor({ timeout: 10000 });
+delay.rollback = 1500;
+await page.getByTestId("checkpoint").getByRole("button", { name: "Go back" }).click();
+await choose("Gamma");
+await talk("Gamma").waitFor({ timeout: 10000 });
+await sleep(2000);
+const partly = page.getByText("Only a part went back to cp-a.");
+ok(await partly.count() === 0, "what became of one session's files is not said about another");
+await choose("Alpha");
+await partly.waitFor({ timeout: 10000 });
+const told = await partly.innerText();
+ok(told.includes("Put back: one.py.") && told.includes("Failed: two.py: no space left") &&
+   told.includes("To take this back, go back to cp-before."),
+   "it says which files went back and which did not");
 
 // 7. A link to another session, on the Workbench itself. The page read its
 // address once, as it opened, and such a link did nothing (Phase 485).

@@ -121,6 +121,10 @@ def test_the_words():
     assert failed[0] == "Only a part went back to checkpoint c."
     assert "  Not known whether changed: b" in failed and "  Failed: x: no space" in failed
     assert "  Failed: the connection broke" in failed
+    refused = describe_rollback({
+        "performed": False, "ok": False, "incomplete": True, "checkpoint_id": "c",
+        "errors": [{"path": None, "error": "the connection broke"}]})
+    assert refused[0].startswith("No file was changed"), "nothing went back, not a part"
     assert "Nothing to put back" in describe_rollback(
         {"performed": False, "ok": True, "checkpoint_id": "c"})[0]
 

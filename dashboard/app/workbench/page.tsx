@@ -34,10 +34,11 @@ import {
   ApprovalCard,
   useApprovals,
 } from "@/components/GlobalApprovalBanner";
-import { formatMoney } from "@/lib/format";
+import { formatDate, formatMoney } from "@/lib/format";
 import { NoModelYet } from "@/components/NoModelYet";
 import { useSessionModels } from "@/lib/sessionModels";
 import { LIMITS_COVER, SessionLimits } from "@/components/SessionLimits";
+import { savedWhen, whatWentBack } from "@/lib/checkpoints";
 import { describeStop, statusWords } from "@/lib/sessionStatus";
 
 type WorkbenchTab = "cockpit" | "evals";
@@ -147,6 +148,8 @@ export default function WorkbenchPage() {
   // here stood in the box of the next session that was opened, and Enter sent it there.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
+  // The checkpoint whose state is being put back now.
+  const [goingBack, setGoingBack] = useState("");
   // What came of the last act on each session. An answer that is late is about the
   // session it was asked for, not about the one that is open by then.
   const [errs, setErrs] = useState<Record<string, string>>({});
@@ -415,12 +418,19 @@ export default function WorkbenchPage() {
     if (!activeId) return;
     setActionErr("");
     setActionMsg("");
+    setGoingBack(checkpointId);
     try {
-      await api.rollbackHarnessSession(activeId, checkpointId);
-      setActionMsg(`Rolled back workspace to checkpoint ${checkpointId}.`);
+      const { whole, text } = whatWentBack(
+        await api.rollbackHarnessSession(activeId, checkpointId),
+      );
+      if (whole) setActionMsg(text);
+      else setActionErr(text);
       refreshSession();
+      refreshSwarm();
     } catch (ex) {
       setActionErr(ex instanceof ApiError ? ex.message : String(ex));
+    } finally {
+      setGoingBack("");
     }
   }
 
@@ -568,12 +578,12 @@ export default function WorkbenchPage() {
           />
 
           {actionErr && (
-            <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            <p className="whitespace-pre-line break-words rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
               {actionErr}
             </p>
           )}
           {actionMsg && (
-            <p className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+            <p className="whitespace-pre-line break-words rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
               {actionMsg}
             </p>
           )}
@@ -1250,43 +1260,46 @@ export default function WorkbenchPage() {
                   </div>
                 )}
 
-                <div className="border-t border-zinc-100 pt-3">
-                  <h2 className="font-semibold uppercase tracking-wide text-zinc-500">
-                    Git Checkpoints{" "}
-                    {session ? `(${session.checkpoints.length})` : "(—)"}
-                  </h2>
-                  {session && session.checkpoints.length === 0 && (
-                    <p className="mt-1 text-zinc-400">
-                      No checkpoints created yet.
+                {session && session.workspace_kind !== "none" && (
+                  <div className="border-t border-zinc-100 pt-3">
+                    <h2 className="font-semibold uppercase tracking-wide text-zinc-500">
+                      Go back ({session.checkpoints.length})
+                    </h2>
+                    <p className="mt-1 text-zinc-500">
+                      {session.checkpoints.length === 0
+                        ? "In a git repository, the files are saved before each step that changes them. Nothing is saved yet."
+                        : "Puts the files back as they were then. What is there now is saved first."}
                     </p>
-                  )}
-                  <div className="mt-2 space-y-1.5">
-                    {(session?.checkpoints ?? []).map((cp) => (
-                      <div
-                        key={cp.id}
-                        data-testid="checkpoint"
-                        className="flex items-center justify-between gap-2 rounded border border-zinc-200 bg-zinc-50 px-2 py-1.5 font-mono text-[10px]"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-semibold text-zinc-800">
-                            {cp.id}
-                          </div>
-                          <div className="text-zinc-400">
-                            step {cp.step_index} ·{" "}
-                            {cp.files_changed?.length ?? 0} {cp.files_changed?.length === 1 ? "file" : "files"}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => rollbackTo(cp.id)}
-                          className="shrink-0 rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-zinc-700 hover:bg-zinc-100"
+                    <div className="mt-2 space-y-1.5">
+                      {[...session.checkpoints].reverse().map((cp) => (
+                        <div
+                          key={cp.id}
+                          data-testid="checkpoint"
+                          className="flex items-center justify-between gap-2 rounded border border-zinc-200 bg-zinc-50 px-2 py-1.5 font-mono text-[10px]"
                         >
-                          Rollback
-                        </button>
-                      </div>
-                    ))}
+                          <div className="min-w-0">
+                            <div className="font-sans text-[11px] font-medium text-zinc-800">
+                              {savedWhen(cp)}
+                            </div>
+                            <div className="truncate text-zinc-400">
+                              {cp.created_at && `${formatDate(cp.created_at)} · `}
+                              {cp.id}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => rollbackTo(cp.id)}
+                            disabled={session.running || goingBack !== ""}
+                            title={session.running ? "Not while the agent works: interrupt it first." : undefined}
+                            className="shrink-0 rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-zinc-700 hover:bg-zinc-100 disabled:opacity-50"
+                          >
+                            {goingBack === cp.id ? "Going back..." : "Go back"}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
               </aside>
             )}
           </div>

@@ -328,7 +328,8 @@ def describe_rollback(res: dict) -> list[str]:
                  "/undo goes one step further."]
     else:
         lines = [f"Went back to checkpoint {checkpoint}." if whole else
-                 f"Only a part went back to checkpoint {checkpoint}."]
+                 f"Only a part went back to checkpoint {checkpoint}." if res.get("performed") else
+                 f"No file was changed: going back to checkpoint {checkpoint} did not work."]
     for label, key in (("Put back", "restored_files"), ("Removed", "removed_files"),
                        ("Not known whether changed", "uncertain_files"),
                        ("Left alone, ignored by git", "kept_ignored"),

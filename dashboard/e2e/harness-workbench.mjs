@@ -412,7 +412,7 @@ await newSessionHeading.waitFor({ state: "detached", timeout: 5000 });
   ok(ways.join(" ") === "/models?action=runner /models?action=deploy /settings?tab=models#model-keys",
      "without a model the Workbench says how to get one, the free way first");
   ok(await fresh.getByRole("button", { name: "Details" }).count() === 0 &&
-     await fresh.getByText("Git Checkpoints").count() === 0,
+     await fresh.getByText(/^Go back/).count() === 0,
      "and shows no empty panel about a session that is not there");
   await fresh.getByTestId("new-workbench-session-btn").click();
   const form = fresh.getByRole("dialog");

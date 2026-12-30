@@ -25476,3 +25476,21 @@ error, "Forked") is shown with the session it was about, also when its answer is
 **Alternatives:** Dropping the choice when it ends. The job would then run on another machine
 than the one that was meant, or at once instead of after a job that did not succeed.
 
+## 2026-12-30 - Phase 513: going back says what it did
+
+**Found:** The Workbench answered every rollback with "Rolled back workspace to checkpoint
+...", also when the backend had said that only some of the files went back, which ones
+failed, or that nothing was changed. `manifold-agent` has said it since `/undo` exists. The
+list named each saved state by its id and a number of files, which were the files changed
+before it and not the ones that going back would touch.
+
+**Decided:** `lib/checkpoints.ts` words the answer as `manifold-agent` does: what was put
+back, removed, left alone or failed, and which state takes it back. What did not go back in
+full is shown as an error. A saved state says when it was made ("Before step 4"), the newest
+first, and the section is called "Go back". `manifold-agent` no longer says "Only a part
+went back" when no file was changed.
+
+**Alternatives:** A question before it. The state before is saved each time, so one click
+takes it back, and a question about something harmless teaches people to click through the
+ones that matter.
+

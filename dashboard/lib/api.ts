@@ -2363,7 +2363,7 @@ export const api = {
     ).then((r) => r.session),
 
   rollbackHarnessSession: (sessionId: string, checkpointId: string) =>
-    request<Record<string, unknown>>(
+    request<RollbackAnswer>(
       `/harness/sessions/${sessionId}/rollback`,
       { method: "POST", body: JSON.stringify({ checkpoint_id: checkpointId }) },
     ),
@@ -2931,6 +2931,22 @@ export type HarnessCheckpoint = {
   kind: string;
   files_changed?: { status: string; path: string }[];
   created_at?: string;
+};
+
+export type RollbackAnswer = {
+  checkpoint_id: string;
+  // false: no file was changed, for certain.
+  performed: boolean;
+  ok: boolean;
+  incomplete: boolean;
+  restored_files?: string[] | null;
+  removed_files?: string[] | null;
+  uncertain_files?: string[] | null;
+  kept_ignored?: string[] | null;
+  skipped_nested?: string[] | null;
+  errors?: { path: string | null; error: string }[] | null;
+  // The state before it, saved first: going back there takes it back.
+  safety_checkpoint_id: string | null;
 };
 
 export type HarnessSessionSummary = {

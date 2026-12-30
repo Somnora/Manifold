@@ -140,8 +140,13 @@ await check({
   // 4. Undone: the person's text is back, and the work counts as unmerged.
   const undo = (await result.innerText()).match(/ckpt_[0-9a-f]+/)[0];
   const row = page.getByTestId("checkpoint").filter({ hasText: undo });
-  await row.getByRole("button", { name: "Rollback" }).click();
-  await page.getByText(`Rolled back workspace to checkpoint ${undo}.`).waitFor();
+  await row.getByText("Before a helper's work was merged").waitFor();
+  await row.getByRole("button", { name: "Go back" }).click();
+  const back = page.getByText(`The files are as they were at ${undo}.`);
+  await back.waitFor();
+  const told = await back.innerText();
+  ok(told.includes("Put back: calc.py.") && /To take this back, go back to ckpt_[0-9a-f]+\./.test(told),
+     "going back says which files it put back and how to take it back", told);
   ok(read("calc.py") === beside && read("greeting.txt") === "hello\n",
      "undoing a merge brings back exactly what was there");
   await summer.getByText("1 file not merged yet").waitFor();

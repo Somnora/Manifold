@@ -972,7 +972,8 @@ checked this way.
 A rollback (`POST .../rollback`, or the model's own `git_rollback` tool)
 puts the files back exactly as they were at that checkpoint, byte for byte.
 It first saves the current state as another checkpoint, so a rollback can
-itself be undone. Ignored files are never deleted, nested repositories
+itself be undone. In the Workbench the saved states stand under "Go back", and
+the page says which files were put back and which could not be. Ignored files are never deleted, nested repositories
 are skipped, and nothing inside a git directory is restored or removed
 (even from a checkpoint taken before that rule; the result lists those
 folders as `skipped_git_dirs`). Every session sharing the workspace is
