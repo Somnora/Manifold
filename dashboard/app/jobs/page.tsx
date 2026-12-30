@@ -418,7 +418,7 @@ export default function JobsPage() {
       setNotice(
         `The job is cancelled. The GPU launched for it ` +
           (asking ? "is still being asked for. " : "goes on and costs money. ") +
-          `End it under Instances, or the idle timeout does.`,
+          `End it under Machines, or the idle timeout does.`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -636,7 +636,7 @@ export default function JobsPage() {
                       onChange={(e) => setTargetInstance(e.target.value)}
                     >
                       <option value="">
-                        first free instance ({connected.length} connected)
+                        first free machine ({connected.length} connected)
                       </option>
                       {connected.map((i: Instance) => (
                         <option
@@ -657,8 +657,8 @@ export default function JobsPage() {
                     <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                       {target
                         ? `${target.name} has no filesystem, so this job cannot run there.`
-                        : "No connected instance has a filesystem, so this job cannot run on them. It waits if one that has a filesystem is starting, and fails otherwise."}{" "}
-                      A filesystem cannot be attached later: launch an instance
+                        : "No connected machine has a filesystem, so this job cannot run on them. It waits if one that has a filesystem is starting, and fails otherwise."}{" "}
+                      A filesystem cannot be attached later: launch a machine
                       with one
                       {template.role === "server"
                         ? "."
@@ -672,7 +672,7 @@ export default function JobsPage() {
                 {!auto.enabled && instances != null && connected.length === 0 && (
                   <p className="rounded border border-zinc-200 bg-zinc-100 px-3 py-2 text-xs text-zinc-500">
                     No machine is connected: this job will wait in the queue
-                    until one is (launch one on Instances)
+                    until one is (launch one on Machines)
                     {serverTemplates.has(selected)
                       ? ". Or deploy the model from the Models page, which can rent the GPU too."
                       : ", or choose a new GPU for this job above."}
@@ -1223,8 +1223,8 @@ function TaskCard({
               className="font-mono text-zinc-400"
               title={
                 task.actual_cost_cents !== null
-                  ? "What this job actually cost: run time at the instance's hourly rate. Compare against the pre-launch estimate."
-                  : "Run time. No cost shown: this instance was not launched by Manifold, so its rate is unknown."
+                  ? "What this job actually cost: run time at the machine's hourly rate. Compare against the pre-launch estimate."
+                  : "Run time. No cost shown: this machine was not launched by Manifold, so its rate is unknown."
               }
             >
               {formatDuration(task.runtime_seconds)}

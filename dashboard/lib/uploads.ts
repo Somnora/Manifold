@@ -207,7 +207,7 @@ async function clearAway(instanceId: string, path: string): Promise<string> {
     await api.uploadDiscard(instanceId, path);
     return "";
   } catch {
-    return `What had arrived may still be on the instance, as ${path}.part.`;
+    return `What had arrived may still be on the machine, as ${path}.part.`;
   }
 }
 

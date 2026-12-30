@@ -272,7 +272,7 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
               title={
                 l.status === "active"
                   ? "Still running. Its cost so far is in the summary above."
-                  : "This instance existed but Manifold never observed it stop, so its runtime is a range, not a number. See the summary above."
+                  : "This machine existed but Manifold never observed it stop, so its runtime is a range, not a number. See the summary above."
               }
             >
               {l.status === "active" ? "running" : "unknown"}

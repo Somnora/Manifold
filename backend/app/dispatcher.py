@@ -1795,7 +1795,7 @@ class Dispatcher:
                     "disk_nearly_full",
                     f"A disk of {self.db.machine_name(instance_id)} is nearly full",
                     f"{said}. A job that cannot write fails, for example when "
-                    f"it saves a checkpoint. Files on the instance's card "
+                    f"it saves a checkpoint. Files on the machine's card "
                     f"shows what is large.",
                     # Once a day for each disk, also after a restart.
                     ref=f"disk:{instance_id}:{disk['path']}:{utcnow()[:10]}")
@@ -7319,7 +7319,7 @@ class Dispatcher:
             self._ring_watch(
                 watch, f"A {watch['instance_type']} is being launched all the same",
                 "The watch was cancelled when its launch had already begun. Cancel "
-                "the launch on the Instances page if you do not want it.")
+                "the launch on the Machines page if you do not want it.")
         else:
             self.db.update_watch(watch["id"], status="launching",
                                  launch_id=launch["id"], detail=None)

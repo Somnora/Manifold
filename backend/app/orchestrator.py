@@ -260,7 +260,7 @@ MEASURE_COPIES_SECONDS = 20.0
 REDIAL_SECONDS = 30
 
 
-ADD_THIS_KEY = ("The launch form on the Instances page can add this computer's key to your "
+ADD_THIS_KEY = ("The launch form on the Machines page can add this computer's key to your "
                 "Lambda account.")
 
 
@@ -4913,7 +4913,7 @@ class Orchestrator:
             f"{self.db.machine_name(instance_id)} left running to protect data",
             f"{describe_unsaved(unsaved)} could not be saved, so termination was "
             f"refused and the GPU is still billing. {summarize(report)}. "
-            f"Save them or force-terminate from the instance card.",
+            f"Save them or force-terminate from the machine's card.",
             ref=instance_id,
         )
 
@@ -4948,7 +4948,7 @@ class Orchestrator:
         self.notifier.notify(
             "data_transferred",
             f"Files on the scratch disk of {self.db.machine_name(instance_id)} were deleted",
-            f"The instance was terminated automatically, and "
+            f"The machine was ended automatically, and "
             f"{describe_others(others)} went with it. They were not copied: "
             f"{why or 'saving to the persistent disk is off'}.",
             ref=instance_id)
@@ -4973,7 +4973,7 @@ class Orchestrator:
             self.notifier.notify(
                 "data_transferred",
                 f"Files in the home folder of {self.db.machine_name(instance_id)} were deleted",
-                f"The instance was terminated automatically. {said}. Manifold "
+                f"The machine was ended automatically. {said}. Manifold "
                 f"saves /workspace/ephemeral, not the home folder.",
                 ref=instance_id)
 
@@ -5688,7 +5688,7 @@ class Orchestrator:
             f"Manifold did not do that; `sudo shutdown` on the machine does, "
             f"for example. The GPU costs nothing now, but {disk} still does"
             f"{f', about ${cost:.0f} a month' if cost else ''}. Its files are "
-            f"on it. The Instances page says how to get them, or deletes it.",
+            f"on it. The Machines page says how to get them, or deletes it.",
             ref=launch["id"])
 
     def machines_left(self, provider: str, where: str, *,

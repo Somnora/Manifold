@@ -25,10 +25,10 @@ export function BurnChip() {
       ? `${silent.join(" and ")} did not say what is running there. `
       : "") +
     (count > 0
-      ? `${count} instance${count === 1 ? "" : "s"} running. Click to see them`
+      ? `${count} machine${count === 1 ? "" : "s"} running. Click to see them`
       : silent.length > 0
         ? "Nothing is known to be running"
-        : "No instances running");
+        : "No machines running");
   const dot =
     count > 0
       ? "animate-pulse bg-amber-500"

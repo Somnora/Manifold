@@ -129,7 +129,7 @@ export default function InstancesPage() {
           <Link href="/models?action=runner" className="font-medium underline">
             Models page
           </Link>{" "}
-          to serve local MLX / llama.cpp models on this machine at $0/hr.
+          to serve local MLX / llama.cpp models on this computer at $0/hr.
         </div>
       )}
       {setup?.demo && (
@@ -159,7 +159,7 @@ export default function InstancesPage() {
           {stale && lastSuccess && (
             <span className="mt-1 block font-medium">
               Everything below is a snapshot from{" "}
-              {lastSuccess.toLocaleTimeString()}, NOT live. Instances may
+              {lastSuccess.toLocaleTimeString()}, NOT live. Machines may
               have changed (or been terminated) since; check the Lambda
               console for current billing truth until the backend is back.
             </span>
@@ -170,7 +170,7 @@ export default function InstancesPage() {
       <section className="space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-            Running instances
+            Running machines
           </h2>
           <div className="flex flex-wrap items-start justify-end gap-x-6 gap-y-2 text-sm">
             <span className="text-zinc-500">
@@ -202,8 +202,8 @@ export default function InstancesPage() {
               : silentClouds.length > 0
                 ? "Nothing else is known to be running."
                 : data.turned_off.length > 0
-                  ? "No instances running."
-                  : "No instances running. Nothing is billing."}
+                  ? "No machines running."
+                  : "No machines running. Nothing is billing."}
           </p>
         ) : (
           // Stale = the backend stopped answering: grey the cards and block
@@ -249,7 +249,7 @@ export default function InstancesPage() {
 
       <section>
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Launch an instance
+          Launch a machine
         </h2>
         <LaunchForm
           key={setupChanges}

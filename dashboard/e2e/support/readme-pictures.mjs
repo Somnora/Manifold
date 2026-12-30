@@ -67,7 +67,7 @@ async function demo() {
   await take("storage");
   await open("/autopilot", "/brains", 640);     // not the list below: it names programs of this computer
   await page.getByPlaceholder(/^e\.g\. "Run the gpu-smoke job/).fill(
-    "Run the gpu-smoke job on this instance and report whether the GPU is healthy, then stop.");
+    "Run the gpu-smoke job on this machine and report whether the GPU is healthy, then stop.");
   await page.waitForTimeout(500);               // the button's change of colour
   await take("autopilot");
   await browser.close();

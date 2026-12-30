@@ -179,9 +179,9 @@ export function DistillConfigPanel({
           ) : offer.brains.length === 0 ? (
             <p className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-500">
               No model available to write it. It can be one served on a
-              running instance (queue{" "}
+              running machine (queue{" "}
               <span className="font-mono">vllm-serve</span> above), a local
-              model server on this machine (Ollama or LM Studio, detected
+              model server on this computer (Ollama or LM Studio, detected
               automatically), or the model of a company whose API key is saved{" "}
               <Link href="/settings?tab=models#model-keys" className="underline">
                 under Settings

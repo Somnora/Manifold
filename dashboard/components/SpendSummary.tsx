@@ -58,18 +58,18 @@ export function OrphanedSpendAlert({
   return (
     <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
       <span className="font-medium">
-        Still billing: {n} instance{n === 1 ? "" : "s"}
+        Still billing: {n} machine{n === 1 ? "" : "s"}
       </span>{" "}
       {n === 1 ? "is" : "are"} running on the cloud behind a launch record
       that says it failed. Nothing in Manifold will auto-terminate{" "}
       {n === 1 ? "it" : "them"}.{" "}
       {linkToInstances ? (
         <Link href="/" className="font-medium underline">
-          Open the instances page
+          Open the machines page
         </Link>
       ) : (
         <span className="font-medium">
-          Look for {n === 1 ? "it" : "them"} under Running instances below
+          Look for {n === 1 ? "it" : "them"} under Running machines below
         </span>
       )}
       .
@@ -99,7 +99,7 @@ export function SpendTotalLink({ summary }: { summary: SpendSummary }) {
       {unresolved.count > 0 && (
         <span
           className="text-xs text-amber-700"
-          title="These instances stopped at a time Manifold never observed, so their cost is a range, not a number. Folding a range into a total would make the total a guess."
+          title="These machines stopped at a time Manifold never observed, so their cost is a range, not a number. Folding a range into a total would make the total a guess."
         >
           plus {unresolved.count} launch{unresolved.count === 1 ? "" : "es"} in
           an unknown state ({formatMoney(unresolved.usd_low)} to{" "}
@@ -332,7 +332,7 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
           <p className="mt-3 text-[11px] text-zinc-400">
             Grouped by{" "}
             {groupBy === "instance_type"
-              ? "instance type"
+              ? "machine type"
               : "whose token caused the launch (jobs and watches count for whoever created them; older launches do not say)"}{" "}
             over the last {days} days. Launches whose cost is unknown are
             counted here but contribute nothing to the money, so a row can

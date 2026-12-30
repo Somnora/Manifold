@@ -231,7 +231,7 @@ export default function AutopilotPage() {
             <textarea
               className="w-full rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
               rows={3}
-              placeholder='e.g. "Run the gpu-smoke job on this instance and report whether the GPU is healthy, then stop."'
+              placeholder='e.g. "Run the gpu-smoke job on this machine and report whether the GPU is healthy, then stop."'
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
               // It is emptied when the run has started: a next goal written

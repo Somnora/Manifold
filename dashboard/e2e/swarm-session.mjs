@@ -163,7 +163,7 @@ await check({
   await page.getByRole("button", { name: "+ Compare models" }).click();
   const form = page.getByRole("dialog");
   await form.getByLabel("Name of the comparison").fill("sum");
-  await form.getByLabel("Folder on this machine").fill(repo);
+  await form.getByLabel("Folder on this computer").fill(repo);
   await form.getByLabel(/^Inline Task Goal/).fill("Correct the sum in calc.py");
   await form.getByLabel(/^Check Command/).fill(`grep "${FIX}" calc.py`);
   await form.getByLabel("Model of candidate A").fill(`local:e2e/${MODEL}`);

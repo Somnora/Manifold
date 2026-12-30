@@ -686,7 +686,7 @@ export function LaunchForm({
               </>
             ) : null}
             {" "}A data volume gives a GCP box a persistent home at
-            /lambda/nfs/&lt;name&gt;; without one everything on the instance
+            /lambda/nfs/&lt;name&gt;; without one everything on the machine
             is deleted when it terminates.
           </p>
           {volumesFailed ? (
@@ -1081,8 +1081,8 @@ export function LaunchForm({
             <span className="text-amber-700">
               Without a filesystem, everything on the machine is deleted when it
               ends. Copy your files before that, or turn on
-              &ldquo;Download to this machine&rdquo; under Settings,
-              &ldquo;When an instance shuts down&rdquo;, and Manifold saves them by
+              &ldquo;Download to this computer&rdquo; under Settings,
+              &ldquo;When a machine shuts down&rdquo;, and Manifold saves them by
               itself. Models can
               be served on it, but trainings, scripts and most other jobs keep
               their files on a filesystem and do not run there. One cannot be

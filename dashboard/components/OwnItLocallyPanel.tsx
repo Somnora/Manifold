@@ -243,7 +243,7 @@ function Library({
         <div className="flex flex-wrap items-end gap-2">
           {connected.length > 1 && (
             <label className="block text-xs font-medium text-zinc-600">
-              Instance
+              Machine
               <select
                 value={source.id}
                 onChange={(e) => setFrom(e.target.value)}
@@ -277,9 +277,9 @@ function Library({
         </div>
       ) : (
         <p className="text-[11px] text-zinc-500">
-          A model you trained on an instance comes here over that
-          instance&apos;s connection, so <strong>pull it before you
-          terminate</strong>. No instance is connected now.
+          A model you trained on a machine comes here over that
+          machine&apos;s connection, so <strong>pull it before you
+          terminate</strong>. No machine is connected now.
         </p>
       )}
 

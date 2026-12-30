@@ -25198,3 +25198,19 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - "Run records (0)" is not shown any more, and the list says what a record is for.
 - **Dropped:** folding the config preview away. It is there to be read before money is
   spent.
+
+## 2026-12-30 - Phase 498: one word for a GPU machine, another for your own computer
+
+- The pages had two words for one thing: "Launch an instance", and "the machine is
+  ended" below it. And "this machine" stood for two things: "A shell on this machine" was
+  the GPU box on a card, and "Shell on this machine" the person's own computer in the
+  dock.
+- Now a rented one is a **machine** and the person's own is **this computer**, on every
+  page. The first page is called Machines in the menu. Messages that name a page or a
+  button follow.
+- **Not renamed:** the API's routes and fields, the MCP tools (`list_instances`,
+  `terminate_instance`), the audit log and config.yaml. Scripts and agents know them by
+  that name. The command palette still finds the first page by "instances".
+- A node's "Instance: <id>" is "ID at its cloud", which is what it is.
+- **Dropped:** the same change in every document and every refusal. Agents read those
+  beside the tools' names.

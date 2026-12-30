@@ -276,7 +276,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         <span className="text-xs text-zinc-500">
           Chatting with{" "}
           <span className="font-mono text-zinc-700">{model.model_id}</span> on
-          this instance
+          this machine
         </span>
         <span className="flex items-center gap-3">
           {model.model_id && (
@@ -290,7 +290,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
           )}
           <label
             className="flex cursor-pointer items-center gap-1 text-xs text-zinc-500"
-            title="Let the model browse/read this instance's filesystems and queue jobs (guarded backend loop). Off = pure streaming chat."
+            title="Let the model browse/read this machine's filesystems and queue jobs (guarded backend loop). Off = pure streaming chat."
           >
             <input
               type="checkbox"
@@ -331,7 +331,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
             <p className="text-sm text-zinc-400">
               Say something: tokens are generated on this GPU and streamed back
               over the managed SSH connection. With Tools on, the model can list
-              and read files on the instance&apos;s filesystems and queue jobs.
+              and read files on the machine&apos;s filesystems and queue jobs.
               Drag an image in to send it (vision models only).
             </p>
           )}

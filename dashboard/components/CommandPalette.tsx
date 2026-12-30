@@ -122,10 +122,10 @@ export function CommandPaletteButton() {
       },
       {
         id: "nav-instances",
-        label: "Instances & GPU Workspaces",
+        label: "Machines & GPU Workspaces",
         detail: "Launch machines, see what runs and what it costs",
         group: "Navigate",
-        keywords: "home fleet gpu instances clusters burn",
+        keywords: "home fleet gpu instances machines clusters burn",
         run: () => go("/"),
       },
       {

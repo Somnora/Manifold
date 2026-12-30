@@ -66,7 +66,7 @@ Jobs → **llm-synthesize**:
 - `limit`: `5` first, to check quality on a handful before spending GPU time
   on the whole dataset. Then rerun with `0` (= all), which replaces the file.
 
-The job stays in the queue until the model on this machine answers, so it can
+The job stays in the queue until the model on this computer answers, so it can
 be queued right after `vllm-serve`. On a GPU of its own it needs a model elsewhere
 (`teacher_base_url`): the machine launched for it serves none. Then it maps your
 instruction over every record at temperature 0.1 and writes one line per record

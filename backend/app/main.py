@@ -6673,7 +6673,7 @@ def create_app(
         if not executable:
             raise HTTPException(
                 409,
-                f"Ollama is not installed on this machine, so there is "
+                f"Ollama is not installed on this computer, so there is "
                 f"nothing to install into. The model is already yours at "
                 f"{source} - install Ollama from ollama.com and run: "
                 f"ollama create {ollama_name} -f <Modelfile>")

@@ -80,7 +80,7 @@ export function LocalFoldersCard() {
         Folders Agents May Work In
       </h2>
       <p className="mt-1 text-xs text-zinc-500">
-        A local Workbench session can open these folders on this machine, and
+        A local Workbench session can open these folders on this computer, and
         anything under them. {WHAT_ALLOWING_MEANS}
       </p>
 
@@ -214,7 +214,7 @@ export function LocalFolderField({
   return (
     <div className="space-y-1.5">
       <label className="block space-y-1">
-        <span className="font-medium text-zinc-700">Folder on this machine</span>
+        <span className="font-medium text-zinc-700">Folder on this computer</span>
         <input
           required
           placeholder="/Users/you/code/my-project"

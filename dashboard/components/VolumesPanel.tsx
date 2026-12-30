@@ -175,7 +175,7 @@ export function VolumesPanel() {
                     disabled={v.attached_to.length > 0}
                     title={
                       v.attached_to.length > 0
-                        ? "Attached to an instance; terminate it first"
+                        ? "Attached to a machine; terminate it first"
                         : `Delete ${v.name} and everything on it`
                     }
                     className="rounded border border-red-200 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50 disabled:opacity-40"

@@ -367,7 +367,7 @@ function Done({
       </h2>
       <p className="mt-2 text-sm text-zinc-600">
         {works
-          ? "Launch a GPU from the form on the Instances page."
+          ? "Launch a GPU from the form on the Machines page."
           : works === false
             ? "Your Google project is saved, but Manifold cannot rent GPUs there yet. Under Settings, Google Cloud Configuration, it can be tried again. Models on this computer need no cloud: see Models."
             : "To rent GPUs, add a cloud key under Settings. Models on this computer need none: see Models."}{" "}

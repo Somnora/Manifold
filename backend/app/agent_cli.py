@@ -1037,7 +1037,7 @@ class AgentCLI:
         """The deploy goes on without this program, and so does its price."""
         return ("It goes on loading"
                 + (f", on a machine at {price} (launch {launch_id})" if launch_id else "")
-                + ". Manifold's Instances page shows it and can end it.")
+                + ". Manifold's Machines page shows it and can end it.")
 
     async def _until_it_answers(self, model_id: str, task_id: str,
                                 launch_id: str | None, poll_interval: float) -> None:

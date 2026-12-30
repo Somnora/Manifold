@@ -231,7 +231,7 @@ export function AutoManageControls({
               This job is a server and never ends by itself, so it cannot have a
               GPU just for itself: it would cost money until you cancel it.
               Deploy the model from the Models page, where the idle timeout
-              applies, or launch an instance and run it there.
+              applies, or launch a machine and run it there.
             </p>
           )}
           {loadError && (

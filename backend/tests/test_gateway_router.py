@@ -190,7 +190,7 @@ def test_alias_with_no_usable_target_is_503_and_says_why():
         resolve("manifold/coder", [ep()], cfg)
     assert (exc.value.status, exc.value.code) == (503, "alias_unavailable")
     assert "coder (not being served)" in exc.value.message
-    assert "not answering on this machine" in exc.value.message
+    assert "not answering on this computer" in exc.value.message
 
 
 def test_paid_api_is_only_ever_reached_through_an_opted_in_alias():

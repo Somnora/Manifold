@@ -11,7 +11,7 @@ import { GuideLink } from "@/components/GuideLink";
 
 // What each role means, shown where the choice is made (Phase 80).
 const ROLE_HELP: Record<PrincipalRole, string> = {
-  viewer: "observes: instances, spend, logs. Launches nothing.",
+  viewer: "observes: machines, spend, logs. Launches nothing.",
   operator: "works: launches, jobs, terminals, files.",
   admin: "governs: secrets, policy, credentials. Owner-minted only.",
 };

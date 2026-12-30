@@ -6,7 +6,7 @@ Code) directly on that machine, and understood what it can and cannot touch.
 
 ## 1. What you are looking at
 
-When you launch an instance from the Instances page, Manifold provisions it
+When you launch a machine from the Machines page, Manifold provisions it
 automatically (via cloud-init, before you ever touch it):
 
 - **Docker + NVIDIA Container Toolkit**: job templates run in containers

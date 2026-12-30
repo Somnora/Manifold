@@ -2,7 +2,7 @@
 
 Manifold serves a model gateway at `http://localhost:8000/v1`. Point a
 client at it and the client talks to a model running on one of your GPU
-instances (or to a local engine on this machine). The gateway speaks the
+instances (or to a local engine on this computer). The gateway speaks the
 three protocols agent tools use today, so nothing in front of it needs an
 adapter:
 

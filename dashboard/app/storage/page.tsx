@@ -449,7 +449,7 @@ function Filesystems() {
                 disabled={fs.is_in_use}
                 title={
                   fs.is_in_use
-                    ? "Attached to a running instance; terminate it first"
+                    ? "Attached to a running machine; terminate it first"
                     : `Delete ${fs.name} and everything on it`
                 }
                 className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-40"
@@ -460,7 +460,7 @@ function Filesystems() {
                 Deletes the filesystem and every file on it. They cannot
                 be brought back.
                 {fs.is_in_use &&
-                  " Unavailable while attached to a running instance."}
+                  " Unavailable while attached to a running machine."}
               </p>
             </div>
           ) : (

@@ -59,7 +59,7 @@ function whereTheFilesAre(rescue: RescueReport | null) {
           {i > 0 && " and "}
           <span className="font-mono text-xs">{place}</span>
           {place === rescue.synced_to ? (
-            ", which an instance with that filesystem shows under Browse"
+            ", which a machine with that filesystem shows under Browse"
           ) : (
             <>
               {" "}

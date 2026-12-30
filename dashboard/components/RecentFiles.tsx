@@ -34,7 +34,7 @@ export function RecentFiles({ instanceId }: { instanceId: string }) {
         setNotice(
           result
             ? `Uploaded ${file.name} (${formatBytes(result.bytes)}) to ${result.path}`
-            : `Stopped ${file.name}. Nothing of it is left on the instance.`,
+            : `Stopped ${file.name}. Nothing of it is left on the machine.`,
         );
       } catch {
         // UploadList says why.

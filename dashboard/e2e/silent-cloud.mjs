@@ -55,7 +55,7 @@ const notes = page.getByTestId("silent-cloud");
 const NOTHING = "Nothing is billing";
 const open = async () => {
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
-  await page.getByRole("heading", { name: "Running instances" }).waitFor({ timeout: 30000 });
+  await page.getByRole("heading", { name: "Running machines" }).waitFor({ timeout: 30000 });
 };
 const shot = async (name) => {
   if (!process.env.SHOTS) return;
@@ -143,7 +143,7 @@ ok(await seenOn("You are signed in to Google."), "and so is a login that worked"
 // 4. Everybody answered: now it may be said.
 answer = { instances: [], clouds_not_answering: [], turned_off: [] };
 await open();
-await page.getByText(`No instances running. ${NOTHING}.`).waitFor({ timeout: 30000 });
+await page.getByText(`No machines running. ${NOTHING}.`).waitFor({ timeout: 30000 });
 await chip.waitFor({ timeout: 30000 });
 ok((await chip.innerText()).trim() === "$0.00/hr", "and the header says $0.00/hr");
 ok((await notes.count()) === 0, "no cloud is named");
@@ -320,7 +320,7 @@ await open();
 await page.getByText("for: crop set · launched by alice").waitFor({ timeout: 10000 });
 ok(await page.getByTitle(reason).innerText() === "working", "the card says whose it is and what it does");
 const top = async (name) => (await page.getByRole("heading", { name, exact: true }).boundingBox()).y;
-ok(await top("Running instances") < await top("Launch an instance"), "what runs is above the launch form");
+ok(await top("Running machines") < await top("Launch a machine"), "what runs is above the launch form");
 const lists = page.locator("form", { hasText: "Which GPU do I need?" });
 await lists.locator("option", { hasText: "manifold-data" }).first().waitFor({ state: "attached" });
 ok(!await lists.getByText("Time limit from the launch").isVisible(), "what most launches leave alone is folded away");

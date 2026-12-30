@@ -67,7 +67,7 @@ function RulesBlock({ label, rules }: { label: string; rules: PolicyRules }) {
   if (rules.allowed_regions.length)
     lines.push(`regions: ${rules.allowed_regions.join(", ")}`);
   if (rules.max_hourly_rate_usd)
-    lines.push(`rate cap: $${rules.max_hourly_rate_usd.toFixed(2)}/hr per instance`);
+    lines.push(`rate cap: $${rules.max_hourly_rate_usd.toFixed(2)}/hr per machine`);
   if (rules.require_max_lifetime) lines.push("a time limit from the launch is required");
   if (rules.allow_remote_code !== null)
     lines.push(

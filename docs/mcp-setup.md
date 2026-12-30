@@ -298,7 +298,7 @@ commas in between (`everyday,harness` or `everyday,launch_cluster`):
 | `models` | 8 | planning and serving a model, LoRA adapters, the gateway |
 | `clusters` | 7 | several machines as one |
 | `harness` | 20 | Manifold's own coding agent, its helpers, model comparisons |
-| `local` | 8 | model servers and downloads on this machine |
+| `local` | 8 | model servers and downloads on this computer |
 | `shared` | 10 | the playbook, the work log, approvals, research keys, notes shared between agents |
 
 - Leave it out and every tool is shown.

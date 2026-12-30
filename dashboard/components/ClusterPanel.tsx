@@ -888,7 +888,7 @@ function ClusterMeshDetail({
                         )}
                       </div>
                       <div className="text-zinc-500 text-[10px] mt-0.5">
-                        Instance:{" "}
+                        ID at its cloud:{" "}
                         {node.lambda_instance_id ? (
                           <span className="font-mono text-zinc-600">
                             {node.lambda_instance_id}

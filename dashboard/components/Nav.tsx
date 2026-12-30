@@ -12,7 +12,7 @@ import { usePathname } from "next/navigation";
 // still work via redirect stubs.
 const groups = [
   [
-    { href: "/", label: "Instances" },
+    { href: "/", label: "Machines" },
     { href: "/models", label: "Models" },
     { href: "/jobs", label: "Jobs" },
     { href: "/storage", label: "Storage" },

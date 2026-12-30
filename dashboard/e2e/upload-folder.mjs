@@ -115,7 +115,7 @@ await withSshBackend("upload-folder", async ({ page, folder, base, tell, shot })
   await pick();
   await until("the second upload", async () => (await far()) > 10 * MB);
   await page.getByRole("button", { name: "Stop", exact: true }).click();
-  await body.getByText("Stopped my proj. None of its files were put on the instance.").waitFor({ timeout: 30000 });
+  await body.getByText("Stopped my proj. None of its files were put on the machine.").waitFor({ timeout: 30000 });
   ok(Object.keys(files(path.join(volume, "stopped"))).length === 0, "a stopped upload leaves no file behind");
 
   // The file browser has gone to another folder when it ends.

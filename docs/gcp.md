@@ -110,7 +110,7 @@ themselves, launch a box with it attached and use the Files panel.
 
 `sudo shutdown` on a Google machine turns it off and does not delete it. The
 GPU costs nothing then, but the 200 GB system disk still does (about $20 a
-month), with your files on it. Manifold says so in the bell, and the Instances
+month), with your files on it. Manifold says so in the bell, and the Machines
 page keeps the machine until it is deleted. To get the files, start it in the
 Google Cloud console: Manifold connects to it again by itself. To be done with
 it, use Terminate in Manifold and not a shutdown.

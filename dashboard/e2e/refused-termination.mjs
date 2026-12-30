@@ -102,7 +102,7 @@ await page.getByText(/Kept running: \d+ files? and 1 place that cannot be read c
 const text = await page.locator("body").innerText();
 ok(/train\/run1\/\s*cannot be read/.test(text) && !text.includes("NaN"),
    "a folder that nobody could open is listed, with no size");
-ok(text.includes("Could not look at the instance just now") && text.includes(cannotLook.check_error),
+ok(text.includes("Could not look at the machine just now") && text.includes(cannotLook.check_error),
    "a refusal on what an earlier look found says so");
 ok(!text.includes("Nowhere to put them"), "and does not blame the settings");
 await shot("known-from-before");

@@ -131,7 +131,7 @@ export function ModelServersDialog({
           )}
           {data && data.servers === null && (
             <p className="text-zinc-500">
-              There is no connection to this instance, so nobody can tell.
+              There is no connection to this machine, so nobody can tell.
             </p>
           )}
           {data?.servers?.length === 0 && (
@@ -167,7 +167,7 @@ export function ModelServersDialog({
             >
               <p className="text-zinc-600">
                 Load an adapter from /data/outputs or /data/models on the
-                instance. The server goes on answering meanwhile.
+                machine. The server goes on answering meanwhile.
               </p>
               {takers.length > 1 && (
                 <select
@@ -216,7 +216,7 @@ export function ModelServersDialog({
             Register a server that you started yourself
           </p>
           <p className="text-zinc-600">
-            One that listens on 127.0.0.1 of the instance. Manifold did not
+            One that listens on 127.0.0.1 of the machine. Manifold did not
             start it, so it has to be told.
           </p>
           <div className="grid grid-cols-3 gap-2">

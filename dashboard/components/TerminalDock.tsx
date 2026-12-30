@@ -427,7 +427,7 @@ export function TerminalDockProvider({
                       className="px-2.5 py-1"
                       title={
                         s.kind === "local"
-                          ? "Shell on this machine"
+                          ? "Shell on this computer"
                           : `${PANEL_TAG[s.kind].tag} · ${s.label}`
                       }
                     >
@@ -600,7 +600,7 @@ export function TerminalDockToggle() {
     <button
       onClick={toggleLocal}
       aria-label={open ? "Hide terminal dock" : "Open local terminal"}
-      title="Terminal on this machine"
+      title="Terminal on this computer"
       className={`flex h-8 w-8 items-center justify-center rounded border font-mono text-[11px] font-semibold transition-colors ${
         open
           ? "border-zinc-900 bg-zinc-900 text-white"

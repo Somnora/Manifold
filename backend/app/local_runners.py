@@ -484,7 +484,7 @@ class LocalRunnerManager:
             if cmd_prefix is None:
                 raise LocalRunnerError(
                     409,
-                    "MLX server is not available on this machine (requires Apple "
+                    "MLX server is not available on this computer (requires Apple "
                     "Silicon macOS and `pip install mlx-lm`)",
                 )
             argv = build_mlx_argv(

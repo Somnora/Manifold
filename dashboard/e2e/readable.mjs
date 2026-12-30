@@ -44,12 +44,12 @@ const readable = async (what) => {
   ok(low.length === 0, `${what}${low.length ? `:\n        ${low.join("\n        ")}` : ""}`);
   // Our own names for things. The audit log keeps them: it shows what was recorded.
   const ours = what.endsWith("audit") ? [] : (await page.locator("body").innerText())
-    .match(/[^\n]*\b(brains?|shootouts?|capsules?|cockpit|filebases?|swarm|principals?|harness|model hub)\b(?!\.md)[^\n]*/gi) ?? [];
+    .match(/[^\n]*\b(brains?|shootouts?|capsules?|cockpit|filebases?|swarm|principals?|harness|model hub|instances?)\b(?!\.md)[^\n]*/gi) ?? [];
   if (ours.length) ok(false, `${what} has words of ours:\n        ${ours.join("\n        ")}`);
 };
 
 for (const [name, path, asksFor, ...opened] of [
-  ["Instances", "/", "/instances",
+  ["Machines", "/", "/instances",
     ["the hardware guide", () => page.getByText("Which GPU do I need?").click()],
     ["a chat in the dock", () => press("Chat")],
     ["files in the dock", () => press("Files")],

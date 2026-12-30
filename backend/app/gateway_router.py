@@ -409,7 +409,7 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
                     plan.append(Resolution("local", requested, "alias",
                                            brain_ref=target, alias=requested))
                 else:
-                    skipped.append(f"{target} (not answering on this machine)")
+                    skipped.append(f"{target} (not answering on this computer)")
             else:
                 hit = resolve_served(target, endpoints)
                 if hit is None:

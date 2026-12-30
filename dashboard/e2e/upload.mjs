@@ -68,7 +68,7 @@ await withSshBackend("upload", async ({ page, folder, base, tell, shot }) => {
   await pick();
   await until("the second upload", async () => (await bar.count()) && (await bar.getAttribute("aria-valuenow")) > 10 * MB);
   await page.getByRole("button", { name: "Stop", exact: true }).click();
-  await body.getByText("Stopped data set.tar. Nothing of it is left on the instance.").waitFor({ timeout: 30000 });
+  await body.getByText("Stopped data set.tar. Nothing of it is left on the machine.").waitFor({ timeout: 30000 });
   ok(there() === "data set.tar", "a stopped upload leaves nothing behind", there());
 
   // It fails for good while its panel is closed. The reason waits there, also
@@ -84,10 +84,10 @@ await withSshBackend("upload", async ({ page, folder, base, tell, shot }) => {
   ok((await gaveUp).status() === 409, "what had arrived cannot be removed while the instance is out of reach");
   tell("accept");
   await page.route("**/files/recent*", (r) => r.abort());
-  await page.getByRole("link", { name: "Instances", exact: true }).first().click();
+  await page.getByRole("link", { name: "Machines", exact: true }).first().click();
   await page.getByRole("button", { name: "Files", exact: true }).click();
   await page.getByText("Not uploaded: data set.tar was changed or moved on this computer. Choose it again. " +
-                       "What had arrived may still be on the instance, as inbox/data set.tar.part.").waitFor({ timeout: 30000 });
+                       "What had arrived may still be on the machine, as inbox/data set.tar.part.").waitFor({ timeout: 30000 });
   ok(there() === "data set.tar data set.tar.part", "an upload that cannot go on says why, and what is left of it", there());
   await body.getByText("Files: Backend unreachable").waitFor();
   ok(!/Nothing (written|found)/.test(await body.innerText()),

@@ -972,7 +972,7 @@ function ExportDatasetModal({
             {dest === "remote" && (
               <label className="block space-y-1">
                 <span className="font-medium text-zinc-700">
-                  Connected GPU Instance
+                  Connected GPU Machine
                 </span>
                 <select
                   value={instanceId}

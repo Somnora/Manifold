@@ -47,7 +47,7 @@ const LABEL: Record<NotificationKind, string> = {
   instance_idle: "idle spend",
   disk_nearly_full: "disk",
   ran_unwatched: "unwatched",
-  instance_gone: "instance gone",
+  instance_gone: "machine gone",
   instance_unreachable: "not reachable",
   instance_ceiling: "time limit",
   budget_threshold: "budget",

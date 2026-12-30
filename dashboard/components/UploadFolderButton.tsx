@@ -51,7 +51,7 @@ export function UploadFolderButton({
       onNotice(
         done
           ? `Uploaded ${name}: ${items.length} ${items.length === 1 ? "file" : "files"} (${formatBytes(done.bytes)}) to ${done.path}.${notSent(chosen)}`
-          : `Stopped ${name}. None of its files were put on the instance.`,
+          : `Stopped ${name}. None of its files were put on the machine.`,
       );
     } catch {
       // UploadList says why.

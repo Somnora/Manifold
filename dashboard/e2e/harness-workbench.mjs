@@ -278,7 +278,7 @@ await serversDialog.getByRole("button", { name: "Unload" }).first().click();
 await serversDialog.getByText("old-lora", { exact: true }).waitFor({ state: "detached" });
 ok(loraCalls[1]?.[0] === "unload" && loraCalls[1][1].port === 8080, "and it can be unloaded");
 machine.servers = null;
-await serversDialog.getByText("There is no connection to this instance").waitFor({ timeout: 8000 });
+await serversDialog.getByText("There is no connection to this machine").waitFor({ timeout: 8000 });
 ok(true, "without a connection it does not say that there is none");
 await page.keyboard.press("Escape");
 await serversDialog.waitFor({ state: "detached" });
@@ -354,7 +354,7 @@ ok(String(await page.locator("#shootout-models option").evaluateAll((o) => o.map
    await model("A").inputValue() === "org/served" && await model("B").inputValue() === "",
    "a comparison proposes the models that run, and no program or paid model");
 await model("A").fill("coder");
-ok(await model("A").inputValue() === "coder" && await page.getByLabel("Folder on this machine").count() === 1,
+ok(await model("A").inputValue() === "coder" && await page.getByLabel("Folder on this computer").count() === 1,
    "another can be typed, and the folder is picked as for a session");
 // The browser itself refused $0.25: it took steps of ten cents only.
 const takes = (field, amount) => field.fill(amount).then(() =>
@@ -453,10 +453,10 @@ await title(/Ping me when/).waitFor({ timeout: 15000 });
 ok(await title(/Shadeform API key/i).count() === 0, "each part has an address, and a reload stays there");
 const money = page.locator("details", { has: page.locator("summary", { hasText: /^Money/ }) });
 ok(/\d of 5 on/.test(await money.locator("summary").innerText())
-   && !(await money.getByText("An instance is billing while idle").isVisible()),
+   && !(await money.getByText("A machine is billing while idle").isVisible()),
    "the notifications are grouped, and say how many are on");
 await money.locator("summary").click();
-await money.getByLabel("An instance is billing while idle").waitFor({ timeout: 5000 });
+await money.getByLabel("A machine is billing while idle").waitFor({ timeout: 5000 });
 // A link to another part, from Settings itself.
 await page.keyboard.press("ControlOrMeta+k");
 const looked = page.getByRole("dialog").getByRole("textbox");

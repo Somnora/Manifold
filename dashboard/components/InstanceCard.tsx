@@ -286,7 +286,7 @@ export function InstanceCard({
                     setNewName(instance.name || "");
                     setRenaming(true);
                   }}
-                  title="Rename this instance (display name; empty restores Lambda's)"
+                  title="Rename this machine (display name; empty restores Lambda's)"
                   className="text-xs text-zinc-400 hover:text-zinc-700"
                 >
                   rename
@@ -375,7 +375,7 @@ export function InstanceCard({
                 disabled={busy !== ""}
                 title={
                   connected
-                    ? "Saves the instance's scratch files first (Settings decides where), then stops the billing"
+                    ? "Saves the machine's scratch files first (Settings decides where), then stops the billing"
                     : "Everything on its own disk is lost. A filesystem or data volume is kept."
                 }
                 className="rounded bg-red-600 px-3 py-1 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
@@ -598,7 +598,7 @@ export function InstanceCard({
                 : " (reached)"}
             . Then Manifold ends it, if it can reach it and save its files first.
             {instance.ceiling_deferred_by
-              ? ` Holding off: ${instance.ceiling_deferred_by}.`
+              ? ` Holding off: ${instance.ceiling_deferred_by.replace("instance", "machine")}.`
               : ""}
           </span>
         ) : instance.max_active_seconds ? null : (
@@ -753,7 +753,7 @@ export function InstanceCard({
             Manifold does not save the home folder ({formatBytes(homeFiles.size_bytes)}).
             To keep something, move it to{" "}
             <span className="font-mono">/workspace/ephemeral</span> in the terminal
-            and terminate again. The instance is still billing.
+            and terminate again. The machine is still billing.
           </p>
           <ul className="mt-2 max-h-40 overflow-y-auto font-mono text-xs text-amber-900">
             {homeFiles.files.map((f) => (
@@ -802,7 +802,7 @@ export function InstanceCard({
             Kept running: {whatIsLeft(blockedFiles)} could not be saved
           </p>
           <p className="mt-1 text-xs text-amber-800">
-            Manifold tried to save this instance&apos;s scratch disk before
+            Manifold tried to save this machine&apos;s scratch disk before
             shutting it down and could not. It is still billing, because losing
             these files is permanent and an extra billing hour is not.
           </p>
@@ -811,7 +811,7 @@ export function InstanceCard({
             <p className="mt-2 text-xs text-amber-800">
               {blockedRescue.files_found === null ? (
                 <>
-                  Could not look at the instance just now, so these files from
+                  Could not look at the machine just now, so these files from
                   the last look still count:{" "}
                   <span className="font-mono">{blockedRescue.check_error}</span>
                 </>

@@ -25,13 +25,13 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
   },
   instance_idle: {
     about: "Money",
-    label: "An instance is billing while idle",
-    hint: "Once per instance, with what the idle time has cost so far. It never terminates anything.",
+    label: "A machine is billing while idle",
+    hint: "Once per machine, with what the idle time has cost so far. It never terminates anything.",
   },
   ran_unwatched: {
     about: "Money",
-    label: "Instances run on while nobody watches",
-    hint: "Manifold ends idle instances only while it is open and this computer is awake. Says so when you quit it, and afterwards how long it was and about what it cost.",
+    label: "Machines run on while nobody watches",
+    hint: "Manifold ends idle machines only while it is open and this computer is awake. Says so when you quit it, and afterwards how long it was and about what it cost.",
   },
   instance_ceiling: {
     about: "Money",
@@ -40,7 +40,7 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
   },
   instance_unreachable: {
     about: "Money",
-    label: "A running instance cannot be reached",
+    label: "A running machine cannot be reached",
     hint: "It costs money, and the idle timeout does not end it while Manifold has no connection to it, unless it has never answered at all. Said after 10 minutes.",
   },
   approval_requested: {
@@ -61,7 +61,7 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
   job_waiting: {
     about: "Jobs and agents",
     label: "A job waits until you stop a server",
-    hint: "It needs the GPU memory that a model server on its instance keeps. Once per job.",
+    hint: "It needs the GPU memory that a model server on its machine keeps. Once per job.",
   },
   run_finished: {
     about: "Jobs and agents",
@@ -70,7 +70,7 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
   },
   data_transferred: {
     about: "Jobs and agents",
-    label: "Files are saved off an instance",
+    label: "Files are saved off a machine",
     hint: "Or could not be saved, which is the one you want to hear about.",
   },
   terminal_reaped: {
@@ -85,7 +85,7 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
   },
   setup_incomplete: {
     about: "Machines",
-    label: "A new instance does not finish its setup",
+    label: "A new machine does not finish its setup",
     hint: "It costs money, and jobs may fail there. Manifold does not end it by itself.",
   },
   bootstrap_failed: {
@@ -95,12 +95,12 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
   },
   disk_nearly_full: {
     about: "Machines",
-    label: "A disk of an instance is nearly full",
+    label: "A disk of a machine is nearly full",
     hint: "A job that cannot write fails, for example when it saves a checkpoint. At most once a day for each disk.",
   },
   instance_gone: {
     about: "Machines",
-    label: "An instance ended without Manifold",
+    label: "A machine ended without Manifold",
     hint: "It was ended on the cloud's own page, by the cloud, or turned off from the inside. Nothing could be saved first.",
   },
   update_available: {
@@ -251,7 +251,7 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
 
         <div className="mt-3 flex flex-wrap gap-6">
           <AmountField
-            label="Max instances at once"
+            label="Max machines at once"
             value={prefs.guardrails.max_concurrent_instances || ""}
             placeholder={String(defaults?.max_concurrent_instances ?? "")}
             rule={{ whole: true, blank: 0, zero: ZERO_IS_NO_LIMIT }}
@@ -299,7 +299,7 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
           <Toggle
             checked={prefs.approvals.launch_gpu}
             onChange={(v) => save({ approvals: { launch_gpu: v } })}
-            label="starts a GPU instance"
+            label="starts a GPU machine"
             hint="The one that costs money to say yes to, also for a job that gets a GPU of its own. Recommended."
           />
           <Toggle
@@ -316,7 +316,7 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
           <Toggle
             checked={prefs.approvals.terminate_instance}
             onChange={(v) => save({ approvals: { terminate_instance: v } })}
-            label="terminates an instance"
+            label="terminates a machine"
             hint="Not recommended: see below."
             warn={
               prefs.approvals.terminate_instance
@@ -336,11 +336,11 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
       {/* -- data safety ---------------------------------------------------- */}
       <section className="rounded-lg border border-zinc-200 bg-white p-4">
         <SectionHead
-          title="When an instance shuts down"
+          title="When a machine shuts down"
           note={saved ? "saved" : ""}
         />
         <p className="mt-1 text-xs text-zinc-500">
-          An instance&apos;s scratch disk is destroyed with the instance. Before
+          A machine&apos;s scratch disk is destroyed with the machine. Before
           any shutdown, Manifold saves what is on it.
         </p>
 
@@ -355,7 +355,7 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
           <Toggle
             checked={ds.to_local}
             onChange={(v) => save({ data_safety: { to_local: v } })}
-            label="Download to this machine"
+            label="Download to this computer"
             hint="Comes down the SSH connection while the GPU is still billing, so it is budgeted below."
           />
         </div>
@@ -380,7 +380,7 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
               />
               <span className="mt-1 block text-[11px] font-normal text-zinc-400">
                 Files land in{" "}
-                <span className="font-mono">{ds.local_dir}/&lt;instance&gt;/</span>
+                <span className="font-mono">{ds.local_dir}/&lt;machine&gt;/</span>
               </span>
             </label>
 
@@ -390,7 +390,7 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
               onSave={(n) => save({ data_safety: { max_local_gib: n } })}
             >
               <span className="text-xs font-normal text-zinc-500">
-                GiB per instance. Anything that does not fit is left behind and
+                GiB per machine. Anything that does not fit is left behind and
                 reported, never dropped silently.
               </span>
             </AmountField>
@@ -420,7 +420,7 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
           <Radio
             checked={ds.if_unsaveable === "block"}
             onChange={() => save({ data_safety: { if_unsaveable: "block" } })}
-            label="Keep the instance running and tell me"
+            label="Keep the machine running and tell me"
             hint="The GPU keeps billing, but nothing is lost. Data loss is permanent; a billing hour is not."
           />
           <Radio
