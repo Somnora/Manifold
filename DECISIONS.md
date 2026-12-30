@@ -24566,5 +24566,7 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 
 - The terminal names no folder now, and the backend takes its default. A client that repeats a default gets it wrong when
   the backend's changes, or, as here, from the first day on.
+- `/teardown` in a session without a machine ended the only one that ran, at once. It asks now and names it, as every page
+  does, and it says what became of the files instead of printing the backend's answer as JSON.
 - No test had run `--remote`, `/model <name>`, `/swarm` or `/swarm <goal>` against the real routes. The other three work;
   what they print is in plain words, as on the pages (Phase 463).

@@ -600,7 +600,7 @@ def test_agent_cli_slash_commands_undo_clients_and_guarded_teardown(tmp_path, mo
                 # /teardown issues rescue-first guarded DELETE (force=false)!
                 buf.clear()
                 assert await cli.handle_slash_command(f"/teardown {iid}") == "continue"
-                assert "Guarded teardown requested" in "".join(buf)
+                assert f"{iid} has ended." in "".join(buf)
 
                 # /exit returns 'exit'.
                 assert await cli.handle_slash_command("/exit") == "exit"
