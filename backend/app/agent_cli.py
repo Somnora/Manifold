@@ -260,6 +260,10 @@ def describe_approval(card: dict) -> tuple[str, list[str], str | None]:
     for key, value in body.items():
         if key in used or value is None:
             continue
+        if key == "brings" and isinstance(value, list):
+            # Files that leave the folder: each one is named, none is cut off.
+            details += [f"{key}: {_one_line(str(one), 300)}" for one in value]
+            continue
         if isinstance(value, (dict, list)):
             value = json.dumps(value, ensure_ascii=False, sort_keys=True)
         details.append(f"{key}: {_one_line(value, 300)}")

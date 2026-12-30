@@ -347,6 +347,11 @@ def _rules_section(tool_names: set[str]) -> str:
         rules.append("manifold_ops reaches Manifold itself: GPU instances, "
                      "jobs, models and spend. Launching a GPU or running a "
                      "job costs money and waits for approval.")
+        if "edit_file" in tool_names:
+            rules.append("A job does not see this folder. Send the script and "
+                         "data it reads along with files in run_job, and set "
+                         "copy_results to read what it wrote with "
+                         "get_job_results.")
     if "escalate_turn" in tool_names:
         rules.append("If you are genuinely stuck on a hard problem or repeated "
                      "verification failures, call escalate_turn with a clear "

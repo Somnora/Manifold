@@ -6,6 +6,8 @@ import json
 
 import pytest
 
+from app.agent_cli import describe_approval
+from app.harness.approvals import gpu_spend_preview
 from app.harness.tools import manifold_ops
 from app.harness.workspace import LocalWorkspaceAdapter, NullWorkspace
 from tests.harness_support import make_manifold_services, make_tool_context, tool_call
@@ -171,6 +173,13 @@ async def test_the_list_of_templates_says_which_setting_names_a_file(session):
     assert {p["name"]: p.get("names_file") for p in script["parameters"]} == {
         "script": {"below": "scripts/", "folder": False}, "args": None,
         "env_file": {"below": "", "folder": False}}
+
+
+def test_the_terminal_names_every_file_that_leaves_the_folder():
+    brings = [f"src/module_{n}.py (1.0 KB) as scripts/module_{n}.py" for n in range(50)]
+    preview = gpu_spend_preview(op="run_job", template="script-run", brings=brings)
+    _, details, _ = describe_approval({"args": {"tool": "manifold_ops", "preview": preview}})
+    assert [d for d in details if d.startswith("brings: ")] == [f"brings: {b}" for b in brings]
 
 
 # -- what the job wrote (Phase 500) --------------------------------------------------
