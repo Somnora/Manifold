@@ -1685,6 +1685,15 @@ export const api = {
 
   signInToGoogle: () => request<GoogleLogin>("/google-login", { method: "POST" }),
 
+  // null: nothing there shows a folder, or this browser is on another computer.
+  thisComputer: () => request<{ shows_folders_in: string | null }>("/this-computer"),
+
+  showFolder: (path: string) =>
+    request<{ shown: string }>("/this-computer/show", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+
   // The first start of a packaged program can take a minute or more.
   startDemo: () =>
     request<{ demo_url: string }>("/demo", { method: "POST", timeoutMs: 130_000 }),

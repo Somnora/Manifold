@@ -153,5 +153,21 @@ await withSshBackend("job-files", async ({ page, folder, base, shot }) => {
   const [run] = fs.readdirSync(path.join(results, copied, "outputs"));
   ok(fs.readFileSync(path.join(results, copied, "outputs", run, "model.bin"), "utf8") === "weights",
      "and there they are");
+  // Finder itself is not opened by a check.
+  const shown = [];
+  await page.route("**/this-computer", (route) => route.fulfill({ json: { shows_folders_in: "Finder" } }));
+  await page.route("**/this-computer/show", (route) => {
+    shown.push(route.request().postDataJSON().path);
+    return shown.length === 1
+      ? route.fulfill({ json: { shown: shown[0] } })
+      : route.fulfill({ status: 409, json: { detail: "It is not there any more." } });
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const show = page.getByRole("button", { name: "Show in Finder" });
+  await show.click();
+  ok(await until("the folder", () => shown[0] === path.join(results, copied)), "and one click shows them in Finder");
+  await show.click();
+  await page.getByText("It is not there any more.").waitFor();
+  ok(shown.length === 2, "or says why not");
   await shot("results");
 });

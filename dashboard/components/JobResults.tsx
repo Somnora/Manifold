@@ -1,6 +1,7 @@
 "use client";
 
 import { CopyButton } from "@/components/CopyButton";
+import { ShowFolder } from "@/components/ShowFolder";
 import type { JobResults, Template } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 
@@ -70,7 +71,8 @@ export function ResultsLine({ results, status }: { results: JobResults; status: 
         <p>
           {files(results.files ?? 0)} ({formatBytes(results.bytes ?? 0)}) on this computer:{" "}
           <span className="break-all font-mono">{results.folder}</span>{" "}
-          <CopyButton text={results.folder} className="ml-1 underline" />
+          <CopyButton text={results.folder} className="ml-1 underline" />{" "}
+          <ShowFolder path={results.folder} className="ml-1 underline" />
         </p>
       )}
       {left && (

@@ -1,5 +1,6 @@
 "use client";
 
+import { ShowFolder } from "@/components/ShowFolder";
 import type { RescueReport } from "@/lib/api";
 
 export type Ended = {
@@ -57,9 +58,15 @@ function whereTheFilesAre(rescue: RescueReport | null) {
         <span key={place}>
           {i > 0 && " and "}
           <span className="font-mono text-xs">{place}</span>
-          {place === rescue.synced_to
-            ? ", which an instance with that filesystem shows under Browse"
-            : " on this computer"}
+          {place === rescue.synced_to ? (
+            ", which an instance with that filesystem shows under Browse"
+          ) : (
+            <>
+              {" "}
+              on this computer{" "}
+              <ShowFolder path={place} className="text-xs underline" />
+            </>
+          )}
         </span>
       ))}
       .{notSaved}

@@ -25146,3 +25146,17 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   and "Run it again" where it said "Replay workload".
 - **Not done:** choosing the new GPU by itself when no machine runs. It would spend money
   on a default.
+
+## 2026-12-30 - Phase 495: "Show in Finder" for what was copied to this computer
+
+- A job's results (Phase 492) and the files saved before a machine is ended were named by
+  a path to copy. One click shows them now.
+- **Why the backend does it:** a page may not open a folder, and the Mac app's window lets
+  only web links out.
+- **Bounds:** the folder has to be inside the results folder or the folder for saved
+  files, after links are followed. On a Mac `open` would start a folder named `x.app`,
+  which a job could have written; `open -R` only points at it. Somebody at another
+  computer gets no button, and the route refuses them: it would open where they do not
+  see it.
+- **Not known is said:** a Linux server without a screen has no button at all. A program
+  that goes on running for five seconds counts as opened.

@@ -639,6 +639,10 @@ class JobFile(RequestModel):
     folder: bool = False
 
 
+class ShowFolderRequest(RequestModel):
+    path: str = Field(min_length=1, max_length=4000)
+
+
 class TaskRequest(RequestModel):
     template: str
     parameters: dict = Field(default_factory=dict)
@@ -1464,6 +1468,7 @@ def create_app(
 
     from .breadcrumb import (_version, agent_command, demo_argv, demo_command,
                              doctor_command, register_command)
+    from . import show_folder
     from .demo import Demo, DemoError
     from .updates import UpdateCheck
     updates = UpdateCheck(_version(), None if mock else latest_release,
@@ -2112,6 +2117,29 @@ def create_app(
         return path.read_text(encoding="utf-8")
 
     # -- settings (first-run setup; secrets go to .env, never echoed back) --------
+
+    @app.get("/this-computer")
+    async def this_computer(request: Request):
+        """`shows_folders_in`: the program that shows a folder of the computer
+        Manifold runs on, by its name. null when it has none, and for somebody
+        at another computer, who would not see it."""
+        return {"shows_folders_in": show_folder.file_manager()
+                if from_this_machine(request.scope) else None}
+
+    @app.post("/this-computer/show")
+    async def show_a_folder(req: ShowFolderRequest, request: Request):
+        """Show a folder that Manifold copied files to, in Finder or whatever
+        this computer has: a job's results, or what was saved before a machine
+        was ended."""
+        if not from_this_machine(request.scope):
+            raise HTTPException(
+                403, "The folder is on the computer Manifold runs on, and opens there only.")
+        try:
+            await show_folder.show(show_folder.ours(req.path, [
+                settings.tasks.results_dir, orchestrator._data_safety().local_dir]))
+        except (show_folder.NotShown, OSError) as exc:
+            raise HTTPException(409, str(exc))
+        return {"shown": req.path}
 
     @app.post("/demo")
     async def start_demo(request: Request):

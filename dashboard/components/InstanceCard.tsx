@@ -16,6 +16,7 @@ import { Badge, StatusBadge } from "@/components/Badge";
 import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { ShowFolder } from "@/components/ShowFolder";
 import { TelemetryChart } from "@/components/TelemetryChart";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { ask } from "@/components/Ask";
@@ -817,7 +818,10 @@ export function InstanceCard({
               ) : blockedRescue.downloaded.length > 0 ? (
                 <>
                   Saved {blockedRescue.downloaded.length} file(s) to{" "}
-                  <span className="font-mono">{blockedRescue.local_dir}</span>.
+                  <span className="font-mono">{blockedRescue.local_dir}</span>.{" "}
+                  {blockedRescue.local_dir && (
+                    <ShowFolder path={blockedRescue.local_dir} className="mr-1 underline" />
+                  )}
                   These are not saved:
                 </>
               ) : !instance.filesystems.length ? (

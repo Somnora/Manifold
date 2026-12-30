@@ -67,6 +67,11 @@ def _programs_work_elsewhere(tmp_path_factory):
             self, *args, which=which or (lambda name: None), **more))
         # A test that presses the button must not open Google's page (Phase 476).
         ours.setattr("app.google_login.installed", lambda: None)
+
+        # Nor Finder (Phase 495).
+        async def nothing_opens(path):
+            raise AssertionError(f"{path} would have been opened")
+        ours.setattr("app.show_folder.show", nothing_opens)
         # The SSH keys of whoever runs the tests are none of their business.
         ours.setattr("app.ssh_keys.FOLDER", str(tmp_path_factory.getbasetemp() / "no-keys"))
         ours.delenv("SSH_AUTH_SOCK", raising=False)

@@ -124,7 +124,8 @@ launches for it. A file or folder that has the name already is kept as
 The way back needs nothing in the template. **Copy its results to this computer**
 in the form copies every file that changed since the job began, in the folders of
 the filesystem that the template can write to. Models in `cache/` are left out.
-`results_max_gb` and `results_max_minutes` in config.yaml bound it.
+`results_max_gb` and `results_max_minutes` in config.yaml bound it. The job's
+card shows the folder in Finder, or in what your computer has for that.
 
 A parameter whose value is a path inside a `read_only` mount of the
 filesystem is looked for without being named here. If one of the files is a
