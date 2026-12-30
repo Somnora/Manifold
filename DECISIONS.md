@@ -26363,6 +26363,9 @@ Any later launch, whoever asked: a colleague's machine does not end somebody's w
   "More options", and stays there. It moved while somebody typed in it, whenever the answer
   about the model came, and took the typed text along. A browser check failed by it once.
 - A quota note says "this machine needs 1", not "n1-standard-4-t4 needs 1".
+- A terminal takes the keyboard when it is there, but not from an open question and not from
+  a field (`keyboardIsFree`). It needs a second or two; an Escape or Enter meant for a
+  question went into the shell, or to the agent that runs in it.
 - `test_one_name_one_thing.py`: no module of the app gives a name a second meaning. The
   first version of this phase imported a `place` for regions into `main.py`, over the
   `place` that refuses a path outside the filesystem, and Python said nothing.

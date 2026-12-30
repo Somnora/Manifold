@@ -126,7 +126,14 @@ async function writtenTemplate() {
 // The x on a tab of the terminal ended an agent that had worked there for hours.
 async function terminalTab() {
   const page = await newPage();
-  await page.routeWebSocket(/\/local\/terminal/, (ws) => ws.send("$ "));     // no real shell
+  // No real shell, and none that is there before the question is.
+  let open;
+  const held = new Promise((r) => (open = r));
+  await page.routeWebSocket(/\/local\/terminal/, async (ws) => {
+    await held;
+    ws.send("$ ");
+  });
+  const inTerminal = () => page.evaluate(() => !!document.activeElement?.closest(".xterm"));
   let runs = { running: true, program: "claude" };
   const asked = [];
   await page.route((url) => url.pathname === "/local/terminal/running", (route) => {
@@ -144,6 +151,8 @@ async function terminalTab() {
   await close.first().click();
   ok(await comes() && /claude is running in .Shell 1/.test(await question.innerText()),
      "closing a terminal names what runs in it");
+  open();
+  ok(!(await until(inTerminal, 1500)), "a terminal that is there now leaves the keyboard to the question");
   await page.keyboard.press("Escape");
   ok(await until(async () => !(await question.count())) && await close.count() === 3, "and a no keeps it");
   await close.first().click();
@@ -160,6 +169,27 @@ async function terminalTab() {
   ok(await until(async () => await close.count() === 0) && await question.count() === 0,
      "a terminal in which nothing runs is closed without a question");
   await page.close();
+
+  const other = await newPage();
+  let there;
+  const later = new Promise((r) => (there = r));
+  await other.routeWebSocket(/\/local\/terminal/, async (ws) => {
+    await later;
+    ws.send("$ ");
+  });
+  await other.addInitScript(() => sessionStorage.setItem("manifold-dock", JSON.stringify({
+    sessions: [{ id: "s4", kind: "local", label: "Shell 4" }], active: "s4", open: true })));
+  await other.goto(`${BASE}/storage`, { waitUntil: "domcontentloaded" });
+  const name = other.getByPlaceholder("e.g. training-data");
+  await name.fill("my-");
+  there();
+  await sleep(1500);
+  await other.keyboard.type("rows");
+  ok(await name.inputValue() === "my-rows", "nor does it take what somebody types in a field");
+  await other.reload({ waitUntil: "domcontentloaded" });
+  ok(await until(() => other.evaluate(() => !!document.activeElement?.closest(".xterm"))),
+     "with nothing else in use the terminal has the keyboard");
+  await other.close();
 }
 
 // Cancelling the job of a deploy left its launch running without a word.

@@ -20,6 +20,15 @@ const FINAL_CLOSE: Record<number, string> = {
 // it, or once it has stayed open this long (a shell may be silent).
 const SETTLED_AFTER_MS = 1000;
 
+// A terminal needs a moment until it is there. If it takes the keyboard from a question
+// that was opened meanwhile, an Escape or Enter meant for that goes into the shell, or to
+// the agent that runs in it (Phase 566).
+function keyboardIsFree(): boolean {
+  if (document.querySelector('[role="dialog"]')) return false;
+  const at = document.activeElement;
+  return !at?.matches("input, textarea, select") || at.closest(".xterm") !== null;
+}
+
 // A real shell in the dashboard: xterm.js <-> backend WS. Two flavors of
 // the same wire protocol: an instance shell (SSH session over the managed
 // connection) or, with wsPath="/local/terminal", a shell on THIS machine
@@ -398,7 +407,7 @@ export function TerminalPanel({
           // Fit once the socket is up so the initial resize reaches the PTY.
           requestAnimationFrame(doFit);
           // Not when it comes back: somebody may be writing somewhere else.
-          if (!reattaching) term.focus();
+          if (!reattaching && keyboardIsFree()) term.focus();
         };
         sock.onmessage = (event) => {
           settle();
