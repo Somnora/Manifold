@@ -6,9 +6,11 @@ difference is what connect_fn dialed.
 
 import time
 
+import asyncssh
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
+from app import connections
 from app.connections import ConnectionState
 from app.terminal_sessions import WS_NO_CONNECTION
 from tests.conftest import wait_for_launch_status
@@ -125,3 +127,24 @@ def test_recent_files_endpoint(client):
     # Newest first.
     modified = [f["modified"] for f in body["files"]]
     assert modified == sorted(modified, reverse=True)
+
+
+def test_a_machine_that_takes_no_more_terminals_says_so(client, monkeypatch):
+    """The panel shows the reason and comes back by itself (Phase 471)."""
+    instance_id = launch_connected(client)
+    monkeypatch.setattr(connections, "ROOM_SECONDS", 0.2)
+    asked = []
+
+    async def turned_away(*_args, **_kwargs):
+        asked.append(1)
+        raise asyncssh.ChannelOpenError(asyncssh.OPEN_CONNECT_FAILED, "open failed")
+
+    ssh = client.app.state.orchestrator.connections[instance_id].ssh_connection()
+    monkeypatch.setattr(ssh, "create_process", turned_away)
+    with client.websocket_connect(f"/instances/{instance_id}/terminal") as ws:
+        with pytest.raises(WebSocketDisconnect) as end:
+            ws.receive_text()
+    assert len(asked) > 1
+    assert end.value.code == WS_NO_CONNECTION
+    assert "takes no more terminals" in end.value.reason
+    assert len(end.value.reason.encode()) <= 123

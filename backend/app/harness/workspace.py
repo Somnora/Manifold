@@ -93,6 +93,7 @@ except ImportError:  # pragma: no cover - Windows
 from app import volumes
 from app.brains import which_with_fallback
 from app.config import search_path
+from app.connections import when_there_is_room
 from app.detached import ended_for_memory
 from app.harness.context_engine import display_name
 from app.uploads import NOT_YOURS
@@ -2884,7 +2885,8 @@ class SshExecutor(Executor):
         # for its nonce, then reads end of input and exits without running
         # anything (NO_NONCE_EXIT). on_start has not fired: to the caller
         # the command never started, which is true.
-        creating = asyncio.ensure_future(create_process(command, encoding=None))
+        creating = asyncio.ensure_future(when_there_is_room(
+            lambda: create_process(command, encoding=None)))
         try:
             process = await asyncio.shield(creating)
         except asyncio.CancelledError:

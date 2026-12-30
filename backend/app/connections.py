@@ -412,6 +412,95 @@ _LINK_LOST = (asyncssh.SFTPConnectionLost, asyncssh.SFTPNoConnection,
               asyncssh.DisconnectError, ConnectionResetError, BrokenPipeError)
 
 
+# How long a command or a transfer waits for its turn on a full connection.
+ROOM_SECONDS = 15.0
+
+FULL = ("the machine has as many commands, transfers and terminals open as it "
+        "takes at the same time (usually ten). Try again when one of them has ended")
+
+
+def _is_full(exc: asyncssh.ChannelOpenError) -> bool:
+    """Whether the machine turned a session away because too many are open. Its
+    sshd says "open failed" then, and asyncssh uses the same number for a link
+    that is gone."""
+    return (exc.code == asyncssh.OPEN_CONNECT_FAILED
+            and exc.reason == "open failed")
+
+
+class WriteTurns:
+    """How much of all uploads to one machine is on the way at a time. Commands
+    and everything else on the connection wait behind that, so it is little on a
+    slow line, and enough on a fast one: one more piece while the machine
+    confirms them quickly, one less when they pile up."""
+
+    FEWEST, MOST = 2, 32
+    # Seconds that a piece may take longer than the quickest one.
+    ROOM_LEFT, PILED_UP = 0.2, 0.4
+
+    def __init__(self) -> None:
+        self.at_once = 8
+        self._free = asyncio.Semaphore(self.at_once)
+        self._quickest = float("inf")
+
+    async def send(self, write: Callable[[], Awaitable]) -> asyncio.Future:
+        """Starts `write` when it is its turn, and returns its task."""
+        await self._free.acquire()
+        started = time.monotonic()
+        task = asyncio.ensure_future(write())
+        task.add_done_callback(lambda task: self._ended(task, time.monotonic() - started))
+        return task
+
+    def _ended(self, task: asyncio.Future, seconds: float) -> None:
+        if task.cancelled() or task.exception():
+            self._free.release()                # it says nothing about the line
+            return
+        self._quickest = min(self._quickest, seconds)
+        late = seconds - self._quickest
+        if late > self.PILED_UP and self.at_once > self.FEWEST:
+            self.at_once -= 1                   # and its place is not given on
+            return
+        self._free.release()
+        if late < self.ROOM_LEFT and self.at_once < self.MOST:
+            self.at_once += 1
+            self._free.release()
+
+
+class _SharedSftp:
+    """One SFTP session and how many use it now (ManagedConnection.sftp)."""
+
+    def __init__(self, link):
+        self.link = link
+        self.users = 0
+        self.opening = asyncio.ensure_future(
+            when_there_is_room(link.start_sftp_client))
+
+    def end(self) -> None:
+        if not self.opening.done():
+            self.opening.cancel()
+        elif not self.opening.cancelled() and not self.opening.exception():
+            self.opening.result().exit()
+
+
+async def when_there_is_room(start: Callable[[], Awaitable]):
+    """What `start` returns, which opens one session on a machine: a command, a
+    transfer or a terminal. Ubuntu's sshd takes ten of them at the same time
+    over one connection (MaxSessions) and turns the next one away at once: an
+    agent lost eleven uploads that way (Phase 471). Nothing ran, so it is safe
+    to ask again."""
+    give_up = time.monotonic() + ROOM_SECONDS
+    pause = 0.05
+    while True:
+        try:
+            return await start()
+        except asyncssh.ChannelOpenError as exc:
+            if not _is_full(exc):
+                raise
+            if time.monotonic() >= give_up:
+                raise asyncssh.ChannelOpenError(exc.code, FULL) from None
+        await asyncio.sleep(pause)
+        pause = min(pause * 1.5, 0.5)
+
+
 def say_that_the_link_is_gone(conn) -> None:
     """Every read on a session raises what the system said when its network
     went: `ConnectionResetError`, but after a silence `TimeoutError`, and
@@ -474,8 +563,11 @@ class ManagedConnection:
         self._disconnect_callbacks: list[Callable[[], None]] = []
         self._connect_callbacks: list[Callable[[], None]] = []
         self._session_live = False      # a session is up and not yet ended
-        # The files uploads.py is writing on this box right now.
+        # The files uploads.py is writing on this box right now, the session
+        # it does that with, and how much of them is on the way.
         self.uploading: set[str] = set()
+        self._shared_sftp: _SharedSftp | None = None
+        self.writes = WriteTurns()
         # Pooled tunnels to this instance's model servers (Phase 116). The
         # pool hears about every session end through on_disconnect.
         self.tunnels = TunnelPool(self, client_factory=tunnel_client_factory)
@@ -497,6 +589,7 @@ class ManagedConnection:
 
     def _session_started(self) -> None:
         logger.info("%s: connected", self.host)
+        self.writes = WriteTurns()      # it may be another network now
         for callback in list(self._connect_callbacks):
             try:
                 callback()
@@ -665,14 +758,17 @@ class ManagedConnection:
             )
         if timeout is _USE_DEFAULT_TIMEOUT:
             timeout = self._ssh.command_timeout_seconds
+        conn = self._conn
+
+        async def once():
+            # The time counts from when the machine takes the command.
+            # asyncio.timeout, not wait_for: on Python 3.11 wait_for can swallow a
+            # cancel that arrives just after the call finished (review round 25).
+            async with asyncio.timeout(timeout or None):
+                return await conn.run(command)
+
         try:
-            if timeout:
-                # asyncio.timeout, not wait_for: on Python 3.11 wait_for can swallow a
-                # cancel that arrives just after the call finished (review round 25).
-                async with asyncio.timeout(timeout):
-                    result = await self._conn.run(command)
-            else:
-                result = await self._conn.run(command)
+            result = await when_there_is_room(once)
         except asyncio.TimeoutError:
             raise CommandTimeout(
                 f"command timed out after {timeout:.0f}s on {self.host} "
@@ -680,8 +776,7 @@ class ManagedConnection:
             )
         except asyncssh.ChannelOpenError as exc:
             # The link went down and the supervisor has not noticed yet, or
-            # the box has too many commands open on it. No session was
-            # opened either way.
+            # the box stayed full. No session was opened either way.
             raise ConnectionError(
                 f"{self.host} did not take the command, so nothing ran: {exc}")
         if result.exit_status is None:
@@ -695,25 +790,43 @@ class ManagedConnection:
 
     @contextlib.asynccontextmanager
     async def sftp(self):
-        """One SFTP session, for a caller that does several things in it.
+        """An SFTP session, which all who use one at the same time share: the
+        uploads. Each on its own took one of the machine's ten places for as
+        long as it lasted, and could have 2 MB on the way. With eight of them
+        on a home line every command waited 13 seconds behind those (Phase
+        471). `writes` is how much of theirs is on the way together.
+
         A link that is down or goes down is a ConnectionError, everything
         else is asyncssh's own error."""
         if self.state != ConnectionState.CONNECTED or self._conn is None:
             raise ConnectionError(
                 f"no SSH connection to {self.host} (state: {self.state.value})"
             )
+        shared = self._shared_sftp
+        if shared is None or shared.link is not self._conn:
+            shared = self._shared_sftp = _SharedSftp(self._conn)
+        shared.users += 1
         try:
-            client = await self._conn.start_sftp_client()
-        except (asyncssh.ChannelOpenError, asyncssh.DisconnectError) as exc:
+            # shield: whoever gives up does not end it for the others.
+            yield await asyncio.shield(shared.opening)
+        except asyncssh.ChannelOpenError as exc:
+            self._leave_to_others(shared)
             raise ConnectionError(
                 f"{self.host} did not take the transfer: {exc}") from exc
-        try:
-            yield client
         except _LINK_LOST as exc:
+            self._leave_to_others(shared)
             raise ConnectionError(
                 f"the connection to {self.host} was lost ({exc})") from exc
         finally:
-            client.exit()
+            shared.users -= 1
+            if not shared.users:
+                self._leave_to_others(shared)
+                shared.end()
+
+    def _leave_to_others(self, shared: _SharedSftp) -> None:
+        """Who comes next opens a new one."""
+        if self._shared_sftp is shared:
+            self._shared_sftp = None
 
     async def sftp_write(self, remote_path: str, chunks) -> int:
         """Stream chunks (an async iterator of bytes) to a remote file over
@@ -723,7 +836,7 @@ class ManagedConnection:
                 f"no SSH connection to {self.host} (state: {self.state.value})"
             )
         import posixpath
-        sftp = await self._conn.start_sftp_client()
+        sftp = await when_there_is_room(self._conn.start_sftp_client)
         try:
             parent = posixpath.dirname(remote_path)
             if parent:
@@ -756,7 +869,7 @@ class ManagedConnection:
             raise ConnectionError(
                 f"no SSH connection to {self.host} (state: {self.state.value})"
             )
-        sftp = await self._conn.start_sftp_client()
+        sftp = await when_there_is_room(self._conn.start_sftp_client)
         try:
             try:
                 await sftp.remove(remote_path)
@@ -801,7 +914,7 @@ class ManagedConnection:
             raise ConnectionError(
                 f"no SSH connection to {self.host} (state: {self.state.value})"
             )
-        sftp = await self._conn.start_sftp_client()
+        sftp = await when_there_is_room(self._conn.start_sftp_client)
         try:
             try:
                 f = await sftp.open(_as_sent(remote_path), "rb")
@@ -833,9 +946,10 @@ class ManagedConnection:
 
     async def _read_as_root(self, remote_path: str, chunk_size: int,
                             offset: int, max_bytes: int | None):
-        process = await self._conn.create_process(
-            f"sudo -n python3 -c {shlex.quote(_READ)} {shell_word(remote_path)} "
-            f"{offset} {-1 if max_bytes is None else max_bytes}", encoding=None)
+        line = (f"sudo -n python3 -c {shlex.quote(_READ)} {shell_word(remote_path)} "
+                f"{offset} {-1 if max_bytes is None else max_bytes}")
+        process = await when_there_is_room(
+            lambda: self._conn.create_process(line, encoding=None))
         try:
             while chunk := await process.stdout.read(chunk_size):
                 yield chunk
@@ -860,7 +974,7 @@ class ManagedConnection:
             raise ConnectionError(
                 f"no SSH connection to {self.host} (state: {self.state.value})"
             )
-        sftp = await self._conn.start_sftp_client()
+        sftp = await when_there_is_room(self._conn.start_sftp_client)
         try:
             try:
                 attrs = await sftp.stat(_as_sent(remote_path))
@@ -885,7 +999,7 @@ class ManagedConnection:
             raise ConnectionError(
                 f"no SSH connection to {self.host} (state: {self.state.value})"
             )
-        sftp = await self._conn.start_sftp_client()
+        sftp = await when_there_is_room(self._conn.start_sftp_client)
         try:
             return await sftp.isdir(remote_path)
         finally:

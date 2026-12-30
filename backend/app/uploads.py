@@ -32,6 +32,10 @@ PART = ".part"
 # nowhere before it, and this is how much is sent again.
 WRITE_BYTES = 8 * 1024 * 1024
 
+# It goes over the line in pieces of this size, of which only a few are on the
+# way at a time, also with many uploads (WriteTurns in connections.py).
+WRITE_PIECE = 128 * 1024
+
 # A sender that tried again after a break waits this long for its first
 # request to end: that one still finishes the write it was in.
 OTHER_WRITER_SECONDS = 20.0
@@ -100,25 +104,39 @@ async def receive(conn, path: str, chunks: AsyncIterator[bytes], *,
 
     `on_made_ours` is told the folder when it was root's until now (make_ours).
     """
-    async with _only_writer(conn, path), conn.sftp() as sftp:
-        if offset == 0:
-            try:
-                await _begin(sftp, path)
-            except asyncssh.SFTPPermissionDenied:
-                folder = posixpath.dirname(path)
-                await make_ours(conn, folder)
-                on_made_ours(folder)
-                await _begin(sftp, path)
-        at = await _write(sftp, path, chunks, offset, total, on_write)
-        if total is not None and at < total:
-            return {"path": path, "arrived_bytes": at, "complete": False}
-        await _compare(conn, sftp, path, at, sha256)
-        if unpack:
-            await _unpack(conn, sftp, path + PART, at)
-            return {"path": posixpath.dirname(path), "bytes": at,
-                    "complete": True, "unpacked": True}
-        await _name(sftp, path)
-        return {"path": path, "bytes": at, "complete": True}
+    async with _only_writer(conn, path):
+        async with conn.sftp() as sftp:
+            if offset == 0:
+                try:
+                    await _begin(sftp, path)
+                except asyncssh.SFTPPermissionDenied:
+                    folder = posixpath.dirname(path)
+                    await make_ours(conn, folder)
+                    on_made_ours(folder)
+                    await _begin(sftp, path)
+            at = await _write(conn, sftp, path, chunks, offset, total, on_write)
+            if total is not None and at < total:
+                return {"path": path, "arrived_bytes": at, "complete": False}
+            there = await _look(sftp, path + PART)
+        # The checksum and the unpacking are commands. Whoever keeps a transfer
+        # open meanwhile takes two places on the machine: ten uploads at the
+        # same time would all wait for each other (when_there_is_room).
+        wrong = await _wrong(conn, path + PART, there, at, sha256)
+        if unpack and not wrong:
+            await _unpack(conn, path + PART, at)
+        async with conn.sftp() as sftp:
+            if wrong:
+                if there is not None:
+                    await sftp.remove(path + PART)
+                raise UploadRefused(
+                    409, f"What arrived for {path} is not the file that was sent: "
+                         f"{wrong}. It was removed; send the file again.")
+            if unpack:
+                await sftp.remove(path + PART)
+                return {"path": posixpath.dirname(path), "bytes": at,
+                        "complete": True, "unpacked": True}
+            await _name(sftp, path)
+            return {"path": path, "bytes": at, "complete": True}
 
 
 async def discard(conn, path: str) -> bool:
@@ -189,7 +207,7 @@ async def make_ours(conn, folder: str) -> None:
                  f"not be changed: {err.strip()[-200:] or f'exit {code}'}")
 
 
-async def _write(sftp, path: str, chunks: AsyncIterator[bytes], offset: int,
+async def _write(conn, sftp, path: str, chunks: AsyncIterator[bytes], offset: int,
                  total: int | None, on_write: Callable[[], None]) -> int:
     """Returns where the file ends now."""
     part = path + PART
@@ -206,7 +224,7 @@ async def _write(sftp, path: str, chunks: AsyncIterator[bytes], offset: int,
                 raise UploadRefused(
                     400, f"More bytes came in than the {total} that were "
                          f"announced for {path}.")
-            await file.write(block, at)
+            await _write_block(conn, file, block, at)
             at += len(block)
             on_write()
     finally:
@@ -214,20 +232,30 @@ async def _write(sftp, path: str, chunks: AsyncIterator[bytes], offset: int,
     return at
 
 
-async def _compare(conn, sftp, path: str, total: int, sha256: str | None) -> None:
-    part = path + PART
-    there = await _look(sftp, part)
-    wrong = ""
+async def _write_block(conn, file, block: bytes, at: int) -> None:
+    """Returns when all of it is there."""
+    pieces = []
+    try:
+        for start in range(0, len(block), WRITE_PIECE):
+            # One place at a time, so that a small file is behind one piece of
+            # each large one and not behind all that those have to send.
+            pieces.append(await conn.writes.send(
+                lambda start=start: file.write(
+                    block[start:start + WRITE_PIECE], at + start)))
+        await asyncio.gather(*pieces)
+    finally:
+        for one in pieces:
+            one.cancel()
+        await asyncio.gather(*pieces, return_exceptions=True)
+
+
+async def _wrong(conn, part: str, there, total: int, sha256: str | None) -> str:
+    """What is wrong with the file that arrived, or nothing."""
     if there is None or there.size != total:
-        wrong = f"it has {there.size if there else 0} bytes instead of {total}"
-    elif sha256 is not None and await sha256_there(conn, part, total) != sha256:
-        wrong = "its SHA-256 is another one"
-    if wrong:
-        if there is not None:
-            await sftp.remove(part)
-        raise UploadRefused(
-            409, f"What arrived for {path} is not the file that was sent: "
-                 f"{wrong}. It was removed; send the file again.")
+        return f"it has {there.size if there else 0} bytes instead of {total}"
+    if sha256 is not None and await sha256_there(conn, part, total) != sha256:
+        return "its SHA-256 is another one"
+    return ""
 
 
 async def _name(sftp, path: str) -> None:
@@ -239,7 +267,7 @@ async def _name(sftp, path: str) -> None:
     await sftp.posix_rename(part, path)
 
 
-async def _unpack(conn, sftp, part: str, size: int) -> None:
+async def _unpack(conn, part: str, size: int) -> None:
     folder = posixpath.dirname(part)
     code, _out, err = await conn.run(
         unpack_line(part), timeout=UNPACK_SECONDS + size / 10_000_000)
@@ -252,7 +280,6 @@ async def _unpack(conn, sftp, part: str, size: int) -> None:
             422, f"Not everything could be unpacked into {folder}, so some of "
                  f"its files may be old or missing: {err.strip()[-400:]}"
                  + (NOT_YOURS if "Permission denied" in err else ""))
-    await sftp.remove(part)
 
 
 # Runs on the instance with its own Python. Its tar does not do: since its

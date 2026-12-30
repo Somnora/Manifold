@@ -21,7 +21,7 @@ from typing import AsyncIterator, Callable
 
 import asyncssh
 
-from .connections import CommandTimeout
+from .connections import CommandTimeout, when_there_is_room
 
 BLOCK_BYTES = 256 * 1024
 NOT_THERE = 44                     # what `look` exits with
@@ -110,8 +110,8 @@ async def pack(conn, path: str, on_warning: Callable[[str], None],
         raise ConnectionError(f"no SSH connection (state: {conn.state.value})")
     line = pack_some_line(path) if names is not None else pack_line(path)
     try:
-        process = await ssh.create_process(
-            by_sudo(path, line) if as_root else line, encoding=None)
+        process = await when_there_is_room(lambda: ssh.create_process(
+            by_sudo(path, line) if as_root else line, encoding=None))
     except asyncssh.ChannelOpenError as exc:
         raise ConnectionError(f"the instance did not take the command: {exc}")
     saying = asyncio.create_task(_last_words(process.stderr))

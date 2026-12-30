@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from typing import Annotated
 from urllib.parse import quote
 
+import asyncssh
 from fastapi import (
     Depends,
     FastAPI,
@@ -63,7 +64,12 @@ from .sidecar_client import SidecarError, SidecarRefused
 
 from .config import (DATA_ROOT, STARTED_WITH, Settings, for_programs, load_settings,
                      opens_in)
-from .connections import CommandTimeout, ConnectionState, MockSSHConnection
+from .connections import (
+    CommandTimeout,
+    ConnectionState,
+    MockSSHConnection,
+    when_there_is_room,
+)
 from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
 from .config import env_value_problem, update_env_file
@@ -3844,9 +3850,15 @@ def create_app(
                 "Manifold has no connection to this machine. It may have ended."))
             return
 
-        process = await ssh.create_process(
-            term_type="xterm-256color", term_size=(80, 24)
-        )
+        try:
+            process = await when_there_is_room(lambda: ssh.create_process(
+                term_type="xterm-256color", term_size=(80, 24)))
+        except asyncssh.ChannelOpenError as exc:
+            logger.info("no terminal on %s: %s", instance_id, exc.reason)
+            await ws.close(code=WS_NO_CONNECTION, reason=(
+                "This machine takes no more terminals, commands and transfers "
+                "at the same time. Close one, or wait."))
+            return
         touch()
         session = TerminalSession(
             key or f"inst:{instance_id}:ephemeral-{id(process)}",

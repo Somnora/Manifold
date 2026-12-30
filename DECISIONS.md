@@ -24650,3 +24650,39 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   The lock has 2.24, which works without that. 2.25 loads its parts by name, and
   the packed backend ended at its start when it was tried: whoever raises the
   lock would only have noticed in the release build.
+
+## 2026-12-29 - Phase 471: many things at once on one machine
+
+- **Seen in real use:** an agent sent a model of 1.3 GB in parts, eight at the
+  same time, over a line that carries 2.4 MB/s. Eleven other uploads were refused
+  with "open failed", commands took 8 to 48 seconds, and 17 ran into their time
+  limit. Everything between Manifold and a machine goes over one SSH connection.
+  Two things came together there:
+  - Ubuntu's sshd takes ten commands, transfers and terminals on a connection at
+    the same time (`MaxSessions`) and turns the eleventh away at once. A large
+    upload kept its place for minutes.
+  - Each upload could have 2 MB on the way. With eight to ten of them a command
+    waited behind 20 MB.
+- **What:** all uploads to a machine share one SFTP session, so they take one
+  place together (`ManagedConnection.sftp`). `WriteTurns` decides how much of
+  them is on the way: one piece more while the machine confirms them quickly,
+  one less when they pile up. Each upload hands in one piece at a time, so a
+  small file is not behind everything that the large ones have to send. And
+  whoever is turned away asks again for up to 15 seconds (`when_there_is_room`),
+  which is safe, because nothing ran. When the machine stays full, the message
+  says so, and not "open failed".
+- **Measured** with a real sshd behind a line of 2.4 MB/s and 50 ms, eight large
+  uploads running: a command took 13 seconds and half of everything was refused;
+  now 0.7 seconds and nothing. A small file takes 5 seconds, being about ten
+  round trips. One upload alone is as fast as before, at 2.4, 12 and 60 MB/s.
+- **The checksum comes after the transfer has ended:** it is a command, and an
+  upload that kept its transfer open meanwhile took two places.
+- **What it costs:** sshd lets one session have 2 MB on the way. Several uploads
+  at the same time together reach what one reached before, 40 MB/s at 50 ms.
+- **Not chosen:** a second SSH connection for files. It would need the host key,
+  redial and shutdown logic twice, and ten large uploads would fill it as well.
+  Raising `MaxSessions` in the boot script: it changes sshd on a machine that
+  nobody can reach if that goes wrong, and does nothing for the waiting. A fixed
+  amount on the way: enough for a fast line is too much for a slow one.
+- **Not changed:** downloads. They keep a session each, and lines are faster in
+  that direction.

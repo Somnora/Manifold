@@ -41,6 +41,8 @@ class Box:
         self.unpacking_fails = b""             # what they say when they fail
         self.fail_at = None                    # the write of this byte fails, once
         self.rate = 0                          # bytes a second, 0: no limit
+        self.max_sessions = math.inf           # at the same time on one link
+        self.turned_away = 0                   # sessions that were too many
         self._free_at = 0.0
         self.key = asyncssh.generate_private_key("ssh-ed25519")
 
@@ -50,6 +52,16 @@ class Box:
         class Login(asyncssh.SSHServer):
             def connection_made(self, conn):
                 box.links.append(conn)
+                opened = conn._process_session_open
+
+                def as_sshd_does(packet):       # with its MaxSessions
+                    if len(conn._channels) >= box.max_sessions:
+                        box.turned_away += 1
+                        raise asyncssh.ChannelOpenError(
+                            asyncssh.OPEN_CONNECT_FAILED, "open failed")
+                    return opened(packet)
+
+                conn._process_session_open = as_sshd_does
 
             def begin_auth(self, username):
                 return False                    # nobody else can reach it
