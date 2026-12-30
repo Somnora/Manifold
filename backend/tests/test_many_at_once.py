@@ -109,7 +109,9 @@ async def test_a_small_file_is_not_behind_all_of_the_large_ones():
     await until(lambda: len(sent) > 50)
     before = len(sent)
     await uploads._write_block(machine, File("small"), b"small", 0)
-    assert sent.index("small") - before <= len(large)
+    # Behind one piece of each, and what had its turn already; not behind the
+    # 330 that are left.
+    assert sent.index("small") - before <= len(large) + machine.writes.MOST
     await asyncio.gather(*large)
     assert sent.count("large") == 6 * 64
 

@@ -415,6 +415,10 @@ _LINK_LOST = (asyncssh.SFTPConnectionLost, asyncssh.SFTPNoConnection,
 # How long a command or a transfer waits for its turn on a full connection.
 ROOM_SECONDS = 15.0
 
+# How long an SFTP session waits for the next file. It takes one of the
+# machine's places meanwhile, so this is well below ROOM_SECONDS.
+KEEP_SFTP_SECONDS = 5.0
+
 FULL = ("the machine has as many commands, transfers and terminals open as it "
         "takes at the same time (usually ten). Try again when one of them has ended")
 
@@ -465,20 +469,60 @@ class WriteTurns:
             self._free.release()
 
 
+class SpareSftp:
+    """The SFTP session that was used last, kept for the next file. To open one
+    takes three round trips, and most files need only a few more: over a line of
+    50 ms a small upload took 1.2 seconds and a small download 1.4 (Phase 473).
+    Whoever takes it has it alone, so nobody waits for another one's disk."""
+
+    def __init__(self) -> None:
+        self._kept: tuple | None = None         # link, session, task that ends it
+
+    async def take(self, link):
+        """A session on `link`: the one that was kept, or a new one."""
+        if self._kept is not None:
+            kept_link, client, ending = self._kept
+            self._kept = None
+            ending.cancel()
+            if kept_link is link:
+                return client
+            client.exit()
+        return await when_there_is_room(link.start_sftp_client)
+
+    def give(self, link, client) -> None:
+        """Only one in which nothing went wrong and nothing is on its way."""
+        if self._kept is not None:
+            client.exit()
+            return
+        self._kept = (link, client, asyncio.ensure_future(self._end(client)))
+
+    async def _end(self, client) -> None:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(KEEP_SFTP_SECONDS):
+                await client.wait_closed()      # the machine can end it as well
+        if self._kept is not None and self._kept[1] is client:
+            self._kept = None
+            client.exit()
+
+
 class _SharedSftp:
     """One SFTP session and how many use it now (ManagedConnection.sftp)."""
 
-    def __init__(self, link):
+    def __init__(self, link, spare: SpareSftp):
         self.link = link
         self.users = 0
-        self.opening = asyncio.ensure_future(
-            when_there_is_room(link.start_sftp_client))
+        self.failed = False             # for one of them, so nobody else gets it
+        self._spare = spare
+        self.opening = asyncio.ensure_future(spare.take(link))
 
     def end(self) -> None:
         if not self.opening.done():
             self.opening.cancel()
         elif not self.opening.cancelled() and not self.opening.exception():
-            self.opening.result().exit()
+            if self.failed:
+                self.opening.result().exit()
+            else:
+                self._spare.give(self.link, self.opening.result())
 
 
 async def when_there_is_room(start: Callable[[], Awaitable]):
@@ -567,6 +611,7 @@ class ManagedConnection:
         # it does that with, and how much of them is on the way.
         self.uploading: set[str] = set()
         self._shared_sftp: _SharedSftp | None = None
+        self._spare_sftp = SpareSftp()
         self.writes = WriteTurns()
         # Pooled tunnels to this instance's model servers (Phase 116). The
         # pool hears about every session end through on_disconnect.
@@ -804,11 +849,13 @@ class ManagedConnection:
             )
         shared = self._shared_sftp
         if shared is None or shared.link is not self._conn:
-            shared = self._shared_sftp = _SharedSftp(self._conn)
+            shared = self._shared_sftp = _SharedSftp(self._conn, self._spare_sftp)
         shared.users += 1
+        ended_well = False
         try:
             # shield: whoever gives up does not end it for the others.
             yield await asyncio.shield(shared.opening)
+            ended_well = True
         except asyncssh.ChannelOpenError as exc:
             self._leave_to_others(shared)
             raise ConnectionError(
@@ -819,6 +866,7 @@ class ManagedConnection:
                 f"the connection to {self.host} was lost ({exc})") from exc
         finally:
             shared.users -= 1
+            shared.failed |= not ended_well
             if not shared.users:
                 self._leave_to_others(shared)
                 shared.end()
@@ -828,16 +876,27 @@ class ManagedConnection:
         if self._shared_sftp is shared:
             self._shared_sftp = None
 
-    async def sftp_write(self, remote_path: str, chunks) -> int:
-        """Stream chunks (an async iterator of bytes) to a remote file over
-        SFTP, creating parent directories. Returns bytes written."""
+    @contextlib.asynccontextmanager
+    async def _own_sftp(self):
+        """An SFTP session for one caller alone."""
         if self.state != ConnectionState.CONNECTED or self._conn is None:
             raise ConnectionError(
                 f"no SSH connection to {self.host} (state: {self.state.value})"
             )
-        import posixpath
-        sftp = await when_there_is_room(self._conn.start_sftp_client)
+        link = self._conn
+        client = await self._spare_sftp.take(link)
         try:
+            yield client
+        except BaseException:           # an answer may still be on its way in it
+            client.exit()
+            raise
+        self._spare_sftp.give(link, client)
+
+    async def sftp_write(self, remote_path: str, chunks) -> int:
+        """Stream chunks (an async iterator of bytes) to a remote file over
+        SFTP, creating parent directories. Returns bytes written."""
+        import posixpath
+        async with self._own_sftp() as sftp:
             parent = posixpath.dirname(remote_path)
             if parent:
                 await sftp.makedirs(parent, exist_ok=True)
@@ -850,8 +909,6 @@ class ManagedConnection:
             finally:
                 await f.close()
             return written
-        finally:
-            sftp.exit()
 
     async def sftp_write_private(self, remote_path: str, data: bytes) -> None:
         """Write a small secret file readable by its owner only (0600).
@@ -865,12 +922,7 @@ class ManagedConnection:
         instead. Phase 114: the only caller is the job dispatcher's
         secret_env injection; the bytes never touch a log.
         """
-        if self.state != ConnectionState.CONNECTED or self._conn is None:
-            raise ConnectionError(
-                f"no SSH connection to {self.host} (state: {self.state.value})"
-            )
-        sftp = await when_there_is_room(self._conn.start_sftp_client)
-        try:
+        async with self._own_sftp() as sftp:
             try:
                 await sftp.remove(remote_path)
             except (FileNotFoundError, asyncssh.SFTPNoSuchFile):
@@ -882,8 +934,6 @@ class ManagedConnection:
             finally:
                 await f.close()
             await sftp.chmod(remote_path, 0o600)
-        finally:
-            sftp.exit()
 
     # 4 MiB, not 64 KiB. asyncssh issues parallel SFTP requests only for a
     # read LARGER than the negotiated block size (261120 against OpenSSH);
@@ -910,12 +960,7 @@ class ManagedConnection:
         large download resume across bounded requests instead of holding
         one socket for the whole transfer (see the ranged download route).
         """
-        if self.state != ConnectionState.CONNECTED or self._conn is None:
-            raise ConnectionError(
-                f"no SSH connection to {self.host} (state: {self.state.value})"
-            )
-        sftp = await when_there_is_room(self._conn.start_sftp_client)
-        try:
+        async with self._own_sftp() as sftp:
             try:
                 f = await sftp.open(_as_sent(remote_path), "rb")
             except asyncssh.SFTPPermissionDenied:
@@ -941,8 +986,6 @@ class ManagedConnection:
                     yield chunk
             finally:
                 await f.close()
-        finally:
-            sftp.exit()
 
     async def _read_as_root(self, remote_path: str, chunk_size: int,
                             offset: int, max_bytes: int | None):
@@ -970,12 +1013,7 @@ class ManagedConnection:
     async def sftp_size(self, remote_path: str, *, or_root: bool = False) -> int:
         """Size of a remote file in bytes (raises FileNotFoundError). `or_root`
         as for sftp_read, for a file in a folder that only root may enter."""
-        if self.state != ConnectionState.CONNECTED or self._conn is None:
-            raise ConnectionError(
-                f"no SSH connection to {self.host} (state: {self.state.value})"
-            )
-        sftp = await when_there_is_room(self._conn.start_sftp_client)
-        try:
+        async with self._own_sftp() as sftp:
             try:
                 attrs = await sftp.stat(_as_sent(remote_path))
             except asyncssh.SFTPNoSuchFile:
@@ -990,20 +1028,11 @@ class ManagedConnection:
                     raise
                 return int(out)
             return int(attrs.size)
-        finally:
-            sftp.exit()
 
     async def sftp_is_folder(self, remote_path: str) -> bool:
         """False also when nothing is there."""
-        if self.state != ConnectionState.CONNECTED or self._conn is None:
-            raise ConnectionError(
-                f"no SSH connection to {self.host} (state: {self.state.value})"
-            )
-        sftp = await when_there_is_room(self._conn.start_sftp_client)
-        try:
+        async with self._own_sftp() as sftp:
             return await sftp.isdir(remote_path)
-        finally:
-            sftp.exit()
 
     def redial(self) -> None:
         """Drop the current SSH session; the supervisor opens a new one.
@@ -1287,6 +1316,9 @@ class MockSFTP:
 
     async def isdir(self, path: str) -> bool:
         return False                        # the store knows only files
+
+    async def wait_closed(self) -> None:
+        await asyncio.Event().wait()
 
     async def posix_rename(self, old: str, new: str) -> None:
         if old not in self.store:

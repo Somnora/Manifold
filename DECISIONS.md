@@ -24705,3 +24705,27 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   titles that the page has (`test_settings_places.py`).
 - **Not chosen:** one button for Files and Browse. They do overlap, but putting
   two features together is the owner's decision.
+
+## 2026-12-29 - Phase 473: small files in fewer round trips
+
+- **Seen:** an agent moved about 50 small files each way in 45 minutes, one after
+  the other. A small file is mostly questions to the machine, and each takes as
+  long as the line is slow. Measured with a real sshd behind a line of 50 ms: an
+  upload took 24 round trips (1.2 seconds) and the agents' download about 27.
+- **What:**
+  - Every step opened an SFTP session of its own, which is three round trips and
+    one more to look at the first thing. The session that was used last is now
+    kept for five seconds (`SpareSftp`). Whoever takes it has it alone.
+  - An upload no longer opens its file twice, nor asks twice how long it is, and
+    questions that do not depend on each other go together.
+- **Measured:** an upload 11 round trips, a download about 9. A file that is
+  saved before a termination takes 5 instead of 14, so a thousand of them are
+  saved in about four minutes and not in twelve.
+- **Only a session in which nothing went wrong is kept.** After a break, a
+  refusal or somebody who left, an answer may still be on its way in it.
+- **Not chosen:** one session for everybody. sshd's file server answers one
+  question after the other, so a network volume that hangs would stop the files
+  of the scratch disk as well. The uploads do share one (Phase 471), because
+  there the places on the machine run out.
+- **Not chosen:** keeping it for as long as the connection lasts. It takes one of
+  the ten places, and whoever is turned away waits 15 seconds at most.

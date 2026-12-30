@@ -43,6 +43,7 @@ class Box:
         self.rate = 0                          # bytes a second, 0: no limit
         self.max_sessions = math.inf           # at the same time on one link
         self.turned_away = 0                   # sessions that were too many
+        self.transfers: list = []              # each SFTP session there has been
         self._free_at = 0.0
         self.key = asyncssh.generate_private_key("ssh-ed25519")
 
@@ -69,6 +70,7 @@ class Box:
         class Files(asyncssh.SFTPServer):
             def __init__(self, chan):
                 super().__init__(chan, chroot=str(box.root).encode())
+                box.transfers.append(chan)
 
             async def read(self, file, offset, size):
                 await box.may_read.wait()

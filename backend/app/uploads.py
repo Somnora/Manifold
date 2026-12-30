@@ -106,15 +106,17 @@ async def receive(conn, path: str, chunks: AsyncIterator[bytes], *,
     """
     async with _only_writer(conn, path):
         async with conn.sftp() as sftp:
-            if offset == 0:
+            if offset:
+                file = await _go_on(sftp, path, offset)
+            else:
                 try:
-                    await _begin(sftp, path)
+                    file = await _begin(sftp, path)
                 except asyncssh.SFTPPermissionDenied:
                     folder = posixpath.dirname(path)
                     await make_ours(conn, folder)
                     on_made_ours(folder)
-                    await _begin(sftp, path)
-            at = await _write(conn, sftp, path, chunks, offset, total, on_write)
+                    file = await _begin(sftp, path)
+            at = await _write(conn, file, path, chunks, offset, total, on_write)
             if total is not None and at < total:
                 return {"path": path, "arrived_bytes": at, "complete": False}
             there = await _look(sftp, path + PART)
@@ -166,14 +168,28 @@ async def _only_writer(conn, path: str):
         conn.uploading.discard(part)
 
 
-async def _begin(sftp, path: str) -> None:
-    """Make the `.part` file, empty, in a folder that is there."""
-    _refuse_folder(path, await _look(sftp, path))
+# Every question to the machine takes as long as the line is slow, and a small
+# file is mostly questions (Phase 473). So none is asked twice, and those that do
+# not depend on each other go together.
+async def _begin(sftp, path: str):
+    """The `.part` file, new and empty, in a folder that is there."""
     folder = posixpath.dirname(path)
-    if await _look(sftp, folder) is None:      # two trips a level
+    there, around = await asyncio.gather(_look(sftp, path), _look(sftp, folder))
+    _refuse_folder(path, there)
+    if around is None:                         # two trips a level
         await sftp.makedirs(folder, exist_ok=True)
-    file = await sftp.open(path + PART, "wb")
-    await file.close()
+    return await sftp.open(path + PART, "wb")
+
+
+async def _go_on(sftp, path: str, offset: int):
+    """The `.part` file of an upload that goes on at `offset`."""
+    part = path + PART
+    there = await _look(sftp, part)
+    if there is None or there.size < offset:
+        raise UploadRefused(
+            409, f"{part} holds {there.size if there else 0} bytes, so an "
+                 f"upload cannot go on at {offset}.")
+    return await sftp.open(part, "r+b")
 
 
 # Docker makes a folder that a job mounts as root's, and what the job makes in
@@ -207,16 +223,9 @@ async def make_ours(conn, folder: str) -> None:
                  f"not be changed: {err.strip()[-200:] or f'exit {code}'}")
 
 
-async def _write(conn, sftp, path: str, chunks: AsyncIterator[bytes], offset: int,
+async def _write(conn, file, path: str, chunks: AsyncIterator[bytes], offset: int,
                  total: int | None, on_write: Callable[[], None]) -> int:
-    """Returns where the file ends now."""
-    part = path + PART
-    there = await _look(sftp, part)
-    if there is None or there.size < offset:
-        raise UploadRefused(
-            409, f"{part} holds {there.size if there else 0} bytes, so an "
-                 f"upload cannot go on at {offset}.")
-    file = await sftp.open(part, "r+b")
+    """Closes `file`, and returns where it ends now."""
     at = offset
     try:
         async for block in _blocks(chunks):
