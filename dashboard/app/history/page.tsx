@@ -81,10 +81,11 @@ function WorklogLedger() {
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-xs text-zinc-500">
         <span>
-          Kept in{" "}
-          {data?.path ? (
-            <span className="break-all font-mono text-zinc-700">{data.path}</span>
-          ) : null}
+          {data?.path && (
+            <>
+              Kept in <span className="break-all font-mono text-zinc-700">{data.path}</span>
+            </>
+          )}
         </span>
         <button
           type="button"

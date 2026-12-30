@@ -292,7 +292,7 @@ async function workspaces() {
   const over = page.locator("details", { hasText: "ended workspace" }).getByRole("listitem");
   const folded = await over.count() === 0;
   await page.getByText("1 ended workspace", { exact: true }).click();
-  ok(folded && /1 node gpu_1x_a10 in us-east-1 · ended /.test(await over.innerText()),
+  ok(folded && /1 machine gpu_1x_a10 in us-east-1 · ended /.test(await over.innerText()),
      "a workspace that has ended is one line, folded away");
   await page.close();
 }
@@ -335,7 +335,7 @@ async function trainingConfig() {
   await page.route((url) => url.pathname === "/brains", (route) => route.fulfill({ json: { brains: [
     { ref: "api:paid", kind: "api", label: "Paid brain", model: "paid", ready: true }] } }));
   await page.getByLabel("What should this model learn to do").fill("Tag film shots by their size");
-  await page.getByPlaceholder("kept-tags.jsonl").fill("tags.jsonl");
+  await page.getByPlaceholder("kept-tags.jsonl", { exact: true }).fill("tags.jsonl");
   await page.clock.fastForward(11000);
   ok(await until(() => page.locator('option[value="api:paid"]').count())
      && await brain.inputValue() === "api:test"
@@ -699,9 +699,12 @@ async function auditTrail() {
   await page.close();
 }
 
-const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, twoChoices, bell, graph];
-await Promise.all(checks.map((check) =>
-  check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
+const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
+const run = (check) =>
+  check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
+await Promise.all(checks.map(run));
+// By itself: it changes settings that the others read.
+await run(twoChoices);
 await browser.close();
 if (fail.length) {
   console.error(`\n${fail.length} check(s) failed`);

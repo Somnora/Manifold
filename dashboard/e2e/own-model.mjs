@@ -131,6 +131,10 @@ ok((await form.innerText()).includes(FILE) && sent.at(-1)[0] !== "DELETE",
 await form.getByRole("button", { name: "Delete" }).click();
 ok(await until(() => sent.at(-1)[0] === "DELETE"), "and then does it");
 models = [];
+// Another part of the page was open meanwhile, and the list has to be asked for again.
+await address.fill(`https://huggingface.co/${REPO}/blob/main/${FILE}`);
+await look.click();
+await row.waitFor();
 ok(await until(async () => await row.getByRole("button", { name: "Download" }).count() === 1),
    "and it can be downloaded again", await row.innerText());
 

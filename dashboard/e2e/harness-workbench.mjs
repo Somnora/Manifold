@@ -380,7 +380,7 @@ await page.route(`${BASE}/brains`, onlyThese);
 await page.getByRole("button", { name: "+ Compare models" }).click();
 await page.locator("#new-shootout-title").waitFor({ state: "visible", timeout: 10000 });
 // Its two models had to be typed from memory.
-const model = (which) => page.getByLabel(`Model of candidate ${which}`);
+const model = (which) => page.getByLabel(`Model ${which}`, { exact: true });
 await page.locator("#shootout-models option").first().waitFor({ state: "attached" });
 ok(String(await page.locator("#shootout-models option").evaluateAll((o) => o.map((x) => x.value))) === "org/served" &&
    await model("A").inputValue() === "org/served" && await model("B").inputValue() === "",
@@ -479,12 +479,9 @@ await newSessionHeading.waitFor({ state: "detached", timeout: 5000 });
 // 4. Activity (/history) Worklog tab
 await page.goto(`${BASE}/history`, { waitUntil: "networkidle" });
 await page.getByRole("button", { name: "Worklog", exact: true }).click();
-await page.waitForFunction(
-  () => /Persistent worklog/i.test(document.body.innerText),
-  undefined,
-  { timeout: 10000 },
-);
-ok(true, "/history Worklog tab loads live worklog state");
+await page.getByText(/^Kept in .*\.md$/).waitFor({ timeout: 10000 });
+ok(await page.getByText("Loading worklog entries").count() === 0,
+   "the worklog says where it is kept, and is loaded");
 
 // 5. Settings (/settings), one topic at a time (Phase 461)
 await page.goto(`${BASE}/settings`, { waitUntil: "networkidle" });

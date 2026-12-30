@@ -848,7 +848,8 @@ async function chosenAndGone() {
   jobs = [job("earlier-1", "failed")];
   await page.getByText("would never run. Uncheck it.").waitFor();
   ok(await after.isChecked(), "a job to wait for stays in the list when it has failed");
-  await after.uncheck();
+  // Not uncheck(): the box goes away with it, and that waits to see it empty.
+  await after.click();
   ok(await until(async () => (await page.getByText("Uncheck it.").count()) === 0),
      "and can be unchecked");
   await page.getByRole("button", { name: /^Queue/ }).click();
