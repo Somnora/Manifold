@@ -70,9 +70,11 @@ def test_a_login_that_is_missing_is_said_and_can_come_later(newcomer, google_say
     assert save(newcomer)["problem"] is None
 
 
-def test_what_google_refuses_is_passed_on(newcomer, google_says):  # noqa: F811
+def test_what_google_refuses_is_said(newcomer, google_says):  # noqa: F811
     google_says(ASKED, no(403, "Compute Engine API has not been used in project crop-models"))
-    assert "Compute Engine API has not been used" in save(newcomer)["problem"]
+    said = save(newcomer)["problem"]
+    assert "not switched on in the project 'crop-models'" in said
+    assert "compute.googleapis.com?project=crop-models" in said     # where to do it
 
 
 def test_a_mistyped_project_is_put_right_without_a_restart(newcomer, google_says,  # noqa: F811

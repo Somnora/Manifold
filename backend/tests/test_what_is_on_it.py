@@ -71,6 +71,17 @@ def test_what_is_known_about_a_volume(tmp_path, monkeypatch):
                         if v["name"] == "crops")
         c.post("/volumes", json={"name": "crops", "zone": "us-central1-a", "size_gb": 200})
         assert listed() == "Manifold never formatted it, and no machine was seen using it."
+        # A machine had it, too short to be asked how full it is. It said that
+        # none was seen, right above the button that deletes the disk.
+        launch = db.create_launch(requested_type="n1-standard-4-t4", region="us-central1-a",
+                                  filesystem="crops", connection_mode="direct-ssh",
+                                  hourly_rate_cents=54, provider="gcp")
+        assert "no machine was seen" in listed(), "a launch that became no machine"
+        db.update_launch(launch, status="terminated", active_at="2027-01-02T03:04:05+00:00",
+                         terminated_at="2027-01-03T03:04:05+00:00")
+        assert listed() == ("A machine had it (2027-01-03), and nobody looked how much "
+                            "is on it.")
+        db._execute("DELETE FROM launches")
         # Formatted and mounted by hand: a job of ours wrote to it all the same.
         db.record_saved_copies("crops", 5000)
         assert listed().startswith("Files saved from machines that have ended are on it: 4.9 KB")

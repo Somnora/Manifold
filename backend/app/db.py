@@ -2204,6 +2204,16 @@ class Database:
         self._execute("UPDATE volumes SET used_bytes = ?, used_at = ? WHERE name = ?",
                       (used_bytes, utcnow(), name))
 
+    def last_machine_with_volume(self, name: str) -> str | None:
+        """When a machine was last seen having this volume, from the time on
+        that the volume was made. None: no launch with it became a machine."""
+        return self._execute(
+            """SELECT MAX(COALESCE(l.terminated_at, l.last_seen_at, l.active_at))
+                 FROM launches l JOIN volumes v ON v.name = l.filesystem
+                WHERE v.name = ? AND l.provider = 'gcp'
+                  AND l.active_at IS NOT NULL AND l.created_at >= v.created_at""",
+            (name,)).fetchone()[0]
+
     def delete_volume(self, name: str) -> bool:
         cur = self._execute("DELETE FROM volumes WHERE name = ?", (name,))
         return cur.rowcount > 0

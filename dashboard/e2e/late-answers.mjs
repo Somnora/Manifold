@@ -941,19 +941,33 @@ async function regionalPrice() {
 // none can be attached later. It costs money, so its price stands there.
 async function volumeOnTheSpot() {
   const page = await newPage();
+  let running = false;
   await page.route(`${BASE}/volumes`, (route) => {
     if (route.request().method() === "GET")
-      return route.fulfill({ json: { price_basis: "", list_price_usd_per_gb_month: 0.1, volumes: [] } });
+      return route.fulfill({ json: { price_basis: "", list_price_usd_per_gb_month: 0.1,
+        volumes: running ? [{ ...volume(made.at(-1)), attached_to: ["box-1"] }] : [] } });
     made.push(route.request().postDataJSON());
     if (made.length === 1) return route.fulfill({ status: 409, json: { detail: "Google said no." } });
-    const { name, zone, size_gb } = made.at(-1);
-    return route.fulfill({ status: 201, json: { name, zone, size_gb, status: "READY", attached_to: [],
-      mount_point: `/lambda/nfs/${name}`, list_price_usd_per_month: 5, known_to_manifold: true } });
+    return route.fulfill({ status: 201, json: volume(made.at(-1)) });
+  });
+  const volume = ({ name, zone, size_gb }) => ({ name, zone, size_gb, status: "READY", attached_to: [],
+    mount_point: `/lambda/nfs/${name}`, list_price_usd_per_month: 5, known_to_manifold: true });
+  await page.route(new RegExp(`^${BASE}/gcp/quota`), async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (running) for (const q of json.quotas) q.usage = q.limit;
+    return route.fulfill({ response, json });
   });
   const made = [];
   const launched = [];
   await page.route(`${BASE}/instances`, (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
+    if (route.request().method() !== "POST")
+      return running ? route.fulfill({ json: { clouds_not_answering: [], turned_off: [], instances: [{
+        id: "box-1", name: "box", status: "booting", connection_state: "disconnected", region: "us-central1-a",
+        instance_type: "n1-standard-4-t4", gpu_description: "T4", ip: null, hourly_rate_cents: 54, hourly_rate_usd: 0.54,
+        provider: "gcp", filesystems: [], connection_mode: "direct-ssh", launch_id: "l1", activity: null, idle: null,
+        max_lifetime_seconds: null, ceiling_seconds_remaining: null, ceiling_deferred_by: null,
+        max_active_seconds: null, active_seconds_remaining: null }] } }) : route.fallback();
     launched.push(route.request().postDataJSON());
     return route.fulfill({ status: 409, json: { detail: "Not today." } });
   });
@@ -979,6 +993,12 @@ async function volumeOnTheSpot() {
   ok(await form.getByText("Your project’s quota has room for this.").count() === 1 &&
      await form.getByText("GPUS_ALL_REGIONS").count() === 0,
      "the quota is named as Google's console names it");
+
+  // Launched: the form went on saying that there is room and a free volume.
+  running = true;
+  ok(await until(async () => await form.getByText("Your project’s quota has no room for this.").count() === 1) &&
+     await form.getByText(`manifold-${zone} is in use by box-1`).count() === 1,
+     "when a machine comes, the quota and the volumes are asked for again");
   await page.close();
 }
 

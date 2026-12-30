@@ -25908,3 +25908,20 @@ Google the whole size costs money at once.
 **Why:** The form said "NVIDIA_T4_GPUS in us-central1: 0 of 1 in use as of this
 check, and 0 of 1 against the global cap", and that most jobs need a filesystem
 which cannot be attached later, without a word where to get one.
+
+## 2026-12-30 - Phase 538: the launch form asks Google again when the machines change
+
+**Decided:** The launch form asks for the quota and the data volumes again when
+a machine comes, goes or changes its state, and says when the chosen volume
+belongs to a machine already. Before a volume is deleted, Manifold says when a
+machine last had it, also when none was asked how full it is.
+
+**Alternatives:** Asking every few seconds: each question goes to Google, and
+the answer changes with our machines or with something done elsewhere, which
+the launch itself finds out. Choosing "none" by itself once the volume is in
+use: the next click would launch a machine whose files are lost.
+
+**Why:** A walk through the pages with a stand-in for Google: with a machine
+running, the form still said "0 of 1 in use" and offered its volume. After the
+machine had ended the question before the deletion said "no machine was seen
+using it": the disk is looked at every two minutes, and the job took one.

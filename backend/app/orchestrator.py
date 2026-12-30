@@ -2802,6 +2802,10 @@ class Orchestrator:
         if row["used_at"]:
             said.append(f"{describe_size(row['used_bytes'])} were in use "
                         f"when a machine last looked ({row['used_at'][:10]}).")
+        elif last := self.db.last_machine_with_volume(name):
+            # One that ran for two minutes may never have been asked.
+            said.append(f"A machine had it ({last[:10]}), and nobody looked "
+                        f"how much is on it.")
         said.append(self._copies_on(name))
         # Not "so it is empty": somebody may have formatted and mounted it by
         # hand, and then our jobs wrote to it.

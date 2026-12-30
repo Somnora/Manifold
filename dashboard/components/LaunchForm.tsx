@@ -280,11 +280,15 @@ async function offersOf(provider: string) {
 }
 
 export function LaunchForm({
+  machines,
   first,
   onLaunched,
   onConnected,
   onWatch,
 }: {
+  // Which machines there are, and in what state: a volume that one has is not
+  // free, and it uses the quota.
+  machines: string;
   // The cloud to begin with. Without one it is the default cloud.
   first?: string;
   onLaunched: () => void;
@@ -335,7 +339,11 @@ export function LaunchForm({
   // null: Google has not answered yet. An error is not an empty list either:
   // the picker says "could not ask Google", never "you have none". A request of
   // its own, so that a slow or unconfigured project cannot take the form down.
-  const { data: volumeAnswer, error: volumesError } = usePolling(
+  const {
+    data: volumeAnswer,
+    error: volumesError,
+    refresh: askForVolumes,
+  } = usePolling(
     async () => (provider === "gcp" ? await api.volumes() : null),
     ONCE,
     provider === "gcp" ? "gcp" : "",
@@ -348,13 +356,6 @@ export function LaunchForm({
     const names = listed.map((v) => v.name);
     return [...listed, ...madeVolumes.filter((v) => !names.includes(v.name))];
   }, [volumeAnswer, madeVolumes]);
-  // What Google said about one region. A failed read (quota: null) is its OWN
-  // state, never silent and never zero: "nobody could ask Google" and "Google
-  // said none" are different answers and the form must tell them apart.
-  const [quotaAnswer, setQuotaAnswer] = useState<{
-    of: string;
-    quota: GcpQuota | null;
-  } | null>(null);
   // The form only shows and launches what the chosen cloud answered: Google can
   // take seconds, and until then Lambda's machines and prices would stand under
   // its name. Asked until there is an answer: a new user's form is there before
@@ -494,20 +495,28 @@ export function LaunchForm({
   // The GCP quota read is separate from the catalog load: it can be slow or
   // 503 (no ADC yet) without taking the form down, and it only matters
   // under the GCP toggle.
-  const quotaKnown = quotaAnswer?.of === region ? quotaAnswer : null;
-  const gcpQuota = quotaKnown?.quota ?? null;
-  const gcpQuotaFailed = quotaKnown !== null && quotaKnown.quota === null;
+  // A read that failed is its own state: "nobody could ask Google" and "Google
+  // said none" are different answers.
+  const {
+    data: quotaAnswer,
+    error: quotaError,
+    refresh: askForQuota,
+  } = usePolling(
+    async () =>
+      provider === "gcp" ? await api.gcpQuota(region || undefined) : null,
+    ONCE,
+    provider === "gcp" ? `gcp ${region}` : "",
+  );
+  const gcpQuotaFailed = quotaError !== "";
+  const gcpQuota = gcpQuotaFailed ? null : quotaAnswer;
+  // A machine came, went or changed: the form went on saying "0 of 1 in use".
+  const machinesThen = useRef(machines);
   useEffect(() => {
-    if (provider !== "gcp") return;
-    let cancelled = false;
-    api
-      .gcpQuota(region || undefined)
-      .catch(() => null)
-      .then((quota) => !cancelled && setQuotaAnswer({ of: region, quota }));
-    return () => {
-      cancelled = true;
-    };
-  }, [provider, region]);
+    if (machinesThen.current === machines) return;
+    machinesThen.current = machines;
+    askForVolumes();
+    askForQuota();
+  }, [machines, askForVolumes, askForQuota]);
 
   // Filesystems are region-locked: keep the choice inside the chosen region.
   const filesystemsInRegion = useMemo(
@@ -883,7 +892,13 @@ export function LaunchForm({
 
       {/* The three things about a volume that are not true of a filesystem,
           said where the choice is made rather than in a doc. */}
-      {selectedVolume ? (
+      {selectedVolume && volumeBlocker(selectedVolume) ? (
+        <p className="mt-2 text-[11px] text-amber-700">
+          {selectedVolume.name} is {volumeBlocker(selectedVolume)}, and only one
+          machine at a time can have it. For another machine choose another
+          volume, or none.
+        </p>
+      ) : selectedVolume ? (
         <p className="mt-2 text-[11px] text-zinc-500">
           {selectedVolume.name} is the folder {selectedVolume.mount_point} on the
           machine, and stays when the machine ends. It can only be used in its own

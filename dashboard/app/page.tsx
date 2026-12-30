@@ -255,6 +255,7 @@ export default function InstancesPage() {
         </h2>
         <LaunchForm
           key={setupChanges}
+          machines={instances.map((i) => `${i.id} ${i.status}`).sort().join()}
           first={connected}
           onLaunched={() => {
             setLaunched((n) => n + 1);
