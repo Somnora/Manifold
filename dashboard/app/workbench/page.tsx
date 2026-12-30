@@ -36,6 +36,7 @@ import {
   describeApproval,
   SESSION_ALLOW_HINT,
 } from "@/lib/approvalCard";
+import { NoModelYet } from "@/components/NoModelYet";
 import { useSessionModels } from "@/lib/sessionModels";
 import { LIMITS_COVER, SessionLimits } from "@/components/SessionLimits";
 import { describeStop } from "@/lib/sessionStatus";
@@ -208,6 +209,8 @@ export default function WorkbenchPage() {
     (sessions?.find((s) => !isHelper(s)) ?? sessions?.[0])?.id ?? null;
   if (selectedId === null && newestId !== null) setSelectedId(newestId);
   const activeId = selectedId ?? newestId;
+  // Without a session there is nothing to say at the right.
+  const details = showRight && !!activeId;
 
   const loadSelected = useCallback(async () => {
     if (!activeId) return null;
@@ -522,13 +525,15 @@ export default function WorkbenchPage() {
             >
               {showLeft ? "Hide Sessions" : "Sessions"}
             </button>
-            <button
-              type="button"
-              onClick={() => setShowRight((v) => !v)}
-              className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-zinc-600 hover:bg-zinc-50"
-            >
-              {showRight ? "Hide Inspector" : "Inspector"}
-            </button>
+            {activeId && (
+              <button
+                type="button"
+                onClick={() => setShowRight((v) => !v)}
+                className="rounded border border-zinc-200 bg-white px-2.5 py-1 text-zinc-600 hover:bg-zinc-50"
+              >
+                {showRight ? "Hide details" : "Details"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowNewModal(true)}
@@ -582,8 +587,7 @@ export default function WorkbenchPage() {
 
                 {sessions !== null && sessions.length === 0 && (
                   <p className="rounded border border-dashed border-zinc-200 p-4 text-center text-xs text-zinc-500">
-                    No sessions yet. Click &ldquo;+ New Session&rdquo;
-                    to start coding on any local or cloud model.
+                    No sessions yet.
                   </p>
                 )}
 
@@ -646,9 +650,9 @@ export default function WorkbenchPage() {
             <section
               data-testid="session-pane"
               className={`flex max-h-[75vh] flex-col overflow-hidden rounded-lg border border-zinc-200 bg-white ${
-                showLeft && showRight
+                showLeft && details
                   ? "lg:col-span-6"
-                  : showLeft || showRight
+                  : showLeft || details
                     ? "lg:col-span-9"
                     : "lg:col-span-12"
               }`}
@@ -664,22 +668,10 @@ export default function WorkbenchPage() {
                   )}
                 </div>
               ) : !session ? (
-                <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
-                  <p className="text-sm font-medium text-zinc-700">
-                    Select a session or start a new one
-                  </p>
-                  <p className="mt-1 text-xs text-zinc-500">
-                    Every turn, reasoning trace, tool diff, checkpoint, and
-                    approval is durably persisted in SQLite.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setShowNewModal(true)}
-                    className="mt-4 rounded bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white"
-                  >
-                    + New Workbench Session
-                  </button>
-                </div>
+                <NothingOpen
+                  first={sessions !== null && sessions.length === 0}
+                  onNew={() => setShowNewModal(true)}
+                />
               ) : (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-4 py-2.5 text-xs">
@@ -1179,19 +1171,24 @@ export default function WorkbenchPage() {
               )}
             </section>
 
-            {/* RIGHT INSPECTOR: Context/KV Cache + Swarm Tree + Checkpoints */}
-            {showRight && (
+            {/* RIGHT: what the open session used, its helpers and checkpoints */}
+            {details && (
               <aside className="max-h-[75vh] space-y-4 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-3.5 text-xs lg:col-span-3">
                 <div>
                   <h2 className="font-semibold uppercase tracking-wide text-zinc-500">
-                    Context & KV Cache
+                    Usage
                   </h2>
                   {!session ? (
                     <p className="mt-1 text-zinc-400">—</p>
                   ) : (
                     <dl className="mt-2 space-y-1.5 font-mono text-[11px]">
                       <div className="flex justify-between">
-                        <dt className="text-zinc-500">Context</dt>
+                        <dt
+                          className="text-zinc-500"
+                          title="How much of what the model can read at once this conversation takes. Before it is full, the older part is summarized."
+                        >
+                          Context
+                        </dt>
                         <dd data-testid="workbench-context">
                           {session.context?.percent != null
                             ? `${session.context.percent}%`
@@ -1221,7 +1218,12 @@ export default function WorkbenchPage() {
                         </div>
                       )}
                       <div className="flex justify-between">
-                        <dt className="text-zinc-500">KV Cache Hit</dt>
+                        <dt
+                          className="text-zinc-500"
+                          title="The part of its requests that the model had already read in an earlier one. More is faster."
+                        >
+                          Read from cache
+                        </dt>
                         <dd>{cacheHitPct != null ? `${cacheHitPct}%` : "—"}</dd>
                       </div>
                       <div className="flex justify-between">
@@ -1423,7 +1425,7 @@ export default function WorkbenchPage() {
 
       {showNewModal && (
         <NewSessionModal
-          instances={instances ?? []}
+          instances={instances ?? null}
           initialModel={prefillModel}
           onClose={() => setShowNewModal(false)}
           onCreated={(created) => {
@@ -1455,13 +1457,47 @@ function readLastSessionPref(): {
   }
 }
 
+// The middle of the page while no session is open. For somebody new it says
+// what an agent is and what it needs.
+function NothingOpen({ first, onNew }: { first: boolean; onNew: () => void }) {
+  const { models } = useSessionModels();
+  const none = models?.length === 0;
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
+      <p className="text-sm font-medium text-zinc-700">
+        {first ? "Give an agent something to do" : "Select a session or start a new one"}
+      </p>
+      <p className="mt-1 max-w-md text-xs text-zinc-500">
+        An agent works in a folder on this computer or on a GPU machine: it reads
+        and changes files, runs commands and starts jobs, and you see every step.
+        Before it changes something with a command that runs directly on this
+        computer, it asks you.
+      </p>
+      {none ? (
+        <div className="mt-4 max-w-md">
+          <NoModelYet />
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={onNew}
+          className="mt-4 rounded bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white"
+        >
+          + New session
+        </button>
+      )}
+    </div>
+  );
+}
+
 function NewSessionModal({
   instances,
   initialModel,
   onClose,
   onCreated,
 }: {
-  instances: Instance[];
+  // null: not known yet, which is not "none".
+  instances: Instance[] | null;
   initialModel: string;
   onClose: () => void;
   onCreated: (session: HarnessSessionView) => void;
@@ -1475,13 +1511,23 @@ function NewSessionModal({
   const [workspaceKind, setWorkspaceKind] = useState<
     "none" | "local" | "remote_gpu"
   >(saved.workspaceKind || "none");
-  const [workspaceRoot, setWorkspaceRoot] = useState(saved.workspaceRoot || "");
-  const [instanceId, setInstanceId] = useState(instances[0]?.id ?? "");
+  // A folder of this computer is none of a GPU machine, and the other way round.
+  const [roots, setRoots] = useState<{ local?: string; remote_gpu?: string }>(
+    saved.workspaceKind && saved.workspaceKind !== "none"
+      ? { [saved.workspaceKind]: saved.workspaceRoot }
+      : {},
+  );
+  const workspaceRoot = workspaceKind === "none" ? "" : (roots[workspaceKind] ?? "");
+  const [typedInstance, setInstanceId] = useState("");
+  const instanceId = typedInstance || (instances?.[0]?.id ?? "");
   const [message, setMessage] = useState("");
   const [spendCap, setSpendCap] = useState("");
   const [tokenCap, setTokenCap] = useState("");
   const [deepModel, setDeepModel] = useState("");
   const [swarm, setSwarm] = useState(true);
+  const [more, setMore] = useState(false);
+  const optionsSet = [spendCap, tokenCap, title.trim(), deepModel.trim(), !swarm]
+    .filter(Boolean).length;
   const [mcpServers, setMcpServers] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -1545,7 +1591,7 @@ function NewSessionModal({
       >
         <div className="flex items-center justify-between">
           <h3 id="new-session-title" className="text-sm font-semibold">
-            New Agent Workbench Session
+            New session
           </h3>
           <button
             type="button"
@@ -1570,7 +1616,7 @@ function NewSessionModal({
           </p>
         ) : choices.length > 0 ? (
           <div className="space-y-1">
-            <span className="font-medium text-zinc-500">Quick-pick live model</span>
+            <span className="font-medium text-zinc-500">Models you can use now</span>
             <div className="flex flex-wrap gap-1.5">
               {choices.slice(0, 6).map((choice) => {
                 const active = model === choice.name;
@@ -1592,107 +1638,55 @@ function NewSessionModal({
             </div>
           </div>
         ) : (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
-            No live model is serving yet.{" "}
-            <Link href="/models?action=runner" onClick={onClose} className="font-medium underline">
-              Start one on this computer ($0/hr)
-            </Link>{" "}
-            or{" "}
-            <Link href="/models?action=deploy" onClick={onClose} className="font-medium underline">
-              Deploy a GPU model
-            </Link>
-            . The models of Anthropic, OpenAI and Google can be used too, with their
-            API key{" "}
-            <Link href="/settings?tab=models#model-keys" onClick={onClose} className="font-medium underline">
-              under Settings
-            </Link>
-            .
-          </div>
+          <NoModelYet onLeave={onClose} />
         )}
 
-        <div className="grid grid-cols-2 gap-3">
-          <label className="space-y-1">
-            <span className="font-medium text-zinc-700">
-              Model Ref / Alias
-            </span>
-            <input
-              required
-              list="workbench-brains"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder="e.g. coder, local:llamacpp/..., or HF model id"
-              className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
-            />
-            <datalist id="workbench-brains">
-              {(choices ?? []).map((choice) => (
-                <option key={choice.name} value={choice.name}>
-                  {choice.label}
-                </option>
-              ))}
-            </datalist>
-          </label>
-          <label className="space-y-1">
-            <span className="font-medium text-zinc-700">
-              Title (optional)
-            </span>
-            <input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Refactor gateway router"
-              className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
-            />
-          </label>
-        </div>
+        <label className="block space-y-1">
+          <span className="font-medium text-zinc-700">Model</span>
+          <input
+            required
+            list="workbench-brains"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="one of the above, or an alias"
+            className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
+          />
+          <datalist id="workbench-brains">
+            {(choices ?? []).map((choice) => (
+              <option key={choice.name} value={choice.name}>
+                {choice.label}
+              </option>
+            ))}
+          </datalist>
+        </label>
+        {choices?.find((choice) => choice.name === model)?.paid && (
+          <p className="text-amber-800">
+            A company bills you for each request to this model. A token limit,
+            under More options, bounds that.
+          </p>
+        )}
 
-        <div className="grid grid-cols-3 gap-3">
-          <label className="space-y-1">
-            <span className="font-medium text-zinc-700">Workspace</span>
-            <select
-              value={workspaceKind}
-              onChange={(e) =>
-                setWorkspaceKind(
-                  e.target.value as "none" | "local" | "remote_gpu",
-                )
-              }
-              className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
-            >
-              <option value="none">None (chat, GPUs, MCP servers)</option>
-              <option value="local">Local repository (admin)</option>
-              <option value="remote_gpu">Remote GPU instance</option>
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="font-medium text-zinc-700">
-              GPU limit USD (optional)
-            </span>
-            <input
-              type="number"
-              step="any"
-              min="0"
-              value={spendCap}
-              onChange={(e) => setSpendCap(e.target.value)}
-              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="font-medium text-zinc-700">
-              Token limit (optional)
-            </span>
-            <input
-              type="number"
-              step="1"
-              min="1"
-              value={tokenCap}
-              onChange={(e) => setTokenCap(e.target.value)}
-              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-            />
-          </label>
-        </div>
-        <p className="text-[11px] text-zinc-500">{LIMITS_COVER}</p>
+        <label className="block space-y-1">
+          <span className="font-medium text-zinc-700">Where it works</span>
+          <select
+            value={workspaceKind}
+            onChange={(e) =>
+              setWorkspaceKind(e.target.value as "none" | "local" | "remote_gpu")
+            }
+            className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+          >
+            <option value="none">In no folder: it answers, and uses GPUs and jobs</option>
+            <option value="local">In a folder on this computer</option>
+            <option value="remote_gpu">On a GPU machine</option>
+          </select>
+        </label>
 
         {workspaceKind === "local" && (
           <>
-            <LocalFolderField value={workspaceRoot} onChange={setWorkspaceRoot} />
+            <LocalFolderField
+              value={workspaceRoot}
+              onChange={(folder) => setRoots((was) => ({ ...was, local: folder }))}
+            />
             <SandboxField
               lastSandbox={saved.sandbox}
               lastImage={saved.sandboxImage}
@@ -1700,73 +1694,131 @@ function NewSessionModal({
           </>
         )}
 
-        {workspaceKind === "remote_gpu" && (
-          <div className="grid grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="font-medium text-zinc-700">GPU Instance</span>
-              <select
-                value={instanceId}
-                onChange={(e) => setInstanceId(e.target.value)}
-                className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-              >
-                {instances.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name || i.id}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="font-medium text-zinc-700">Remote Path</span>
-              <input
-                placeholder="/workspace"
-                value={workspaceRoot}
-                onChange={(e) => setWorkspaceRoot(e.target.value)}
-                className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-              />
-            </label>
-          </div>
-        )}
+        {workspaceKind === "remote_gpu" &&
+          (instances?.length === 0 ? (
+            <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
+              No GPU machine is running.{" "}
+              <Link href="/" onClick={onClose} className="font-medium underline">
+                Launch one
+              </Link>{" "}
+              first.
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="font-medium text-zinc-700">GPU machine</span>
+                <select
+                  value={instanceId}
+                  onChange={(e) => setInstanceId(e.target.value)}
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+                >
+                  {(instances ?? []).map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name || i.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium text-zinc-700">Folder there (optional)</span>
+                <input
+                  placeholder="/workspace/ephemeral"
+                  title="Under /workspace/ephemeral, or in a filesystem under /lambda/nfs/."
+                  value={workspaceRoot}
+                  onChange={(e) =>
+                    setRoots((was) => ({ ...was, remote_gpu: e.target.value }))
+                  }
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+                />
+              </label>
+            </div>
+          ))}
 
         <label className="block space-y-1">
-          <span className="font-medium text-zinc-700">
-            Hybrid Deep Escalation Model (optional)
-          </span>
-          <input
-            list="workbench-brains"
-            placeholder="e.g. Qwen/Qwen3-72B, or an alias"
-            value={deepModel}
-            onChange={(e) => setDeepModel(e.target.value)}
-            className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+          <span className="font-medium text-zinc-700">What should it do? (optional)</span>
+          <textarea
+            rows={2}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder="Find out why the tests fail, and fix it."
+            className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
           />
         </label>
 
         <McpServersField given={mcpServers} onChange={setMcpServers} />
 
-        <label className="block space-y-1">
-          <span className="font-medium text-zinc-700">
-            First Prompt (optional)
-          </span>
-          <textarea
-            rows={2}
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="Inspect the codebase and fix the failing tests..."
-            className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
-          />
-        </label>
-
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={swarm}
-            onChange={(e) => setSwarm(e.target.checked)}
-          />
-          <span>
-            Let it start helpers: more agents that work at the same time, each on
-            its own copy of the folder
-          </span>
-        </label>
+        <details
+          open={more}
+          onToggle={(e) => setMore(e.currentTarget.open)}
+          className="rounded border border-zinc-200 p-3"
+        >
+          <summary className="cursor-pointer font-medium text-zinc-600">
+            More options
+            {optionsSet > 0 && (
+              <span className="ml-2 font-normal text-teal-700">{optionsSet} set</span>
+            )}
+          </summary>
+          <div className="mt-3 space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="font-medium text-zinc-700">GPU limit in USD</span>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={spendCap}
+                  // A value it cannot take is no help in a closed fold.
+                  onInvalid={() => setMore(true)}
+                  onChange={(e) => setSpendCap(e.target.value)}
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium text-zinc-700">Token limit</span>
+                <input
+                  type="number"
+                  step="1"
+                  min="1"
+                  value={tokenCap}
+                  onInvalid={() => setMore(true)}
+                  onChange={(e) => setTokenCap(e.target.value)}
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+                />
+              </label>
+            </div>
+            <p className="text-[11px] text-zinc-500">{LIMITS_COVER}</p>
+            <label className="block space-y-1">
+              <span className="font-medium text-zinc-700">Name of the session</span>
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium text-zinc-700">
+                Deeper model: a stronger one that it may ask when it is stuck
+              </span>
+              <input
+                list="workbench-brains"
+                value={deepModel}
+                onChange={(e) => setDeepModel(e.target.value)}
+                className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={swarm}
+                onChange={(e) => setSwarm(e.target.checked)}
+              />
+              <span>
+                Let it start helpers: more agents that work at the same time, each
+                on its own copy of the folder
+              </span>
+            </label>
+          </div>
+        </details>
 
         <div className="flex justify-end gap-2 pt-2">
           <button
@@ -1778,10 +1830,10 @@ function NewSessionModal({
           </button>
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || (workspaceKind === "remote_gpu" && !instanceId)}
             className="rounded bg-zinc-900 px-3.5 py-1.5 font-medium text-white disabled:opacity-50"
           >
-            {busy ? "Creating..." : "Create Session"}
+            {busy ? "Starting..." : "Start session"}
           </button>
         </div>
       </form>

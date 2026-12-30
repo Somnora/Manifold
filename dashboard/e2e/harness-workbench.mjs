@@ -340,14 +340,55 @@ await page.getByRole("button", { name: /\+ New Session/i }).click();
 const newSessionHeading = page.locator("#new-session-title");
 await newSessionHeading.waitFor({ state: "visible", timeout: 10000 });
 ok(true, "+ New Session modal opens portalled on /workbench");
-ok(await takes(page.getByLabel(/GPU limit USD/), "1.25") &&
-   !await takes(page.getByLabel(/GPU limit USD/), "-1"),
+await page.getByText("More options", { exact: true }).click();
+ok(await takes(page.getByLabel(/GPU limit in USD/), "1.25") &&
+   !await takes(page.getByLabel(/GPU limit in USD/), "-1"),
    "a session's GPU limit can be any amount");
 ok(await takes(page.getByLabel(/Token limit/), "200000") &&
    !await takes(page.getByLabel(/Token limit/), "0"),
    "and it can have a token limit, which bounds what a paid API bills");
 await page.keyboard.press("Escape");
 await newSessionHeading.waitFor({ state: "detached", timeout: 5000 });
+
+// 3b. Somebody new: no session, no model, no machine. Then a machine.
+{
+  const fresh = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  let machines = [];
+  const says = (path, json) =>
+    fresh.route(`${BASE}${path}`, (route) => route.fulfill({ json: json() }));
+  await says("/brains", () => ({ brains: [] }));
+  await says("/gateway/aliases", () => ({ aliases: {}, answering: [] }));
+  await fresh.route(`${BASE}/harness/sessions*`, (route) =>
+    route.fulfill({ json: { sessions: [] } }));
+  await says("/instances", () => ({
+    instances: machines, clouds_not_answering: [], turned_off: [] }));
+  // The last session worked in a folder of this computer.
+  await fresh.addInitScript(() => localStorage.setItem("manifold-workbench-last-session",
+    JSON.stringify({ workspaceKind: "local", workspaceRoot: "/Users/me/code" })));
+  await fresh.goto(`${BASE}/workbench`, { waitUntil: "networkidle" });
+  const pane = fresh.getByTestId("session-pane");
+  await pane.getByText("An agent needs a model, and none is running yet.").waitFor();
+  const ways = await pane.getByRole("link").evaluateAll((all) =>
+    all.map((a) => a.getAttribute("href").replace("/?", "?").replace("/#", "#")));
+  ok(ways.join(" ") === "/models?action=runner /models?action=deploy /settings?tab=models#model-keys",
+     "without a model the Workbench says how to get one, the free way first");
+  ok(await fresh.getByRole("button", { name: "Details" }).count() === 0 &&
+     await fresh.getByText("Git Checkpoints").count() === 0,
+     "and shows no empty panel about a session that is not there");
+  await fresh.getByTestId("new-workbench-session-btn").click();
+  const form = fresh.getByRole("dialog");
+  await form.getByLabel("Where it works").selectOption("remote_gpu");
+  await form.getByText("No GPU machine is running.").waitFor();
+  ok(await form.getByRole("button", { name: "Start session" }).isDisabled(),
+     "a session on a machine waits for a machine");
+  machines = [{ id: "i-1", name: "box" }];
+  const there = form.getByLabel("Folder there (optional)");
+  await there.waitFor({ timeout: 20000 });
+  ok(await there.inputValue() === "" &&
+     (await there.getAttribute("placeholder")) === "/workspace/ephemeral",
+     "a folder of this computer is not proposed on a machine");
+  await fresh.close();
+}
 
 // 4. Activity (/history) Worklog tab
 await page.goto(`${BASE}/history`, { waitUntil: "networkidle" });

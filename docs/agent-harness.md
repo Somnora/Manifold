@@ -473,7 +473,7 @@ Local sessions are off until you allow a folder. That folder and anything
 under it can then be a workspace, for an admin. Two ways to allow one:
 
 - **In the app.** Settings, "Folders Agents May Work In", or type the path
-  in the Workbench's New Session form and choose **Allow this folder**. It
+  in the Workbench's **New session** form and choose **Allow this folder**. It
   counts at once and survives a restart. Remove it in Settings: a session
   working there stops before its next tool call (`access_revoked`); a
   command already running is not stopped by it.

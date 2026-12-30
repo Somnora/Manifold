@@ -410,6 +410,13 @@ export default function AutopilotPage() {
               <p className="font-medium text-zinc-600">No models found yet.</p>
               <ul className="mt-2 list-inside list-disc space-y-1 text-xs">
                 <li>
+                  Start one on this computer from the{" "}
+                  <Link href="/models?action=runner" className="underline">
+                    Models page
+                  </Link>
+                  , or start Ollama or LM Studio. That costs nothing.
+                </li>
+                <li>
                   Save the API key of Anthropic, OpenAI or Google{" "}
                   <Link href="/settings?tab=models#model-keys" className="underline">
                     under Settings
@@ -425,13 +432,8 @@ export default function AutopilotPage() {
                   . It appears here once it runs.
                 </li>
                 <li>
-                  Start Ollama or LM Studio on this machine - detected
-                  automatically within seconds.
-                </li>
-                <li>
-                  Log into a frontier CLI once (claude, codex, or gemini) -
-                  it appears here via your own subscription, no API key
-                  needed.
+                  Log in to claude, codex or gemini in a terminal. It appears
+                  here and uses your subscription, without an API key.
                 </li>
               </ul>
             </div>
