@@ -206,7 +206,7 @@ async function modelKeys() {
   await workbench.goto(`${BASE}/workbench?action=new`, { waitUntil: "domcontentloaded" });
   const pick = workbench.getByRole("dialog").getByRole("button", { name: "openai (api:openai)" });
   ok(await pick.click().then(() => true, () => false)
-     && await workbench.getByPlaceholder("e.g. coder,").inputValue() === "openai",
+     && await workbench.getByLabel("Model", { exact: true }).inputValue() === "openai",
      "and a new session offers it");
   await workbench.close();
   // Somebody else saves an alias. The page has not read it yet when it saves its own.

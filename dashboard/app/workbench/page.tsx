@@ -1651,14 +1651,16 @@ function NewSessionModal({
             placeholder="one of the above, or an alias"
             className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
           />
-          <datalist id="workbench-brains">
-            {(choices ?? []).map((choice) => (
-              <option key={choice.name} value={choice.name}>
-                {choice.label}
-              </option>
-            ))}
-          </datalist>
         </label>
+        {/* Not inside the label: every model of the list would be part of the
+            field's name. */}
+        <datalist id="workbench-brains">
+          {(choices ?? []).map((choice) => (
+            <option key={choice.name} value={choice.name}>
+              {choice.label}
+            </option>
+          ))}
+        </datalist>
         {choices?.find((choice) => choice.name === model)?.paid && (
           <p className="text-amber-800">
             A company bills you for each request to this model. A token limit,

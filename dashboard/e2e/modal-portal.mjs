@@ -37,7 +37,7 @@ const panel = page.locator("div").filter({ hasText: "GPU Workspaces" }).last();
 await panel.waitFor({ timeout: 20000 });
 
 const trap = await page.evaluate(() => {
-  const h2 = [...document.querySelectorAll("h2")].find((e) =>
+  const h2 = [...document.querySelectorAll("h2, h3")].find((e) =>
     e.textContent.includes("GPU Workspaces"));
   const card = h2?.closest("div.relative");
   const cs = card ? getComputedStyle(card) : null;
@@ -80,7 +80,7 @@ const escaped = await page.evaluate(() => {
   const h3 = [...document.querySelectorAll("h3")].find(
     (e) => e.textContent.trim() === "Launch GPU Workspace");
   const d = h3?.closest("div.rounded-2xl");
-  const h2 = [...document.querySelectorAll("h2")].find((e) =>
+  const h2 = [...document.querySelectorAll("h2, h3")].find((e) =>
     e.textContent.includes("GPU Workspaces"));
   const card = h2?.closest("div.relative");
   // portalled = the dialog's chain reaches <body> without passing through
