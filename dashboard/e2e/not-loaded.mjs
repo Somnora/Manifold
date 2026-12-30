@@ -798,7 +798,7 @@ async function whatIsFree() {
   await until(async () => (await stands()) === "dear r2 files-r2" && await launch.isEnabled());
   ok((await stands()) === "dear r2 files-r2" && await launch.isEnabled(),
      `"Launch it" on a watch fills the form in (${await stands()})`);
-  ok(await says(page, "2 dollar GPU in r3") &&
+  ok(await says(page, "Failed launches") && await says(page, "2 dollar GPU in r3") &&
      await says(page, "no 2 dollar GPU is free in r3. Free in r3: 1 dollar GPU (2 GPUs) in r1."),
      "a launch that failed names its GPU in words, and so does the reason");
   await page.getByRole("button", { name: "Fill in the form again" }).click();

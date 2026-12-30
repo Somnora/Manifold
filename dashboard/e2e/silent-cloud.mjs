@@ -400,7 +400,7 @@ launches = [{ ...gone, status: "booting", error: null, phase: "waiting_for_activ
 await open();
 await page.getByText(setup).waitFor({ timeout: 10000 });
 ok(await page.getByText(setup).count() === 1 && await page.getByText("setting up", { exact: true }).count() === 1
-   && await page.getByText("Pending launches").count() === 0,
+   && await page.getByText(/^(Pending|Failed) launches$/).count() === 0,
    "a machine that is set up is one card, which says how far it is");
 await shot("setting-up");
 await page.unroute(`${BASE}/launches`);

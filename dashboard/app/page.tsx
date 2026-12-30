@@ -242,7 +242,7 @@ export default function InstancesPage() {
       {(inFlight.length > 0 || failed.length > 0) && (
         <section ref={pending} className="space-y-3">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-            Pending launches
+            {inFlight.length > 0 ? "Pending launches" : "Failed launches"}
           </h2>
           {inFlight.map((l) => (
             <PendingLaunchCard
