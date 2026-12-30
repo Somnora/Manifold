@@ -432,7 +432,13 @@ async function deployWizard() {
   ok(await plan.getByText("$1.29/hr (running already)").count() === 1
      && await page.getByRole("button", { name: "Run it on this machine" }).count() === 1
      && await launch.count() === 0, "the wizard says that a machine is running already");
+  const disks = await hold(page, (url) => url.pathname === "/filesystems");
   await plan.getByText("Lambda AI · gpu_1x_h100_pcie").click();
+  ok(await launch.isDisabled(), "nothing is launched while the filesystems are still loading");
+  disks.open({ json: { filesystems: [{ id: "f", name: "home", region: "us-east-1",
+    mount_point: "/lambda/nfs/home", is_in_use: false, bytes_used: 0 }] } });
+  await until(() => launch.isEnabled());
+  ok(await plan.getByLabel(/^Filesystem/).inputValue() === "home", "then the one there is proposed");
   ok(await plan.getByText("$3.29/hr", { exact: true }).count() === 1
      && await plan.getByText("context lowered to 24000 tokens").count() === 1
      && await launch.count() === 1, "another machine brings its own price and notes");
@@ -444,7 +450,8 @@ async function deployWizard() {
   ok(await refusal.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
     [x + width / 2, y + height / 2]), "a refusal is in view beside the button");
   ok(sent.length === 1 && sent[0].model_id === "org/small-7b"
-     && sent[0].instance_type === "gpu_1x_h100_pcie", "what was shown is what is sent");
+     && sent[0].instance_type === "gpu_1x_h100_pcie" && sent[0].filesystem === "home",
+     "what was shown is what is sent");
 
   await model.fill("org/large-70b");
   ok(await plan.count() === 0 && await page.getByText("The form has changed").count() === 1,

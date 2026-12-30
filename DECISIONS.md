@@ -25494,3 +25494,19 @@ went back" when no file was changed.
 takes it back, and a question about something harmless teaches people to click through the
 ones that matter.
 
+## 2026-12-30 - Phase 514: the command of this program, the filesystem of this launch
+
+**Found:** "Connect Any Coding Agent" kept the command of the program chosen before until the
+next one's arrived, and for good when it could not be loaded: Claude Code's command stood
+under Aider, with a copy button. The deploy window offered "Launch and run it" while the
+filesystems were still loading, and a machine launched then had none. One cannot be attached
+later.
+
+**Decided:** The command is asked for with `usePolling` and a key, as everything else on the
+pages that belongs to a choice, so it is there for its own program and model or not at all.
+The deploy window waits for the filesystems; when they cannot be loaded it says so and lets
+the person launch without one.
+
+**Alternatives:** Waiting for good when the filesystems cannot be loaded. The model runs
+without one, it is only downloaded again the next time.
+

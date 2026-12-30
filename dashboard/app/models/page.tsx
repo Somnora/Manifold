@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   api,
   ApiError,
@@ -384,7 +384,7 @@ export default function ModelsHubPage() {
                         </div>
                       </td>
                       <td
-                        colSpan={5}
+                        colSpan={1 + Object.values(known).filter(Boolean).length}
                         className={`break-words px-3 py-2.5 ${t.status === "failed" ? "text-red-700" : "text-zinc-600"}`}
                       >
                         {(t.status === "failed" ? t.error : t.waiting_reason) ??
@@ -783,6 +783,10 @@ function DeployModelWizard({
   }
 
   const chosen = selectedCand ?? plan?.hardware;
+  // Until they are there, "None" stands in the list: a machine launched then had no
+  // filesystem, and one cannot be attached later.
+  const askingForStorage =
+    lambda && !runsAlready(chosen) && !filesystems && !filesystemsError;
 
   async function deploy() {
     if (!plan) return;
@@ -1230,7 +1234,7 @@ function DeployModelWizard({
                 </label>
                 <button
                   type="button"
-                  disabled={deploying || !plan.deployable}
+                  disabled={deploying || !plan.deployable || askingForStorage}
                   onClick={deploy}
                   className="rounded bg-zinc-900 px-4 py-1.5 font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
                 >
@@ -1270,29 +1274,16 @@ function ConnectAgentModal({
     ExternalClientName | "manifold-agent"
   >("claude-code");
   const [model, setModel] = useState(initialModel);
-  const [cfg, setCfg] = useState<ExternalClientConfig | null>(null);
-  const [err, setErr] = useState("");
-
-  useEffect(() => {
-    if (clientTab === "manifold-agent") {
-      return;
-    }
-    let cancelled = false;
-    api
-      .clientConfig(clientTab, model || undefined)
-      .then((res) => {
-        if (!cancelled) {
-          setCfg(res);
-          setErr("");
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) setErr(e instanceof ApiError ? e.message : String(e));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [clientTab, model]);
+  // Each answer belongs to the program and the model it was asked for. The command of the
+  // program before stood under the next one until its own came, and for good when none did.
+  const { data: cfg, error: err } = usePolling<ExternalClientConfig | null>(
+    async () =>
+      clientTab === "manifold-agent"
+        ? null
+        : api.clientConfig(clientTab, modelName(model) || undefined),
+    ONCE,
+    `${clientTab} ${model}`,
+  );
 
   // The packaged app and a checkout start it differently.
   const { data: setup, error: setupError } = usePolling(
@@ -1300,11 +1291,12 @@ function ConnectAgentModal({
     ONCE,
   );
   const effectiveCfg = clientTab === "manifold-agent" ? null : cfg;
-  const effectiveErr = clientTab === "manifold-agent" ? setupError : err;
+  const effectiveErr =
+    clientTab === "manifold-agent" ? !setup && setupError : !cfg && err;
 
   const manifoldAgentCmd =
-    setup && model
-      ? `${setup.agent_command} --model "${model}"`
+    setup && modelName(model)
+      ? `${setup.agent_command} --model "${modelName(model)}"`
       : (setup?.agent_command ?? "");
   const commandText =
     clientTab === "manifold-agent"
@@ -1359,12 +1351,12 @@ function ConnectAgentModal({
 
           <label className="block space-y-1">
             <span className="font-medium text-zinc-700">
-              Model ID / Alias (optional)
+              Model (optional)
             </span>
             <input
               value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder="Leave blank to auto-select ready model"
+              onChange={(e) => setModel(nameFromLink(e.target.value))}
+              placeholder="Empty: a model that is ready"
               className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
             />
           </label>
@@ -1379,7 +1371,7 @@ function ConnectAgentModal({
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-medium text-zinc-700">
-                  One-command shell launch
+                  Run this in a terminal
                 </span>
                 {commandText && (
                   <CopyButton
@@ -1403,7 +1395,8 @@ function ConnectAgentModal({
           {effectiveCfg?.config_snippet && (
             <div className="space-y-1">
               <span className="font-medium text-zinc-700">
-                Config snippet ({effectiveCfg.config_path_hint || "optional"})
+                Or put this into{" "}
+                {effectiveCfg.config_path_hint || "its settings file"}
               </span>
               <pre className="overflow-x-auto rounded border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] text-zinc-800">
                 {effectiveCfg.config_snippet}

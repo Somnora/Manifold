@@ -332,12 +332,26 @@ ok(
 // "uv run manifold-agent" was shown in the packaged app too, which has no uv.
 const { agent_command } = await (await fetch(`${BASE}/settings/status`)).json();
 await page.getByRole("button", { name: "manifold-agent CLI" }).click();
-await page.getByLabel("Model ID / Alias (optional)").fill("org/model");
+await page.getByLabel("Model (optional)").fill("org/model");
 ok(
   await page.getByText(`${agent_command} --model "org/model"`, { exact: true })
     .waitFor({ timeout: 5000 }).then(() => true, () => false),
   "the terminal agent is started as this install starts it",
 );
+// Whose command it is. The one before stayed until the next came, or for good (Phase 514).
+const oneCommand = (url) => url.pathname === "/gateway/client-config";
+await page.route(oneCommand, async (route) => {
+  if (new URL(route.request().url()).searchParams.get("client") !== "aider") return route.continue();
+  return route.fulfill({ status: 500, json: { detail: "no answer for aider" } });
+});
+const connect = page.getByRole("dialog");
+await connect.getByRole("button", { name: "Claude Code", exact: true }).click();
+await connect.getByText("ANTHROPIC_BASE_URL").first().waitFor({ timeout: 10000 });
+await connect.getByRole("button", { name: "Aider", exact: true }).click();
+await connect.getByText("no answer for aider").waitFor({ timeout: 10000 });
+ok(await connect.getByText("ANTHROPIC_BASE_URL").count() === 0,
+   "the command of one program does not stand under another");
+await page.unroute(oneCommand);
 await page.keyboard.press("Escape");
 await connectHeading.waitFor({ state: "detached", timeout: 5000 });
 
