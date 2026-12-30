@@ -10,6 +10,7 @@ import {
   type Filesystem,
   type InstanceTypeInfo,
   type Region,
+  type Watch,
 } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
@@ -28,7 +29,14 @@ const NOTHING: [Record<string, InstanceTypeInfo>, Filesystem[], Region[]] = [{},
 // `want` is that GPU and its region, when they are known.
 export type Wanted = { type: string; region: string };
 
-export function WatchPanel({ want }: { want?: Wanted | null }) {
+export function WatchPanel({
+  want,
+  onLaunch,
+}: {
+  want?: Wanted | null;
+  // Somebody wants the GPU that a watch found.
+  onLaunch: (found: Watch) => void;
+}) {
   const [open, setOpen] = useState(!!want);
   const [pickedType, setPickedType] = useState(want?.type ?? "");
   // "" is "any region", null is not chosen yet.
@@ -290,6 +298,14 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
                     free on {formatDate(w.triggered_at)}
                     {!w.region && w.free_in && ` in ${w.free_in.join(", ")}`}
                   </span>
+                )}
+                {w.status === "available" && (
+                  <button
+                    onClick={() => onLaunch(w)}
+                    className="rounded bg-zinc-900 px-2 py-0.5 font-medium text-white hover:bg-zinc-700"
+                  >
+                    Launch it
+                  </button>
                 )}
                 {w.status !== "launching" && (
                   <button

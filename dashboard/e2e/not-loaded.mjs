@@ -717,7 +717,91 @@ async function auditTrail() {
   await page.close();
 }
 
-const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
+// Which GPUs are free changes while the form is open, for days in the app. A
+// newer list must not change what somebody has in front of them (Phase 559).
+async function whatIsFree() {
+  const page = await newPage();
+  await page.route((url) => url.pathname === "/preferences", (route) => route.abort());
+  let free = { cheap: ["r1"], dear: [] };
+  let refused = false;
+  let asked = 0;
+  const type = (price, capacity) => ({
+    description: `${price} dollar GPU`, gpu_description: "", price_usd_per_hour: price,
+    specs: { gpus: 1, vcpus: 8, memory_gib: 64 }, regions_with_capacity: capacity });
+  const answer = (path, json) => page.route((url) => url.pathname === path, (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: json() }) : route.fallback());
+  await page.route((url) => url.pathname === "/instance-types", (route) => {
+    asked += 1;
+    return refused ? route.fulfill({ status: 503, json: { detail: "No answer." } })
+      : route.fulfill({ json: { cheap: type(1, free.cheap), dear: type(2, free.dear) } });
+  });
+  await answer("/regions", () => ({ regions: ["r1", "r2", "r3"].map((code) => ({ code, name: code })) }));
+  await answer("/filesystems", () => ({ filesystems: ["r1", "r2"].map((region) => ({ name: `files-${region}`,
+    id: region, region, mount_point: `/lambda/nfs/files-${region}`, is_in_use: false, bytes_used: 0 })) }));
+  await answer("/watches", () => ({ auto_launch_enabled: false, watches: [{ id: "w-1", status: "available",
+    created_at: "2026-12-29T12:00:00+00:00", last_checked: "2026-12-29T13:00:00+00:00",
+    triggered_at: "2026-12-29T13:00:00+00:00", instance_type: "dear", region: "r2", provider: "lambda",
+    filesystem: null, auto_launch: 0, detail: null }] }));
+  const sent = [];
+  await page.route((url) => url.pathname === "/instances", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { id: "l-1", status: "launching" } });
+  });
+  await visit(page, BASE, "/instance-types");
+  const form = page.locator("form", { has: page.getByText("1. GPU") });
+  const [gpu, region, storage] = [0, 1, 2].map((i) => form.locator("select").nth(i));
+  const launch = form.getByRole("button", { name: "Launch", exact: true });
+  const stands = async () =>
+    (await Promise.all([gpu, region, storage].map((x) => x.inputValue()))).join(" ");
+  const newList = async (now) => {
+    free = now;
+    const before = asked;
+    await page.clock.fastForward(61000);
+    await until(() => asked > before);
+    await sleep(300);
+  };
+  await until(async () => (await stands()) === "cheap r1 files-r1");
+  ok((await stands()) === "cheap r1 files-r1", `the form proposes what is free (${await stands()})`);
+  await form.getByPlaceholder(/git clone/).evaluate((box) => (box.closest("details").open = true));
+  await form.getByPlaceholder(/git clone/).fill("echo mine");
+
+  await newList({ cheap: ["r2"], dear: [] });
+  ok((await stands()) === "cheap r1 files-r1" && await launch.isDisabled() &&
+     await says(page, "1 dollar GPU is not free in r1 any more. Pick another region or another GPU."),
+     `a GPU that is gone in its region is not launched in another one (${await stands()})`);
+  await region.selectOption("r2");
+  ok((await stands()) === "cheap r2 files-r2" && await launch.isEnabled(), "that one can be chosen");
+  await newList({ cheap: ["r1", "r2"], dear: [] });
+  ok((await stands()) === "cheap r2 files-r2", "and stays when the first is free again");
+
+  refused = true;
+  await newList(free);
+  ok(await says(page, "Lambda AI has not answered since.") && (await stands()) === "cheap r2 files-r2",
+     "a list that is old says from when it is");
+  refused = false;
+  await newList(free);
+  ok(await page.getByText("has not answered since").count() === 0, "until there is a new one");
+
+  // What the watch found is not in the list of a moment ago.
+  free = { cheap: ["r1", "r2"], dear: ["r2", "r3"] };
+  await page.getByRole("button", { name: "Launch it" }).click();
+  await until(async () => (await stands()) === "dear r2 files-r2" && await launch.isEnabled());
+  ok((await stands()) === "dear r2 files-r2" && await launch.isEnabled(),
+     `"Launch it" on a watch fills the form in (${await stands()})`);
+  await launch.click();
+  await until(() => sent.length);
+  ok(sent[0]?.instance_type === "dear" && sent[0]?.region === "r2" && sent[0]?.filesystem === "files-r2" &&
+     sent[0]?.bootstrap === "echo mine", `and what was typed is still there (${JSON.stringify(sent[0])})`);
+
+  free = { cheap: ["r1"], dear: ["r3"] };
+  await page.getByRole("button", { name: "Launch it" }).click();
+  ok(await says(page, "2 dollar GPU is not free in r2 any more.") && await launch.isDisabled(),
+     "one that is gone meanwhile says so");
+  await page.close();
+}
+
+const checks = [whatIsFree, auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
 await Promise.all(checks.map(run));

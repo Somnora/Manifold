@@ -26219,3 +26219,23 @@ either, and the first visit knows that a cloud can be connected in the launch fo
 
 **Why:** The search of phase 543 set the list back 0.3 seconds after the page opened,
 although nobody had typed. A click on "Show older" in that moment was undone.
+
+## 2026-12-30 - Phase 559: what is free stays new, and what a watch found is one click away
+
+**Decided:** The launch form asks its cloud again every minute, and when somebody
+comes back to the page, which GPUs are free. What stands in the form stays: a GPU or a
+region that is gone is named as gone, and Launch is off until somebody chooses again. A
+list that could not be asked for again says from when it is. A capacity watch that found
+its GPU has the button "Launch it": it fills the form in, asks once more what is free,
+and leaves the setup script and everything else that was typed as it is.
+
+**Alternatives:**
+- Proposing the next free region by itself: the machine would start without the
+  filesystem that somebody saw in the form a moment before.
+- A launch directly from the watch: price, filesystem and time limits would be chosen
+  without having been seen. For that there is "Launch it at once".
+- A new form for each choice: a setup script that was typed would be lost.
+
+**Why:** The form asked once. In the app, which stays open for days, it offered what had
+been free when it was opened. When a watch rang the bell, its GPU still stood there as out
+of capacity and could not be chosen until the page was loaded again.

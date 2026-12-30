@@ -266,6 +266,7 @@ function GcpQuotaNote({
 
 const NO_TYPES: Record<string, InstanceTypeInfo> = {};
 const NO_REGIONS: Region[] = [];
+const NO_FILESYSTEMS: Filesystem[] = [];
 const NO_VOLUMES: Volume[] = [];
 
 async function offersOf(provider: string) {
@@ -276,12 +277,26 @@ async function offersOf(provider: string) {
     // and must not wait for Lambda or fail with it.
     provider === LAMBDA_PROVIDER ? api.filesystems() : [],
   ]);
-  return { types, regions, filesystems };
+  return { cloud: provider, types, regions, filesystems };
 }
+// GPUs come and go within minutes, and the app stays open for days.
+const OFFERS_MS = 60_000;
+
+// What somebody chose elsewhere on the page: a watch found it free.
+export type Choice = {
+  provider: string;
+  type: string;
+  // "": wherever it is free.
+  region: string;
+  filesystem: string;
+};
+// The region that stands in the form, and for which GPU.
+const NOWHERE = { type: "", code: "" };
 
 export function LaunchForm({
   machines,
   first,
+  choice,
   onLaunched,
   onConnected,
   onWatch,
@@ -291,6 +306,8 @@ export function LaunchForm({
   machines: string;
   // The cloud to begin with. Without one it is the default cloud.
   first?: string;
+  // A new one fills the form in; what else was typed stays.
+  choice?: Choice | null;
   onLaunched: () => void;
   // A cloud was set up here, and let Manifold in.
   onConnected: (cloud: string) => void;
@@ -298,10 +315,16 @@ export function LaunchForm({
   // because the list does not let them choose it.
   onWatch: () => void;
 }) {
-  const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
   const [instanceType, setInstanceType] = useState("");
   // The region a human picked, and on which cloud ("": nobody has).
   const [regionPick, setRegionPick] = useState({ of: "", code: "" });
+  // It stays when a newer list says that the GPU is gone there: a launch must
+  // not move to another region, away from its files, while somebody reads.
+  const [held, setHeld] = useState(NOWHERE);
+  function chooseType(name: string) {
+    setInstanceType(name);
+    setHeld(NOWHERE);
+  }
   // The storage a human picked, and on which cloud. null: nobody has, and the
   // form proposes one (see `filesystem` below).
   const [storagePick, setStoragePick] = useState<{
@@ -363,21 +386,50 @@ export function LaunchForm({
   const {
     data: loaded,
     error: loadError,
+    stale: offersOld,
+    lastSuccess: offersAt,
     refresh: loadAgain,
   } = usePolling(
     async () => (asks ? offersOf(provider) : null),
     ONCE,
     asks ? provider : "",
   );
+  // Then once a minute, and when somebody comes back to the page.
+  usePolling(async () => {
+    if (loaded) await loadAgain();
+  }, OFFERS_MS);
   const [askingAgain, setAskingAgain] = useState(false);
+  // The list that the form shows. A newer one is taken below, where it is known
+  // what stands in the form now.
   const [taken, setTaken] = useState<typeof loaded>(null);
-  if (loaded && loaded !== taken) {
-    setTaken(loaded);
-    setFilesystems(loaded.filesystems);
-    setInstanceType(cheapestGpu(loaded.types));
+  const shown = loaded ? taken : null;
+  const types = shown?.types ?? NO_TYPES;
+  const regions = shown?.regions ?? NO_REGIONS;
+  // One that was just made here counts before the list has it.
+  const [madeFilesystems, setMadeFilesystems] = useState<Filesystem[]>([]);
+  const filesystems = useMemo(() => {
+    const listed = shown?.filesystems ?? NO_FILESYSTEMS;
+    const names = listed.map((f) => f.name);
+    return [...listed, ...madeFilesystems.filter((f) => !names.includes(f.name))];
+  }, [shown, madeFilesystems]);
+
+  const [chosen, setChosen] = useState<Choice | null>(null);
+  if (choice && choice !== chosen) {
+    setChosen(choice);
+    setAskingAgain(true);
+    setProvider(choice.provider);
+    setInstanceType(choice.type);
+    setRegionPick({ of: choice.provider, code: choice.region });
+    setHeld(choice.region ? { type: choice.type, code: choice.region } : NOWHERE);
+    if (choice.filesystem)
+      setStoragePick({ of: choice.provider, name: choice.filesystem });
   }
-  const types = loaded?.types ?? NO_TYPES;
-  const regions = loaded?.regions ?? NO_REGIONS;
+  useEffect(() => {
+    if (!choice) return;
+    providerPicked.current = true;
+    // It was free when the watch looked. The list here is older than that.
+    loadAgain().finally(() => setAskingAgain(false));
+  }, [choice, loadAgain]);
 
   // Lambda takes the name of a key. The other clouds get this computer's own
   // and make no use of a choice, so there is none to show.
@@ -482,6 +534,7 @@ export function LaunchForm({
     const avail = launchRegions(selectedType);
     const wanted = regionPick.of === provider ? regionPick.code : "";
     if (avail.includes(wanted)) return wanted;
+    if (held.type === instanceType && held.code) return held.code;
     // Nowhere to ask: Launch stays disabled.
     if (avail.length === 0) return wanted || regionOptions[0]?.code || "";
     const priced = selectedType?.price_basis_region;
@@ -490,7 +543,16 @@ export function LaunchForm({
       avail.find((r) => !!priced && regionOfZone(r) === priced) ??
       avail[0]
     );
-  }, [selectedVolume, selectedType, regionPick, provider, regionOptions, fsRegions]);
+  }, [selectedVolume, selectedType, regionPick, held, instanceType, provider, regionOptions, fsRegions]);
+
+  if (loaded && loaded !== taken) {
+    setTaken(loaded);
+    // Another cloud's list says nothing about what stood here.
+    const wasFree =
+      taken?.cloud === loaded.cloud && availableForType.has(region);
+    if (wasFree) setHeld({ type: instanceType, code: region });
+    if (!loaded.types[instanceType]) setInstanceType(cheapestGpu(loaded.types));
+  }
 
   // The GCP quota read is separate from the catalog load: it can be slow or
   // 503 (no ADC yet) without taking the form down, and it only matters
@@ -546,7 +608,7 @@ export function LaunchForm({
     setFsNote("");
     try {
       const made = await api.createFilesystem(`manifold-${region}`, region);
-      setFilesystems((prev) => [...prev, { ...made, saved_copies: null }]);
+      setMadeFilesystems((all) => [...all, { ...made, saved_copies: null }]);
       setStoragePick({ of: provider, name: made.name });
     } catch (err) {
       setFsNote(err instanceof ApiError ? err.message : String(err));
@@ -603,6 +665,8 @@ export function LaunchForm({
     !!selectedVolume &&
     !!selectedType &&
     !launchRegions(selectedType).includes(selectedVolume.zone);
+  const goneHere =
+    !!selectedType && !!region && !outOfCapacity && !availableForType.has(region);
   const setInMore = [
     namesAKey && keyPick && keyPick !== proposedKey,
     mode !== "direct-ssh",
@@ -615,8 +679,9 @@ export function LaunchForm({
   const canLaunch =
     !!selectedType &&
     !!region &&
+    !askingAgain &&
     !outOfCapacity &&
-    !volumeZoneHasNoCapacity;
+    !goneHere;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -669,6 +734,7 @@ export function LaunchForm({
             onClick={() => {
               providerPicked.current = true;
               setProvider(name);
+              setHeld(NOWHERE);
             }}
           >
             {cloudName(name)}
@@ -774,7 +840,7 @@ export function LaunchForm({
         <select
           className={`${field} mt-1`}
           value={instanceType}
-          onChange={(e) => setInstanceType(e.target.value)}
+          onChange={(e) => chooseType(e.target.value)}
         >
           {!loaded && <option value={instanceType}>Loading...</option>}
           {typeOptions.map(({ name, t, available }) => (
@@ -792,10 +858,16 @@ export function LaunchForm({
         </select>
         <HardwareGuide
           current={instanceType}
-          onPick={(t) => setInstanceType(t)}
+          onPick={chooseType}
           provider={provider}
         />
       </label>
+      {offersOld && offersAt && (
+        <p className="mt-1 text-xs text-amber-700">
+          What is free here is from {offersAt.toLocaleTimeString()}:{" "}
+          {cloudName(provider)} has not answered since.
+        </p>
+      )}
       {provider === LAMBDA_PROVIDER &&
         typeOptions.some(({ available }) => !available) && (
           <button
@@ -1105,7 +1177,9 @@ export function LaunchForm({
 
       <div className="mt-3 flex items-center justify-between gap-4">
         <p className="text-xs text-zinc-500">
-          {outOfCapacity && capacityKnown ? (
+          {askingAgain ? (
+            "Asking what is free now…"
+          ) : outOfCapacity && capacityKnown ? (
             <span className="text-amber-700">
               {selectedType.description} is out of capacity everywhere right
               now. Pick another GPU, or be told when one is free.
@@ -1121,6 +1195,11 @@ export function LaunchForm({
               {instanceType} is not offered. A volume can only be used in its own
               zone: choose a GPU that this zone has, or launch without the
               volume.
+            </span>
+          ) : goneHere ? (
+            <span className="text-amber-700">
+              {selectedType.description} is not free in {region} any more. Pick
+              another region or another GPU.
             </span>
           ) : loaded && scratchOnly ? (
             <span className="text-amber-700">

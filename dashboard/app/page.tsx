@@ -5,7 +5,7 @@ import Link from "next/link";
 import { api, LAMBDA_PROVIDER, type Launch } from "@/lib/api";
 import { endAnyway } from "@/lib/endAnyway";
 import { ONCE, usePolling } from "@/lib/usePolling";
-import { LaunchForm } from "@/components/LaunchForm";
+import { LaunchForm, type Choice } from "@/components/LaunchForm";
 import { WithLinks } from "@/components/WithLinks";
 import { InstanceCard } from "@/components/InstanceCard";
 import { SilentClouds } from "@/components/SilentClouds";
@@ -98,6 +98,9 @@ export default function InstancesPage() {
   // The GPU somebody wants to be told about; with empty names when they said
   // only that theirs is not free.
   const [wanted, setWanted] = useState<Wanted | null>(null);
+  // What a watch found, and somebody wants to launch now.
+  const [choice, setChoice] = useState<Choice | null>(null);
+  const form = useRef<HTMLElement>(null);
 
   // What comes of a launch stands above the form that started it, where
   // somebody at the form may not see it.
@@ -249,7 +252,7 @@ export default function InstancesPage() {
         </section>
       )}
 
-      <section>
+      <section ref={form}>
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
           Launch a machine
         </h2>
@@ -257,12 +260,14 @@ export default function InstancesPage() {
           key={setupChanges}
           machines={instances.map((i) => `${i.id} ${i.status}`).sort().join()}
           first={connected}
+          choice={choice}
           onLaunched={() => {
             setLaunched((n) => n + 1);
             refresh();
           }}
           onConnected={(cloud) => {
             setConnected(cloud);
+            setChoice(null);      // the new form begins with that cloud
             refreshSetup();
             setSetupChanges((n) => n + 1);
           }}
@@ -277,6 +282,15 @@ export default function InstancesPage() {
         <WatchPanel
           key={`${setupChanges} ${wanted?.type} ${wanted?.region}`}
           want={wanted}
+          onLaunch={(found) => {
+            setChoice({
+              provider: found.provider || LAMBDA_PROVIDER,
+              type: found.instance_type,
+              region: found.region ?? "",
+              filesystem: found.filesystem ?? "",
+            });
+            form.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+          }}
         />
         <ClusterPanel key={`w${setupChanges}`} />
       </section>
