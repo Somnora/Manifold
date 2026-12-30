@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { api, type Template, type TemplateParameter } from "@/lib/api";
+import { BringAlong, MoreFiles } from "@/components/BringAlong";
+import { placed, type Along, type Picked } from "@/lib/jobFiles";
 import { fieldTitle } from "@/lib/jobGoals";
 
 // What was typed, or the template's default.
@@ -26,16 +28,26 @@ export function ParameterForm({
   template,
   onSubmit,
   submitting,
+  progress = "",
+  onStop,
   initialValues,
+  initialFiles,
   onModelChange,
   suggested,
 }: {
   template: Template;
-  onSubmit: (values: Record<string, unknown>) => void;
+  // `along`: the files that come from this computer with the job.
+  onSubmit: (values: Record<string, unknown>, along: Along[]) => void;
   submitting: boolean;
+  // How far its files are, while they are sent, and what ends that.
+  progress?: string;
+  onStop?: () => void;
   // Seed field values (e.g. a model preset filling model_id). Remount the
   // form with a new `key` to re-seed; the user can still edit afterward.
   initialValues?: Record<string, string>;
+  // What comes along from the start: the file of a field by the field's name,
+  // and files that no field names.
+  initialFiles?: { fields: Record<string, Picked>; more: Along[] };
   // Fires with the effective model_id value (typed, seeded, or default) so
   // the page can run the advisory model-vs-VRAM fit check. "" when the
   // template has no model_id parameter.
@@ -53,6 +65,10 @@ export function ParameterForm({
   const [paramLineMapping, setParamLineMapping] = useState<Record<string, number[]>>({});
   const [more, setMore] = useState(false);
   const [focusedField, setFocusedField] = useState<string | null>(null);
+  const [picked, setPicked] = useState<Record<string, Picked | undefined>>(
+    () => ({ ...initialFiles?.fields }),
+  );
+  const [others, setOthers] = useState<Along[]>(() => initialFiles?.more ?? []);
 
   const currentValue = (p: TemplateParameter) => valueOf(p, values);
 
@@ -69,6 +85,15 @@ export function ParameterForm({
       }
       return next;
     });
+  }
+
+  // A chosen file or folder fills in the field as well.
+  function pick({ name, names_file }: TemplateParameter, chosen: Picked | undefined) {
+    setPicked((all) => ({ ...all, [name]: chosen }));
+    if (!chosen) return;
+    if (!Array.isArray(chosen)) change(name, chosen.name);
+    else if (!names_file?.folder)
+      change(name, `${names_file?.below ? "" : "inbox/"}${chosen[0].name}`);
   }
 
   const modelParam = template.parameters.find((p) => p.name === "model_id");
@@ -125,7 +150,11 @@ export function ParameterForm({
       if (raw === "") continue; // let backend apply defaults / flag missing
       payload[p.name] = raw;    // backend coerces types from the schema
     }
-    onSubmit(payload);
+    const along = template.parameters.flatMap((p) => {
+      const [chosen, value] = [picked[p.name], currentValue(p)];
+      return p.names_file && chosen && value ? placed(p.names_file, value, chosen) : [];
+    });
+    onSubmit(payload, [...along, ...others]);
   }
 
   function handleEditAsConfig() {
@@ -151,7 +180,8 @@ export function ParameterForm({
   ).length;
 
   const fieldFor = (p: TemplateParameter) => (
-      <label key={p.name} className="block text-xs font-medium text-zinc-600">
+    <div key={p.name}>
+      <label className="block text-xs font-medium text-zinc-600">
         <span className="flex items-baseline justify-between mb-1.5">
           <span>
             {fieldTitle(p.name)}
@@ -230,6 +260,14 @@ export function ParameterForm({
           </button>
         )}
       </label>
+      {p.names_file && (
+        <BringAlong
+          folder={p.names_file.folder}
+          picked={picked[p.name]}
+          onPick={(chosen) => pick(p, chosen)}
+        />
+      )}
+    </div>
   );
 
   return (
@@ -257,6 +295,9 @@ export function ParameterForm({
             <div className="mt-3 space-y-4">{folded.map(fieldFor)}</div>
           </details>
         )}
+        {template.parameters.some((p) => p.names_file) && (
+          <MoreFiles files={others} onChange={setOthers} />
+        )}
         <div className="pt-2">
           <button
             type="submit"
@@ -265,6 +306,14 @@ export function ParameterForm({
           >
             {submitting ? "Queueing..." : "Queue job"}
           </button>
+          {progress && (
+            <span className="ml-3 text-xs text-zinc-600">
+              {progress}{" "}
+              <button type="button" onClick={onStop} className="ml-1 underline">
+                Stop
+              </button>
+            </span>
+          )}
         </div>
       </form>
 

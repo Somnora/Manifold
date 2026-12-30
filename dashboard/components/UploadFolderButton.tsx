@@ -89,7 +89,7 @@ export function UploadFolderButton({
   );
 }
 
-function notSent({ leftOut, mayLack }: Chosen): string {
+export function notSent({ leftOut, mayLack }: Chosen): string {
   const more = leftOut.length > 5 ? ` and ${leftOut.length - 5} more` : "";
   const named = leftOut.length
     ? ` Not sent: ${leftOut.slice(0, 5).join(", ")}${more}.`

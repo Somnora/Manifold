@@ -652,6 +652,13 @@ export type LaunchRequest = {
   bootstrap?: string;
 };
 
+// What a job's field names on the filesystem: the folder its value lies in, and
+// whether it is a folder itself.
+export type NamesFile = { below: string; folder: boolean };
+
+// A file that Manifold keeps for a job, and where the job wants it.
+export type JobFile = { id: string; path: string; folder?: boolean };
+
 export type TemplateParameter = {
   name: string;
   type: "string" | "integer" | "number" | "boolean";
@@ -663,6 +670,7 @@ export type TemplateParameter = {
   or_repo?: boolean;            // and beside them any HuggingFace repo
   min?: number;
   max?: number;
+  names_file?: NamesFile;
 };
 
 export type Template = {
@@ -757,6 +765,8 @@ export type Task = {
   // Phase 79: who enqueued this job (null on pre-attribution rows).
   created_by?: string | null;
   capsule_id?: string | null;
+  // What came with it from somebody's computer (Phase 491).
+  files?: { path: string; bytes: number; sha256: string; folder?: boolean }[];
 };
 
 export type RunCapsuleSummary = {
@@ -1489,6 +1499,7 @@ export const api = {
     targetInstanceId?: string,
     dependsOn?: string[],
     stopServer?: boolean,
+    files?: JobFile[],
   ) =>
     request<{
       // What it cost is only in the list.
@@ -1505,8 +1516,12 @@ export const api = {
           : {}),
         ...(dependsOn && dependsOn.length ? { depends_on: dependsOn } : {}),
         ...(stopServer ? { stop_server: true } : {}),
+        ...(files && files.length ? { files } : {}),
       }),
     }),
+
+  // Sending it is in lib/jobFiles.ts.
+  jobFilePath: (total: number) => `/job-files?total=${total}`,
 
   // `launch`: the machine that a deploy launched for this job, which goes on.
   cancelTask: (taskId: string, confirmOwner = "") =>

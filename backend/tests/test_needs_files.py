@@ -52,7 +52,7 @@ def test_what_is_needed_is_what_the_program_opens(name):
               for v in template.volumes if v.host.startswith("{persistent}")}
     text = template.command + "".join(template.env.values())
     for path in template.needs_files:
-        path = path.removeprefix("{persistent}/")
+        path = path.removeprefix("{persistent}/").rstrip("/")
         if path in mounts:                      # whisper-batch mounts it itself
             continue
         folder = path.rpartition("/")[0]

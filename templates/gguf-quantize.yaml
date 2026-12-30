@@ -126,7 +126,7 @@ parameters:
     description: Also keep the intermediate f16 .gguf on the filesystem. Useful if you plan to try several quants; it is large.
 
 needs_files:
-  - "{persistent}/models/{{model_dir}}"
+  - "{persistent}/models/{{model_dir}}/"
 
 volumes:
   # models/ read-write: the merged input is read from here and the .gguf is

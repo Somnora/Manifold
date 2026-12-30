@@ -128,7 +128,7 @@ class Box:
             process.stderr.write(b"sudo: a password is required")
             process.exit(1)
             return
-        elif not process.command.startswith("head -c "):
+        elif not process.command.startswith(("head -c ", "if [ -e ", "rmdir ")):
             unmounted = (process.command.startswith("mountpoint -q")
                          and not self.mounted)
             process.exit(78 if unmounted else 0)

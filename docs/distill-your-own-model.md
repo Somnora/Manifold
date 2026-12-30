@@ -50,7 +50,8 @@ termination, full audit.
 
 - **Source data**: one JSONL or CSV file where each line or row is one
   example of the thing you care about (support tickets, shot lists,
-  contracts, transcripts). Upload it with Browse on a connected instance, or
+  contracts, transcripts). Choose it in the job's form and it comes from your
+  computer with the job. Or upload it with Browse on a connected instance, or
   MCP `upload_file`. Anything relative lands on the persistent filesystem.
 - **A teacher you are allowed to learn from** (next section).
 - **One GPU**. A 7B-class teacher and a 1.5B student both fit on a single
@@ -90,7 +91,8 @@ network.
 Keys never go on a command line and never go in a job parameter: every
 parameter is rendered into the docker command, and that command is written
 verbatim into the job log. Instead, put a `.env` on the persistent
-filesystem (upload it with Browse) and name it in the `env_file` parameter,
+filesystem (choose it in the job's form, or upload it with Browse) and name it
+in the `env_file` parameter,
 exactly as `script-run` has always done:
 
 ```
@@ -223,12 +225,10 @@ gets a 502 that quotes what it actually said.
 
 Same thing from an agent: MCP `generate_training_config`.
 
-**It never trains.** Manifold hands you the config to read. **Save to
-configs/...** puts it on the persistent filesystem through the same guarded
-file bridge the browser uses; that button is disabled with a reason when no
-instance is connected, because the filesystem is only reachable through a
-running one. Training is still your move: queue `axolotl-finetune` pointing
-at that filename.
+**It never trains.** Manifold hands you the config to read. **Fill in the
+training job** puts it into the form of `axolotl-finetune`, and queueing that is
+your move. The config comes along with the job, and so does the training file
+when you chose it on this computer, so no machine has to run for it yet.
 
 **Set the job's `output_dir` to match the config.** `axolotl-finetune`
 passes `--output_dir` as a command-line flag, and the flag beats the

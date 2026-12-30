@@ -91,6 +91,7 @@ async def arrived(conn, path: str, total: int, *, checksums: bool = False) -> di
 async def receive(conn, path: str, chunks: AsyncIterator[bytes], *,
                   offset: int = 0, total: int | None = None,
                   sha256: str | None = None, unpack: bool = False,
+                  earlier: str | None = None,
                   on_write: Callable[[], None] = lambda: None,
                   on_made_ours: Callable[[str], None] = lambda folder: None,
                   ) -> dict:
@@ -101,6 +102,9 @@ async def receive(conn, path: str, chunks: AsyncIterator[bytes], *,
     file gets its name. With `unpack` the file is a tar archive: it is unpacked
     into the folder it lies in, and removed. What that folder has besides
     stays, and a file of the same name is replaced.
+
+    A file that has the name already is replaced; with `earlier` it is given
+    that name first, and the result says so.
 
     `on_made_ours` is told the folder when it was root's until now (make_ours).
     """
@@ -137,8 +141,9 @@ async def receive(conn, path: str, chunks: AsyncIterator[bytes], *,
                 await sftp.remove(path + PART)
                 return {"path": posixpath.dirname(path), "bytes": at,
                         "complete": True, "unpacked": True}
-            await _name(sftp, path)
-            return {"path": path, "bytes": at, "complete": True}
+            moved = await _name(sftp, path, earlier)
+            return {"path": path, "bytes": at, "complete": True,
+                    **({"earlier": earlier} if moved else {})}
 
 
 async def discard(conn, path: str) -> bool:
@@ -267,13 +272,35 @@ async def _wrong(conn, part: str, there, total: int, sha256: str | None) -> str:
     return ""
 
 
-async def _name(sftp, path: str) -> None:
+async def _name(sftp, path: str, earlier: str | None) -> bool:
+    """True when the one that had the name has the name `earlier` now."""
     part = path + PART
     replaced = await _look(sftp, path)
     if replaced is not None and replaced.permissions is not None:
         # A script that was made executable stays executable.
         await sftp.chmod(part, stat.S_IMODE(replaced.permissions))
+    if (moved := replaced is not None and earlier is not None):
+        await sftp.posix_rename(path, earlier)
     await sftp.posix_rename(part, path)
+    return moved
+
+
+async def name_folder(conn, arrived: str, path: str, earlier: str) -> bool:
+    """Give a folder that has arrived under another name its own. One that has
+    the name already is called `earlier` from then on; True when there was one.
+    So nothing reads half a folder, or one with the files of two."""
+    new, old, before = map(shell_word, (arrived, path, earlier))
+    line = (f"if [ -e {old} ] || [ -L {old} ]; then mv -- {old} {before} "
+            f"&& echo there; fi && mv -- {new} {old}")
+    code, out, err = await conn.run(line, timeout=60.0)
+    if code and "Permission denied" in err:
+        await make_ours(conn, posixpath.dirname(path))
+        code, out, err = await conn.run(line, timeout=60.0)
+    if code:
+        raise UploadRefused(
+            422, f"The folder arrived as {arrived} and could not be given its "
+                 f"name {path}: {err.strip()[-200:] or f'exit {code}'}")
+    return out.strip() == "there"
 
 
 async def _unpack(conn, part: str, size: int) -> None:

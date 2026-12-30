@@ -107,13 +107,19 @@ needs_model:
 `needs_files` names what has to be on the filesystem. The machine is asked
 before the image is downloaded, and a job without its files ends at once and
 says what is in that folder instead. A path whose parameter is empty is not
-needed, and the ending may be left out:
+needed, and the ending may be left out. One that ends with a slash is a folder:
 
 ```yaml
 needs_files:
   - "{persistent}/scripts/render.py"
-  - "{persistent}/{{input_dir}}"
+  - "{persistent}/{{input_dir}}/"
 ```
+
+A path that ends with a parameter gives its field in the job form buttons to
+choose a file from your computer, or files and a whole folder. They are sent
+with the job and put there before it starts, also on a machine that Manifold
+launches for it. A file or folder that has the name already is kept as
+`<name>-before-<time>`.
 
 A parameter whose value is a path inside a `read_only` mount of the
 filesystem is looked for without being named here. If one of the files is a

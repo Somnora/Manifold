@@ -51,7 +51,7 @@ parameters:
               tl, tr, tt, uk, ur, uz, vi, yi, yo, zh, yue]
 
 needs_files:
-  - "{persistent}/{{input_dir}}"
+  - "{persistent}/{{input_dir}}/"
 
 volumes:
   - host: "{persistent}/{{input_dir}}"

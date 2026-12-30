@@ -27,6 +27,7 @@ import signal
 import sqlite3
 import threading
 import time
+from collections import Counter
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -109,6 +110,7 @@ from . import folder_download
 from . import google_login
 from .asked_again import AskedAgain, advice, wait_for_detached
 from . import localmodels
+from .job_files import JobFiles, NotComplete, place
 from . import model_keys
 from . import uploads
 from . import volumes
@@ -629,6 +631,14 @@ class PrincipalRequest(RequestModel):
     max_hourly_spend_usd: float | None = None
 
 
+class JobFile(RequestModel):
+    """A file that POST /job-files keeps, and where the job wants it."""
+    id: str = Field(max_length=100)
+    path: str = Field(min_length=1, max_length=1000)
+    # The file is a tar archive of a folder, and `path` is the folder's.
+    folder: bool = False
+
+
 class TaskRequest(RequestModel):
     template: str
     parameters: dict = Field(default_factory=dict)
@@ -659,6 +669,8 @@ class TaskRequest(RequestModel):
     # as unknown; it never fabricates source or artifact hashes after a run.
     code_revision: str | None = None
     input_artifacts: list[dict] = Field(default_factory=list)
+    # Put on the job's filesystem before it starts (Phase 491).
+    files: list[JobFile] = Field(default_factory=list, max_length=200)
 
 
 class ModelPlanRequest(RequestModel):
@@ -1586,10 +1598,11 @@ def create_app(
     # Instance lifetimes are work too (Phase 97): the orchestrator writes
     # one entry per launch when it settles.
     orchestrator.worklog = worklog
+    job_files = JobFiles.beside(settings.db_path)
     dispatcher = Dispatcher(
         settings, orchestrator, queue, templates, db, lambda_client,
         image_checker=image_checker, notifier=notifier, worklog=worklog,
-        prefs=prefs, model_lookup=hf_inspect_fn,
+        prefs=prefs, model_lookup=hf_inspect_fn, job_files=job_files,
     )
     autopilot = Autopilot(settings, orchestrator, queue, templates, db,
                           notifier=notifier, worklog=worklog,
@@ -5435,6 +5448,49 @@ def create_app(
 
     # -- tasks ------------------------------------------------------------------------
 
+    @app.post("/job-files", status_code=201)
+    async def keep_job_file(request: Request, total: ByteCount):
+        """Keep a file of `total` bytes, the body of this request, for a job
+        that is queued next: its `id` goes into `files` of POST /tasks. It is
+        deleted when that job is over, and after a day when none took it."""
+        try:
+            return await job_files.keep(request.stream(), total)
+        except NotComplete as exc:
+            raise HTTPException(400, f"Nothing was kept: {exc}.")
+        except OSError as exc:
+            if not disk_is_full(exc):
+                raise
+            raise HTTPException(
+                507, f"The computer that Manifold runs on has no room to keep the "
+                     f"file until its job starts: {exc.strerror}.")
+
+    def _files_of(req: TaskRequest) -> list[dict]:
+        """What comes with this job, as its row says it."""
+        files = []
+        for asked in req.files:
+            try:
+                path = place(asked.path)
+            except ValueError as exc:
+                raise HTTPException(
+                    422, f"Nothing was queued: the file for {asked.path!r} has no "
+                         f"place on the filesystem: {exc}.")
+            kept = job_files.facts(asked.id)
+            if kept is None:
+                raise HTTPException(
+                    409, f"Nothing was queued: the file for {path} is not kept here "
+                         f"(any more). It waits for its job for a day. Send it again.")
+            files.append({**kept, "path": path, **({"folder": True} if asked.folder else {})})
+        twice = [path for path, n in Counter(file["path"] for file in files).items() if n > 1]
+        if twice:
+            raise HTTPException(
+                422, f"Nothing was queued: two of its files are for {twice[0]}.")
+        if files and req.target_instance_id and not db.filesystem_of(req.target_instance_id):
+            raise HTTPException(
+                409, f"Nothing was queued: files came with this job, and "
+                     f"{db.machine_name(req.target_instance_id)} was launched without "
+                     f"a filesystem to put them on.")
+        return files
+
     @app.post("/tasks", status_code=202)
     async def enqueue_task(req: TaskRequest):
         # Refused before anything reads it: the run capsule could not be
@@ -5528,6 +5584,7 @@ def create_app(
 
         launch = (db.find_launch_by_instance(req.target_instance_id)
                   if req.target_instance_id and not req.auto_manage else None)
+        files = _files_of(req)
         snapshot = build_capsule_snapshot(
             template=template,
             parameters=parameters,
@@ -5543,7 +5600,8 @@ def create_app(
             dependency_graph=dependency_graph,
             created_by=current_principal(),
             code_revision=req.code_revision,
-            input_artifacts=req.input_artifacts,
+            input_artifacts=req.input_artifacts + [
+                {key: file[key] for key in ("path", "sha256", "bytes")} for file in files],
         )
 
         if req.auto_manage:
@@ -5552,7 +5610,7 @@ def create_app(
                 auto_manage=True, gpu_type=req.gpu_type, region=req.region,
                 filesystem=req.filesystem, depends_on=depends_on,
                 created_by=current_principal(), capsule_snapshot=snapshot,
-                provider=provider)
+                provider=provider, files=files)
             db.record_audit(
                 current_principal(), "task_enqueue_auto",
                 f"{task_id} ({req.template}) auto-manage {provider} "
@@ -5565,7 +5623,7 @@ def create_app(
                                     depends_on=depends_on,
                                     created_by=current_principal(),
                                     capsule_snapshot=snapshot,
-                                    stop_server=req.stop_server)
+                                    stop_server=req.stop_server, files=files)
             db.record_audit(
                 current_principal(), "task_enqueue",
                 f"{task_id} ({req.template})"

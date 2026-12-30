@@ -107,7 +107,7 @@ parameters:
 
 needs_files:
   - "{persistent}/synthesized/{{eval_name}}"
-  - "{persistent}/models/{{student_path}}"
+  - "{persistent}/models/{{student_path}}/"
   - "{persistent}/{{env_file}}"
 
 volumes:

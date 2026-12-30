@@ -10,32 +10,38 @@ import {
 } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { uploadFile } from "@/lib/uploads";
+import { BringAlong } from "@/components/BringAlong";
 import { GuideLink } from "@/components/GuideLink";
+import type { Along, Picked } from "@/lib/jobFiles";
 
 // Phase 84: draft the training config for a distillation run in plain words.
 // A training config is the YAML settings file a fine-tune reads: which base
 // model to start from, which dataset file to train on, and how long to run.
 // A brain writes the draft, the backend checks it is valid YAML carrying the
 // keys a fine-tune needs, and it lands here as text to READ. Manifold does
-// not save it and does not train from it: both of those stay your move.
-// `connected` carries the instances the config could be saved through: the
-// persistent filesystem is only reachable over a running instance's managed
-// connection, so with none connected there is nowhere to put the config yet
-// and the Save button says so instead of failing after the click.
+// not train from it: that stays your move. The config, and the training file
+// when it was chosen on this computer, go along with the training job, so no
+// machine has to run yet. One that does can be given the config by itself.
 export function DistillConfigPanel({
   connected,
   onTrain,
 }: {
   connected: Instance[];
-  // Puts the saved config into the form of the training job.
-  onTrain: (values: { config_path: string; output_dir: string }) => void;
+  // Puts the config into the form of the training job.
+  onTrain: (
+    values: { config_path: string; output_dir: string },
+    files: { fields: Record<string, Picked>; more: Along[] },
+  ) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [pickedBrain, setPickedBrain] = useState("");
   const [spec, setSpec] = useState("");
   const [dataset, setDataset] = useState("");
+  const [data, setData] = useState<Picked>();
   const [student, setStudent] = useState("");
   const [result, setResult] = useState<DistillConfig | null>(null);
+  // The training file that the draft names. The field can name another by now.
+  const [draftedFor, setDraftedFor] = useState("");
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -89,6 +95,7 @@ export function DistillConfigPanel({
         ...(student.trim() ? { student_model: student.trim() } : {}),
       });
       setResult(cfg);
+      setDraftedFor(dataset.trim());
       setSaved("");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -97,18 +104,36 @@ export function DistillConfigPanel({
     }
   }
 
-  // Uploads through the same guarded file bridge the browser uses: a Blob
-  // becomes a File, and `dest` is the path distill.py suggested, so the
-  // config lands where axolotl-finetune mounts configs/. Nothing is saved
-  // until this is clicked - the draft above is text on a screen.
+  const asFile = ({ suggested_path, yaml }: DistillConfig) =>
+    new File([yaml], suggested_path.split("/").pop() || "config.yaml", {
+      type: "text/yaml",
+    });
+
+  const sameFile = draftedFor === dataset.trim();
+
+  function fillIn(drafted: DistillConfig) {
+    const file = sameFile && Array.isArray(data) ? data[0] : undefined;
+    onTrain(
+      {
+        config_path: drafted.suggested_path.replace("configs/", ""),
+        output_dir: drafted.output_dir.replace("/data/output/", ""),
+      },
+      {
+        fields: { config_path: [asFile(drafted)] },
+        more: file ? [{ path: drafted.dataset_path.replace("/data/", ""), what: file }] : [],
+      },
+    );
+  }
+
+  // Uploads through the same guarded file bridge the browser uses; `dest` is
+  // the path distill.py suggested, so the config lands where axolotl-finetune
+  // mounts configs/.
   async function save() {
     if (!result || connected.length === 0) return;
     setSaving(true);
     setError("");
     try {
-      const name = result.suggested_path.split("/").pop() || "config.yaml";
-      const file = new File([result.yaml], name, { type: "text/yaml" });
-      await uploadFile(connected[0].id, file, result.suggested_path);
+      await uploadFile(connected[0].id, asFile(result), result.suggested_path);
       setSaved(`Saved to ${result.suggested_path} on ${connected[0].name}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -192,16 +217,26 @@ export function DistillConfigPanel({
               </label>
 
               <div className="flex flex-wrap gap-3">
-                <label className="block min-w-0 flex-1 text-xs font-medium text-zinc-600">
-                  Training file
-                  <input
-                    className="mt-1 block w-full min-w-0 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
-                    value={dataset}
-                    onChange={(e) => setDataset(e.target.value)}
-                    placeholder="kept-tags.jsonl"
-                    title="A file under <filesystem>/synthesized, which is where llm-synthesize and llm-judge write their training sets. Required: the config names this exact path, so the backend refuses to guess it."
+                <div className="min-w-0 flex-1">
+                  <label className="block text-xs font-medium text-zinc-600">
+                    Training file
+                    <input
+                      className="mt-1 block w-full min-w-0 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
+                      value={dataset}
+                      onChange={(e) => setDataset(e.target.value)}
+                      placeholder="kept-tags.jsonl"
+                      title="A file under <filesystem>/synthesized, which is where llm-synthesize and llm-judge write their training sets. Required: the config names this exact path, so the backend refuses to guess it."
+                    />
+                  </label>
+                  <BringAlong
+                    folder={false}
+                    picked={data}
+                    onPick={(chosen) => {
+                      setData(chosen);
+                      if (Array.isArray(chosen)) setDataset(chosen[0].name);
+                    }}
                   />
-                </label>
+                </div>
                 <label className="block min-w-0 flex-1 text-xs font-medium text-zinc-600">
                   Student model (optional)
                   {/* A select, not free text: the backend validates
@@ -283,53 +318,42 @@ export function DistillConfigPanel({
               </pre>
               <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={save}
-                  disabled={saving || connected.length === 0}
-                  className="rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
-                  title={
-                    connected.length === 0
-                      ? "The filesystem is reached over an instance's managed connection, so one has to be running."
-                      : undefined
-                  }
+                  onClick={() => fillIn(result)}
+                  className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700"
                 >
-                  {saving
-                    ? "Saving..."
-                    : `Save to ${result.suggested_path}` +
-                      (connected.length > 0 ? ` on ${connected[0].name}` : "")}
+                  Fill in the training job
                 </button>
-                {connected.length === 0 && (
-                  <span className="text-[11px] text-amber-700">
-                    No instance is connected, so there is nowhere to save it
-                    yet. Copy the YAML and keep it.
-                  </span>
+                {connected.length > 0 && (
+                  <button
+                    onClick={save}
+                    disabled={saving}
+                    className="rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+                  >
+                    {saving
+                      ? "Saving..."
+                      : `Only save it to ${result.suggested_path} on ${connected[0].name}`}
+                  </button>
                 )}
-                {saved && (
-                  <>
-                    <span className="text-[11px] text-emerald-700">{saved}</span>
-                    <button
-                      onClick={() =>
-                        onTrain({
-                          config_path: result.suggested_path.replace("configs/", ""),
-                          output_dir: result.output_dir.replace("/data/output/", ""),
-                        })
-                      }
-                      className="rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
-                    >
-                      Fill in the training job
-                    </button>
-                  </>
-                )}
+                {saved && <span className="text-[11px] text-emerald-700">{saved}</span>}
               </div>
+              {!sameFile && (
+                <p className="text-[11px] text-amber-700">
+                  This draft trains on {draftedFor}. Draft it again to train on{" "}
+                  {dataset.trim() || "another file"}.
+                </p>
+              )}
               <div className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-[11px] leading-relaxed text-zinc-600">
                 <p className="font-medium text-zinc-700">
-                  Saving does not train. Read it first.
+                  Nothing trains before you queue the job. Read it first.
                 </p>
                 <p className="mt-1">
-                  Save puts the YAML on the persistent filesystem at{" "}
-                  <span className="font-mono">{result.suggested_path}</span>.
-                  &quot;Fill in the training job&quot; then puts it into the
-                  form of <span className="font-mono">axolotl-finetune</span>{" "}
-                  above, and you queue it there. Its{" "}
+                  &quot;Fill in the training job&quot; puts it into the form
+                  above, and you queue it there. The config comes along with
+                  the job, as{" "}
+                  <span className="font-mono">{result.suggested_path}</span> on
+                  its filesystem
+                  {data && sameFile ? ", and so does your training file" : ""}. The
+                  job&apos;s{" "}
                   <span className="font-mono">output_dir</span> has to be{" "}
                   <span className="font-mono">
                     {result.output_dir.replace("/data/output/", "")}

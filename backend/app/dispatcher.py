@@ -43,11 +43,13 @@ from .autowake import create_unconfirmed
 from .config import Settings
 from .connections import ConnectionState, ManagedConnection
 from .db import LIVE_LAUNCH_STATUSES, NOT_FINITE, Database, not_finite, utcnow
+from .data_safety import describe_size
 from .disk import disk_is_full
 from .image_checker import ImageChecker
 from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
 from .job_errors import LOOK_AT, what_the_log_says
+from .job_files import JobFiles, earlier_name, sha256_of_the_first
 from .model_compiler import (cannot_load, has_to_start_with, least_on_gpu_gb,
                              longest_text, too_much_context)
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected, launch_progress,
@@ -57,7 +59,7 @@ from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected, launch_pr
 from .providers.base import ProviderError
 from . import detached as det
 from .hf_lookup import least_download_gb, split_model_ref
-from . import awake, engine_options, instance_disks, needs_files, serving
+from . import awake, engine_options, instance_disks, needs_files, serving, uploads
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
@@ -82,6 +84,16 @@ class JobShellEnded(ConnectionError):
 
 # What a cancelled job says of itself.
 CANCELLED_BY_USER = "cancelled by user"
+
+
+# While a file of a job is on its way, its log says so this often.
+FILE_SAYS_SECONDS = 30.0
+# The archive of a folder that came with a job, in the folder it is unpacked in.
+FOLDER_ARCHIVE = ".manifold-upload.tar"
+
+
+class StoppedMeanwhile(Exception):
+    """The job was cancelled while its files were on their way."""
 
 
 class NothingSent(ConnectionError):
@@ -1272,6 +1284,7 @@ class Dispatcher:
         worklog=None,
         prefs=None,
         model_lookup=None,
+        job_files: JobFiles | None = None,
         clock=time.monotonic,
     ):
         self.settings = settings
@@ -1287,6 +1300,8 @@ class Dispatcher:
         orchestrator.declared_cache_dirs = self.declared_cache_dirs
         # Pre-launch image preflight (None = skip, images assumed fine).
         self.image_checker = image_checker
+        # What came with the jobs, until they are over (Phase 491).
+        self.job_files = job_files
         # NotificationCenter (optional): pings when a job settles. Batch jobs
         # run for hours unattended - the point of Manifold is that you are not
         # sitting there watching the log.
@@ -4259,8 +4274,13 @@ class Dispatcher:
         # initializable (fabric manager on SXM boxes), instead of burning
         # billed minutes on a container that dies with "No CUDA GPUs".
         await self._ensure_gpu_ready(conn, instance_id, task_id)
-        missing = await self._what_is_missing(
-            conn, task_id, template, parameters, filesystem)
+        try:
+            missing = (await self._bring_files(conn, task, instance_id, filesystem)
+                       or await self._what_is_missing(
+                           conn, task_id, template, parameters, filesystem))
+        except NothingSent as exc:
+            self._put_back(task_id, instance_id, conn, exc)
+            return
         # Stopped while it waited for the GPU (a sibling failed, or its user
         # cancelled it): no secret delivered, no container started.
         if self._settle_if_stopped(task_id, instance_id):
@@ -4593,6 +4613,112 @@ class Dispatcher:
                 waiting_logged = True
             self.touch_activity(instance_id)   # waiting is not idleness
             await asyncio.sleep(poll)
+
+    async def _bring_files(self, conn: ManagedConnection, task: dict,
+                           instance_id: str, filesystem: str | None) -> str | None:
+        """Put the files that came with the job on its filesystem (Phase 491),
+        or say why the job cannot run without them.
+
+        Raises NothingSent when the machine went away meanwhile. The job is
+        queued again then, and goes on from what has arrived."""
+        files = task.get("files") or []
+        if not files:
+            return None
+        if not filesystem:
+            return ("The job did not run: files came with it, and this machine "
+                    "was launched without a filesystem to put them on.")
+        try:
+            code, _, _ = await conn.run(volumes.mount_guard(filesystem), timeout=60.0)
+            if code != 0:
+                return None     # the job's own guard finds it too, and says it
+            for file in files:
+                if file.get("placed_on") == filesystem:
+                    continue    # the job was put back after it had arrived
+                await self._bring(conn, task["id"], instance_id, filesystem, file)
+                file["placed_on"] = filesystem
+                self.db.update_task(task["id"], files=files)
+        except StoppedMeanwhile:
+            return None         # its caller asks for that next
+        except uploads.UploadRefused as exc:
+            return f"The job did not run: {exc.message}"
+        except Exception as exc:
+            if link_is_gone(exc):
+                raise NothingSent(str(exc)) from exc
+            return (f"The job did not run: {file['path']} came with it and could not be "
+                    f"put on {filesystem}: {str(exc) or type(exc).__name__}")
+        return None
+
+    async def _bring(self, conn: ManagedConnection, task_id: str, instance_id: str,
+                     filesystem: str, file: dict) -> None:
+        """One of them. What has its name on the filesystem already is never
+        written over: it gets another one, and the job's log names it."""
+        path, size = file["path"], file["bytes"]
+        place = f"{volumes.mount_path(filesystem)}/{path}"
+        earlier = earlier_name(place)
+        # A folder arrives as an archive, in a folder that is only this job's.
+        arrives_in = f"{place}.{task_id}{uploads.PART}"
+        remote = f"{arrives_in}/{FOLDER_ARCHIVE}" if file.get("folder") else place
+        there = await uploads.arrived(conn, remote, size, checksums=True)
+        if there.get("file_sha256") == file["sha256"]:
+            self.queue.append_log(task_id, f"[manifold] {path} is on {filesystem} already")
+            return
+        kept = self.job_files.find(file["id"]) if self.job_files else None
+        if kept is None:
+            raise uploads.UploadRefused(
+                409, f"{path} came with it and is not kept on this computer any "
+                     f"more. Queue it again with the file.")
+        begin = there["arrived_bytes"]
+        if begin and there["arrived_sha256"] != await asyncio.to_thread(
+                sha256_of_the_first, kept, begin):
+            begin = 0
+        self.queue.append_log(
+            task_id, f"[manifold] sending {path} ({describe_size(size)}) from this "
+                     f"computer to {filesystem}"
+                     + (f"; {describe_size(begin)} of it are there already" if begin else ""))
+
+        async def pieces():
+            sent, said = begin, self._clock()
+            with open(kept, "rb") as handle:
+                handle.seek(begin)
+                while piece := await asyncio.to_thread(handle.read, uploads.WRITE_BYTES):
+                    if self._stop_reason(task_id) is not None:
+                        raise StoppedMeanwhile
+                    if self._clock() - said >= FILE_SAYS_SECONDS:
+                        said = self._clock()
+                        self.queue.append_log(
+                            task_id, f"[manifold] {path}: {describe_size(sent)} of "
+                                     f"{describe_size(size)} sent")
+                    yield piece
+                    sent += len(piece)
+
+        def made_ours(folder: str) -> None:
+            self.db.record_audit("backend", "folder_made_writable", (
+                f"{instance_id}:{folder} was made the login user's, for the files of "
+                f"job {task_id}"))
+
+        try:
+            result = await uploads.receive(
+                conn, remote, pieces(), offset=begin, total=size, sha256=file["sha256"],
+                unpack=bool(file.get("folder")), earlier=earlier,
+                on_write=lambda: self.touch_activity(instance_id), on_made_ours=made_ours)
+        except StoppedMeanwhile:
+            await uploads.discard(conn, remote)
+            if file.get("folder"):
+                await conn.run(f"rmdir -- {shlex.quote(arrives_in)}")
+            raise
+        moved = (await uploads.name_folder(conn, arrives_in, place, earlier)
+                 if file.get("folder") else "earlier" in result)
+        self.queue.append_log(
+            task_id, f"[manifold] {path} is on {filesystem}" + (
+                f". What had that name before is called "
+                f"{earlier.rpartition('/')[2]} now" if moved else ""))
+        self.db.record_audit("backend", "file_upload", (
+            f"{path} -> {instance_id}:{place} ({size} bytes), for job {task_id}"))
+
+    def _clear_job_files(self) -> None:
+        """Delete what came with jobs that are over."""
+        if self.job_files is not None and self.job_files.any():
+            self.job_files.clear_away(*self.db.job_file_ids())
 
     async def _what_is_missing(self, conn: ManagedConnection, task_id: str,
                                template: JobTemplate, parameters: dict,
@@ -4955,6 +5081,7 @@ class Dispatcher:
         while True:
             await asyncio.sleep(self.settings.idle.poll_seconds)
             try:
+                self._clear_job_files()
                 await self._check_idle()
             except asyncio.CancelledError:
                 raise

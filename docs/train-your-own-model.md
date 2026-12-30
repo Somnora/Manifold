@@ -51,10 +51,11 @@ Manifold's scope starts once episodes exist.
 
 ### 2. Upload the episodes
 
-Put the LeRobot-format dataset directory under
-`<filesystem>/datasets/<name>` - the file navigator's upload, MCP
-`upload_file` (relative paths land on the persistent filesystem), or the
-fetch script above for community sets.
+The LeRobot-format dataset directory has to be under
+`<filesystem>/datasets/<name>`. The easiest way is **Choose a folder** in the
+form of the training job: it is sent with the job, so no machine has to run for
+it. Or use the file navigator's upload, MCP `upload_file` (relative paths land on
+the persistent filesystem), or the fetch script above for community sets.
 
 ### 3. Train, with the meter visible
 

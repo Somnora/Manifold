@@ -30,7 +30,9 @@ def wanted(template: JobTemplate, parameters: dict) -> list[str]:
     for text in template.needs_files:
         if any(parameters.get(name) in (None, "") for name in PLACEHOLDER_RE.findall(text)):
             continue
-        path = substitute_parameters(text, parameters).removeprefix(f"{PERSISTENT_TOKEN}/")
+        # One that ends with a slash is a folder (_files_of in templates.py).
+        path = substitute_parameters(text.rstrip("/"), parameters).removeprefix(
+            f"{PERSISTENT_TOKEN}/")
         paths.append(path)
     return _looked_for(paths + _inside(template, parameters.values()))
 

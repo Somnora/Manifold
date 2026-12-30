@@ -219,6 +219,12 @@ jobs:
         working-directory: dashboard
         run: node e2e/upload-folder.mjs
 
+      # The files that a job brings along from this computer, chosen in its form.
+      - name: Queue jobs that bring their files
+        if: ${{ !cancelled() && steps.browser.outcome == 'success' }}
+        working-directory: dashboard
+        run: node e2e/job-files.mjs
+
       # The same kind of instance: the GPU chart and the file browser with
       # Manifold's program really running there, and what they show when it
       # does not answer.

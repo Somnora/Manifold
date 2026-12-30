@@ -35,7 +35,8 @@ import {
 import { LifecyclePipeline } from "@/components/LifecyclePipeline";
 import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
-import { formatDate, formatDuration } from "@/lib/format";
+import { formatBytes, formatDate, formatDuration } from "@/lib/format";
+import { forget, keepFiles, type Along, type Picked } from "@/lib/jobFiles";
 import { jobsByGoal, jobTitle } from "@/lib/jobGoals";
 
 // Accept a pasted HuggingFace URL or a bare id, and trim stray whitespace /
@@ -68,10 +69,18 @@ export default function JobsPage() {
   const [selected, setSelected] = useState("");
   // `at`: a preset that is clicked a second time is filled in again.
   const [seed, setSeed] = useState<{ model_id: string; parameters?: Record<string, unknown>; at: number } | null>(null);
-  // What a saved training config fills into the form of axolotl-finetune.
-  const [training, setTraining] = useState<Record<string, string> | null>(null);
+  // What a drafted training config fills into the form of axolotl-finetune,
+  // and the files that come along with it. `at`: which draft it was.
+  const [training, setTraining] = useState<{
+    values: Record<string, string>;
+    files: { fields: Record<string, Picked>; more: Along[] };
+    at: number;
+  } | null>(null);
   const formRef = useRef<HTMLHeadingElement>(null);
   const [submitting, setSubmitting] = useState(false);
+  // How far the files of a job are, and what ends their sending.
+  const [sending, setSending] = useState("");
+  const stopSending = useRef<AbortController | null>(null);
   const [clearing, setClearing] = useState(false);
   const [showGraph, setShowGraph] = useState(false);
   const [error, setError] = useState("");
@@ -242,7 +251,9 @@ export default function JobsPage() {
   // Never the verdict on the model or the GPU before.
   const shownFit = fitQuestion && fit?.of === fitQuestion ? fit.answer : null;
 
-  async function enqueue(values: Record<string, unknown>) {
+  async function enqueue(values: Record<string, unknown>, along: Along[]) {
+    const stop = new AbortController();
+    stopSending.current = stop;
     setSubmitting(true);
     setError("");
     setNotice("");
@@ -271,6 +282,13 @@ export default function JobsPage() {
         setSubmitting(false);
         return;
       }
+      const files = await keepFiles(
+        along,
+        (sent, total) =>
+          setSending(`${formatBytes(sent)} of ${formatBytes(total)} sent`),
+        stop.signal,
+      );
+      setSending("");
       const { task, advice } = await api.enqueueTask(
         selected,
         values,
@@ -278,6 +296,7 @@ export default function JobsPage() {
         !autoConfig && targetInstance ? targetInstance : undefined,
         dependsOn,
         offersToStop && stopServer,
+        files,
       );
       const chained = dependsOn.length
         ? `; runs after ${dependsOn.length} job${dependsOn.length === 1 ? "" : "s"}`
@@ -286,14 +305,26 @@ export default function JobsPage() {
         (autoConfig
           ? `Queued ${task.id} (${jobTitle(task.template)}): Manifold will rent a ${autoConfig.gpu_type} for it${chained}`
           : `Queued ${task.id} (${jobTitle(task.template)})${chained}`) +
+          (files.length
+            ? `. ${files.length === 1 ? files[0].path : `${files.length} files`} will be put on its filesystem before it starts`
+            : "") +
           (advice ? `. ${advice}` : ""),
       );
       setDependsOn([]);
       setStopServer(false);
+      // They are deleted with this job, so another one gets its own.
+      forget(along);
       refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      // Not kept any more: the next try sends them again.
+      if (err instanceof ApiError && err.status === 409) forget(along);
+      setError(
+        stop.signal.aborted
+          ? "Stopped. Nothing was queued."
+          : err instanceof ApiError ? err.message : String(err),
+      );
     } finally {
+      setSending("");
       setSubmitting(false);
     }
   }
@@ -687,11 +718,14 @@ export default function JobsPage() {
               )}
 
               <ParameterForm
-                key={`${template.name}:${seed?.at ?? ""}:${JSON.stringify(training)}`}
+                key={`${template.name}:${seed?.at ?? ""}:${training?.at ?? ""}`}
                 template={template}
                 onSubmit={enqueue}
                 submitting={submitting}
+                progress={sending}
+                onStop={() => stopSending.current?.abort()}
                 onModelChange={setFitModel}
+                initialFiles={training?.files}
                 suggested={
                   isVllm ? shownFit?.parsers?.vllm
                   : selected === "sglang-serve" ? shownFit?.parsers?.sglang
@@ -700,7 +734,7 @@ export default function JobsPage() {
                 initialValues={
                   isVllm && seed
                     ? { model_id: seed.model_id, ...seed.parameters }
-                    : (training ?? undefined)
+                    : training?.values
                 }
               />
             </>
@@ -724,10 +758,10 @@ export default function JobsPage() {
         <div className="mt-6 space-y-3">
           <DistillConfigPanel
             connected={connected}
-            onTrain={(values) => {
+            onTrain={(values, files) => {
               setSelected("axolotl-finetune");
               setSeed(null);
-              setTraining(values);
+              setTraining({ values, files, at: Date.now() });
               formRef.current?.scrollIntoView({ behavior: "smooth" });
             }}
           />
@@ -1285,6 +1319,18 @@ function TaskCard({
             </p>
           )}
         </div>
+      )}
+      {task.files && (
+        <p className="mt-2 text-xs text-zinc-500">
+          Came with it:{" "}
+          <span className="break-all font-mono">
+            {task.files
+              .slice(0, 5)
+              .map((f) => `${f.path}${f.folder ? "/" : ""} (${formatBytes(f.bytes)})`)
+              .join(", ")}
+          </span>
+          {task.files.length > 5 && ` and ${task.files.length - 5} more`}
+        </p>
       )}
       {task.status === "succeeded" && task.output_paths.length > 0 && (
         <p className="mt-2 text-xs text-zinc-500">

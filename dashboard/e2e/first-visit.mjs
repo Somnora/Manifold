@@ -476,19 +476,30 @@ const install = async (status) => {
   ok(await page.getByText("Say in a few words what the model should learn.").count() === 1,
      "the draft says what it needs");
   await page.getByLabel("What should this model learn to do").fill("tag film shots");
-  await page.getByLabel("Training file").fill("kept-tags.jsonl");
+  // The training file is on this computer. It was chosen here and is sent with
+  // the job, as the config is: neither needs a machine that runs already.
+  await page.locator("[data-along]", { hasText: "or name one" }).last().locator('input[type="file"]')
+    .setInputFiles({ name: "kept-tags.jsonl", mimeType: "application/json", buffer: Buffer.from("{}\n") });
+  ok(await page.getByLabel("Training file").inputValue() === "kept-tags.jsonl", "a training file is chosen on this computer");
   await page.getByRole("button", { name: "Draft config" }).click();
   ok(await page.locator("pre").getByText("Mock mode: this is a fixed example").waitFor()
        .then(() => true, () => false), "the demo drafts a config, and says that it is an example");
-  await page.getByRole("button", { name: /^Save to configs\/distill-kept-tags\.yaml/ }).click();
+  // Another file is named after the draft was written: the chosen one does not
+  // go along under a name that the config does not know.
+  await page.getByLabel("Training file").fill("other.jsonl");
+  ok(await page.getByText("This draft trains on kept-tags.jsonl. Draft it again to train on other.jsonl.").isVisible(),
+     "a draft for another training file says so");
+  await page.getByLabel("Training file").fill("kept-tags.jsonl");
   await page.getByRole("button", { name: "Fill in the training job" }).click();
   const form = [await page.getByLabel("Template", { exact: true }).inputValue(),
     ...await Promise.all(["config_path", "output_dir"].map((name) => page.locator(`[name="${name}"]`).inputValue()))];
   ok(String(form) === "axolotl-finetune,distill-kept-tags.yaml,kept-tags-lora",
-     `what was saved is filled into the training job (${form})`);
+     `the draft is filled into the training job (${form})`);
   await page.getByRole("button", { name: "Queue job" }).click();
   const job = await until(async () => (await call("/tasks")).tasks.find((t) => t.template === "axolotl-finetune"));
   ok(job.parameters.config_path === "distill-kept-tags.yaml", "and it can be queued as it is");
+  ok(job.files?.map((f) => f.path).join() === "configs/distill-kept-tags.yaml,synthesized/kept-tags.jsonl",
+     `with the config and the training file (${job.files?.map((f) => f.path)})`);
   await page.close();
 }
 

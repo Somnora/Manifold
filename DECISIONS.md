@@ -25042,3 +25042,41 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   the words of the old texts as search words in the command palette.
 - "Cost now" and not "Burn": the page also shows "Total spend", and two words for
   money are enough.
+
+## 2026-12-30 - Phase 491: a job brings its files along
+
+- Eleven of the bundled jobs read something from the filesystem, and only a running
+  machine could put it there: the Storage page cannot upload, and Browse needs an
+  instance. So a job with a machine of its own could only use what an earlier
+  machine had left. Without that it ended after a paid boot, with "scripts/a.py is
+  not on fs".
+- **What:** a field that names a file has "Choose a file" under it, one that names a
+  folder "Choose files" and "Choose a folder". The page sends them when the job is
+  queued (`POST /job-files`), the backend keeps them beside its database, and the
+  dispatcher puts them on the filesystem before it looks for what the job needs.
+  The same way for a job on a machine that runs, one that waits, and one that gets
+  its own.
+- **Kept by the backend and not by the page:** a queued job can wait for hours for a
+  GPU, and the page is closed by then. A path on this computer instead of the bytes
+  would let anybody with an operator's token read every file of its user.
+- **Nothing is written over.** A file with other content, or a folder of that name,
+  is called `<name>-before-<time>` from then on, and the job's log says so. The same
+  file is not sent again. A folder is not merged as Browse does it: a training would
+  read rows of the older one. It arrives under another name first, so nothing ever
+  reads half of it.
+- **A line that breaks** puts the job back into the queue (Phase 290). It goes on
+  from what has arrived, when that is the beginning of the same file.
+- **How long they are kept:** until the job is over, and one that no job took for a
+  day. The idle loop deletes them and not the end of the job, because a job ends in
+  many places. The demo has its own folder, beside its own database.
+- A kept file is named by its SHA-256 (and something random), so it needs no table
+  and no second file that describes it. It goes into the run record's
+  `input_artifacts`.
+- **Files that no field names** ("Bring other files") have a place that can be typed:
+  a training's config names its dataset, and no form can know that.
+- **The drafted training config** goes the same way, with the training file when that
+  was chosen on this computer. Saving it needed a machine that runs, and the
+  draft had to be copied by hand without one. "Only save it" stays for a machine
+  that is there. The training file goes along only under the name that the draft
+  has for it; when the field names another by now, the page says to draft again.
+- **Not done:** the forms for clusters, Autopilot's and the harness's `run_job`.

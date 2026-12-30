@@ -369,6 +369,7 @@ class JobTemplate:
                     **({"arg_allowlist": list(p.arg_allowlist)}
                        if p.arg_allowlist else {}),
                     **p.limits(),
+                    **({"names_file": place} if (place := _named_by(self, p.name)) else {}),
                 }
                 for p in self.parameters
             ],
@@ -871,6 +872,19 @@ def _parse_needs_files(entries, template_name: str, declared: set) -> tuple[str,
             raise TemplateError(f"{label}: '{path}' uses undeclared parameter(s): "
                                 f"{', '.join(sorted(unknown))}")
     return tuple(entries)
+
+
+def _named_by(template: JobTemplate, parameter: str) -> dict | None:
+    """What this parameter names on the filesystem, by `needs_files`, for whoever
+    offers to bring it along (Phase 491): the folder that its value lies in, and
+    whether it is a folder itself. None when it names nothing, or only a part
+    of a path."""
+    for path in template.needs_files:
+        below, found, after = path.removeprefix(f"{PERSISTENT_TOKEN}/").partition(
+            f"{{{{{parameter}}}}}")
+        if found and after in ("", "/") and "{{" not in below:
+            return {"below": below, "folder": after == "/"}
+    return None
 
 
 def _parse_needs_model(block, template_name: str, role: str,

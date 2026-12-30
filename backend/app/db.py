@@ -1170,6 +1170,8 @@ class Database:
         self._ensure_column("tasks", "exact_type", "INTEGER")
         # Phase 408: this job may stop a server that leaves it no GPU memory.
         self._ensure_column("tasks", "stop_server", "INTEGER")
+        # Phase 491: the files that came with the job, as JSON (job_files.py).
+        self._ensure_column("tasks", "files", "TEXT")
         # Phase 118: a cluster group's members. Every member of one
         # distributed run (a head and its workers) shares group_id;
         # group_rank is the node rank it runs on (0 = head) and group_role
@@ -2413,6 +2415,7 @@ class Database:
                     for_session: str | None = None,
                     exact_type: bool = False,
                     stop_server: bool = False,
+                    files: list[dict] | None = None,
                     task_id: str | None = None,
                     created_at: str | None = None) -> str:
         """`task_id` and `created_at` are for the demo's invented history
@@ -2434,8 +2437,10 @@ class Database:
                         auto_manage, gpu_type, region, filesystem,
                         lifecycle, lifecycle_events, target_instance_id,
                         depends_on, created_by, capsule_id, provider,
-                        target_launch_id, for_session, exact_type, stop_server)
-                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        target_launch_id, for_session, exact_type, stop_server,
+                        files)
+                       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                               ?)""",
                     (task_id, created_at, template, json.dumps(parameters),
                      1 if auto_manage else 0, gpu_type, region, filesystem,
                      lifecycle, events, target_instance_id,
@@ -2443,7 +2448,8 @@ class Database:
                      created_by, capsule_id,
                      provider if auto_manage else None,
                      None if auto_manage else target_launch_id, for_session,
-                     1 if exact_type else 0, 1 if stop_server else 0),
+                     1 if exact_type else 0, 1 if stop_server else 0,
+                     json.dumps(files) if files else None),
                 )
                 if capsule_snapshot is not None:
                     from .run_capsules import canonical_json, capsule_sha256
@@ -2553,12 +2559,13 @@ class Database:
 
     def update_task(self, task_id: str, **fields: Any) -> None:
         allowed = {"status", "instance_id", "started_at", "finished_at",
-                   "exit_code", "error", "output_paths"}
+                   "exit_code", "error", "output_paths", "files"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unknown task fields: {unknown}")
-        if "output_paths" in fields and not isinstance(fields["output_paths"], str):
-            fields["output_paths"] = json.dumps(fields["output_paths"])
+        for name in ("output_paths", "files"):
+            if name in fields and not isinstance(fields[name], str):
+                fields[name] = json.dumps(fields[name])
         cols = ", ".join(f"{k} = ?" for k in fields)
         self._execute(
             f"UPDATE tasks SET {cols} WHERE id = ?", (*fields.values(), task_id)
@@ -2609,6 +2616,8 @@ class Database:
         task["output_paths"] = json.loads(task["output_paths"] or "[]")
         task["auto_manage"] = bool(task.get("auto_manage"))
         task["stop_server"] = bool(task.get("stop_server"))
+        if (files := task.pop("files", None)):
+            task["files"] = json.loads(files)
         task["depends_on"] = json.loads(task["depends_on"]) if task.get("depends_on") else []
         events = json.loads(task["lifecycle_events"]) if task.get("lifecycle_events") else {}
         task["lifecycle_events"] = events
@@ -2618,6 +2627,16 @@ class Database:
         task["launch_to_ready_seconds"] = _interval(
             events.get("launching"), events.get("ready"))
         return task
+
+    def job_file_ids(self) -> tuple[set[str], set[str]]:
+        """(needed, over): the kept files of the jobs that are queued or
+        running, and those of the jobs that are not any more."""
+        needed, over = set(), set()
+        for row in self._execute(
+                "SELECT status, files FROM tasks WHERE files IS NOT NULL").fetchall():
+            waits = row["status"] in ("queued", "running")
+            (needed if waits else over).update(f["id"] for f in json.loads(row["files"]))
+        return needed, over
 
     def get_task(self, task_id: str) -> dict | None:
         row = self._execute(

@@ -171,7 +171,8 @@ async function run(
       }
       begun = true;
       update(id, { sent: offset, problem: "" });
-      return await send(
+      return await send<Arrived>(
+        "PUT",
         `${API_BASE}${api.uploadPath(instanceId, path, body.size)}&offset=${offset}${isFolder ? "&unpack=true" : ""}`,
         body.slice(offset),
         (bytes) => update(id, { sent: offset + bytes }),
@@ -210,7 +211,7 @@ async function clearAway(instanceId: string, path: string): Promise<string> {
   }
 }
 
-async function firstUnreadable(items: Item[]): Promise<string | null> {
+export async function firstUnreadable(items: Item[]): Promise<string | null> {
   for (let i = 0; i < items.length; i += 100) {
     const some = items.slice(i, i + 100);
     const readable = await Promise.all(some.map(({ file }) => canRead(file)));
@@ -221,7 +222,7 @@ async function firstUnreadable(items: Item[]): Promise<string | null> {
 }
 
 // A browser does not read a file that changed after it was chosen.
-async function canRead(file: File): Promise<boolean> {
+export async function canRead(file: File): Promise<boolean> {
   try {
     await file.slice(0, 1).arrayBuffer();
     return true;
@@ -230,21 +231,22 @@ async function canRead(file: File): Promise<boolean> {
   }
 }
 
-function reason(err: unknown): string {
+export function reason(err: unknown): string {
   return err instanceof ApiError ? err.message : String(err);
 }
 
 // XMLHttpRequest, because fetch does not tell how much it has sent.
-function send(
+export function send<Answer>(
+  method: "PUT" | "POST",
   url: string,
   body: Blob,
   onSent: (bytes: number) => void,
   stop: AbortSignal,
-): Promise<Arrived> {
+): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     const abort = () => request.abort();
-    request.open("PUT", url);
+    request.open(method, url);
     for (const [name, value] of Object.entries(authHeaders())) {
       request.setRequestHeader(name, value);
     }
@@ -254,7 +256,7 @@ function send(
       const answer = parse(request.responseText);
       if (request.status === 401) notifyUnauthorized();
       if (request.status >= 200 && request.status < 300) {
-        resolve(answer as Arrived);
+        resolve(answer as Answer);
       } else {
         reject(
           new ApiError(

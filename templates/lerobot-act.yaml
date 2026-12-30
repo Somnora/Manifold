@@ -57,7 +57,7 @@ parameters:
     description: Checkpoint every N steps (bounds what a termination can cost you)
 
 needs_files:
-  - "{persistent}/datasets/{{dataset}}"
+  - "{persistent}/datasets/{{dataset}}/"
 
 volumes:
   - host: "{persistent}/datasets"
