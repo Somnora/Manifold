@@ -1073,7 +1073,7 @@ def _config_error(status: int, *, gated: bool, has_token: bool) -> str:
     if status in (401, 403):
         if gated and not has_token:
             return ("config.json is gated: accept the license on "
-                    "HuggingFace and save a token under Settings to read the "
+                    "HuggingFace and save a token under Settings, Keys for models, to read the "
                     "architecture")
         return f"config.json refused (HTTP {status})"
     if status == 404:
@@ -1091,7 +1091,7 @@ def _no_files(repo: str, *, gated: bool, has_token: bool) -> str:
         return (f"{repo} is gated, and HF_TOKEN has no access to it: accept its "
                 f"license at {page} with the account of that token")
     return (f"{repo} is gated, and no HF_TOKEN is configured: accept its license "
-            f"at {page}, and save a token of that account under Settings")
+            f"at {page}, and save a token of that account under Settings, Keys for models")
 
 
 def _token_fingerprint(token: str) -> str:

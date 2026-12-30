@@ -2332,7 +2332,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
     elif model.get("gated") or (recipe.gated_hint
                                 and not model.get("reachable")):
         warnings.append("gated repo: the server downloads it with the HF_TOKEN "
-                        "saved under Settings, and the license must be accepted on "
+                        "saved under Settings, Keys for models, and the license must be accepted on "
                         "HuggingFace first")
 
     max_pos = longest_text(model)
