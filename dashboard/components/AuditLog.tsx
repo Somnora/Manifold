@@ -38,16 +38,19 @@ function groupConsecutive(entries: Entry[]): Group[] {
 export function AuditLog() {
   const [filter, setFilter] = useState<Filter>("all");
   const [limit, setLimit] = useState(PAGE);
-  // What is typed is asked for as soon as nobody types for a moment.
+  // What is typed is asked for as soon as nobody types for a moment. Only another
+  // text begins at the newest entries again, not the moment that passed.
   const [typed, setTyped] = useState("");
   const [text, setText] = useState("");
   useEffect(() => {
+    const wanted = typed.trim();
+    if (wanted === text) return;
     const later = setTimeout(() => {
-      setText(typed.trim());
+      setText(wanted);
       setLimit(PAGE);
     }, 300);
     return () => clearTimeout(later);
-  }, [typed]);
+  }, [typed, text]);
   const { data, error, refresh } = usePolling(
     () =>
       api

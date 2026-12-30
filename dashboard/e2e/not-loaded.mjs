@@ -702,8 +702,9 @@ async function auditTrail() {
   await page.getByRole("button", { name: "System" }).click();
   ok(await until(() => asked.at(-1) === "limit=200&kind=system"),
      "a filter asks the whole log, not what is on the page");
-  ok(await page.getByRole("cell", { name: "command on a machine" }).count() === 2 &&
-     await page.getByRole("cell", { name: "a10-1 entry 250 of the log" }).count() === 1,
+  ok(await until(async () =>
+       await page.getByRole("cell", { name: "command on a machine" }).count() === 2 &&
+       await page.getByRole("cell", { name: "a10-1 entry 250 of the log" }).count() === 1),
      "an entry says in words what was done, and on which machine");
   // Entries come and go every 3 seconds: what is typed is asked for once.
   const before = asked.length;

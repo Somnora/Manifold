@@ -26207,3 +26207,15 @@ to change with each release.
 everything, and called itself "unknown", so it would never have heard of a newer
 version. The release build compared the number on the Mac only, after the dmg was made;
 on Windows nothing did.
+
+## 2026-12-30 - Phase 558: "Show older" stays
+
+**Decided:** The audit trail goes back to its newest entries only when another text is
+looked for. Three page checks are up to date with the pages again: the audit trail's
+waits until the page has drawn, a launch without a machine has none in the check
+either, and the first visit knows that a cloud can be connected in the launch form.
+
+**Alternatives:** A check that waits a moment before it clicks: the fault was in the page.
+
+**Why:** The search of phase 543 set the list back 0.3 seconds after the page opened,
+although nobody had typed. A click on "Show older" in that moment was undone.

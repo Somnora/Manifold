@@ -344,7 +344,9 @@ async function somebodyElses() {
 }
 async function endedByName(page, box, fleet, launched) {
   await answer(page, "/instances", { ...fleet, instances: [box] });
-  await answer(page, "/launches", { launches: [{ ...launched, id: "l-2", status: "retrying" }] });
+  // Without a machine yet: one that has it is shown on the machine's card (Phase 531).
+  await answer(page, "/launches", { launches: [{ ...launched, id: "l-2", status: "retrying",
+    lambda_instance_id: null }] });
   await answer(page, "/clusters", { clusters: [{
     id: "c2", name: "night-box", gpu_type: "gpu_1x_a10", region: "us-east-1", filesystem: "",
     node_count: 1, status: "active", created_at: "2026-12-01T00:00:00+00:00", nodes: [],
