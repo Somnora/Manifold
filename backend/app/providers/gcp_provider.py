@@ -165,6 +165,26 @@ def _somebody_gets_in(network) -> bool:
         for policy in network.firewall_policys for rule in policy.rules)
 
 
+def _no_quota(text: str, gpu: str, zone: str, metric: str, project: str) -> str:
+    """Google's refusal for a quota, in words. It names the one that is used up;
+    a new project has 0 of the one for all regions together as well."""
+    from . import gcp_catalog
+    named = re.search(r"Quota '(\w+)' exceeded", text)
+    metric = named[1] if named else metric
+    # As Google's console and the launch form call it.
+    called = ("GPUs (all regions)" if metric == "GPUS_ALL_REGIONS"
+              else re.sub(r" GPUS$", " GPUs", metric.replace("_", " ")))
+    where = "" if metric == "GPUS_ALL_REGIONS" else (
+        f" in {gcp_catalog.zone_to_region(zone)}")
+    limit = re.search(r"Limit: (\d+)", text)
+    allowed = f"is {limit[1]}" if limit else "is used up"
+    return (f"The project '{project}' has no quota for another {gpu} "
+            f"machine: \"{called}\"{where} {allowed}. New projects start with 0. Ask "
+            f"Google for more at https://console.cloud.google.com/iam-admin/quotas"
+            f"?project={project} (metric {metric}). A small request is usually "
+            f"answered in minutes to hours.")
+
+
 def _is_full(text: str) -> bool:
     return ("RESOURCE_POOL_EXHAUSTED" in text.upper()
             or "does not have enough resources" in text)
@@ -949,28 +969,18 @@ class RealGCPProvider(GCPProvider):
                 # time; there is nothing to retry until that one is gone.
                 raise ProviderError(
                     f"The data volume '{volume}' is already attached to "
-                    f"another instance, so this launch could not take it. A "
-                    f"Persistent Disk attaches to one instance at a time - "
-                    f"terminate or detach the holder, then launch again. "
-                    f"({text[:200]})") from exc
+                    f"another machine, so this launch could not take it. Such a "
+                    f"disk attaches to one machine at a time: end the other one, "
+                    f"then launch again.") from exc
             if _is_full(text):
+                logger.info("%s is full: %s", zone, text[:300])
                 raise ProviderCapacityError(
-                    f"GCE has no {entry.gpu_type} capacity in {zone} right "
-                    f"now: {text[:200]}") from exc
+                    f"Google has no {entry.gpu_type} machine free in {zone} "
+                    f"right now.") from exc
             if "QUOTA" in upper:
-                # Google names the one that is used up. A new project has one
-                # for all regions together that is zero as well.
-                named = re.search(r"Quota '(\w+)' exceeded", text)
-                metric = named[1] if named else gcp_catalog.quota_metric(entry)
-                raise ProviderError(
-                    f"GPU quota exceeded for {entry.gpu_type} in "
-                    f"{gcp_catalog.zone_to_region(zone)}. Fresh projects "
-                    f"hold ZERO GPU quota; request an increase at "
-                    f"https://console.cloud.google.com/iam-admin/quotas"
-                    f"?project={self.project_id} (metric "
-                    f"{metric}). Google usually "
-                    f"answers small requests in minutes to hours. "
-                    f"({text[:200]})") from exc
+                raise ProviderError(_no_quota(
+                    text, entry.gpu_type, zone, gcp_catalog.quota_metric(entry),
+                    self.project_id)) from exc
             raise ProviderError(f"GCE launch failed: {text[:300]}") from exc
 
     async def terminate_instance(self, instance_id: str) -> bool:

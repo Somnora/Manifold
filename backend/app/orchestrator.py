@@ -859,7 +859,7 @@ def nothing_came_of(launch: dict) -> str | None:
         return "Manifold was restarted during the launch"
     if "nothing was sent" in error:
         return "the cloud could not be reached"
-    if "is already attached to another instance" in error:      # gcp_provider.py
+    if "is already attached to another " in error:      # gcp_provider.py; test_volumes.py
         return "another machine took its volume first"
     return None
 

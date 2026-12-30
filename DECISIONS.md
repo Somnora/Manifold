@@ -26069,3 +26069,22 @@ a firewall policy, a range that is not understood, an answer that does not come.
 template's name is what they use; and the titles are kept with the pages.
 
 **Why:** Nobody finds "vllm-serve" on a page where the job has another name.
+
+## 2026-12-30 - Phase 549: Google's two commonest refusals without Google's own text
+
+**Decided:** "Google has no L4 machine free in us-central1-a right now." and "The
+project 'x' has no quota for another L4 machine: "GPUs (all regions)" is 0. ..."
+with the page where more is asked for. Google's own text of a full zone goes into
+the log. The quota is named as Google's console names it, and by its id behind it.
+
+**Alternatives:** Google's text in brackets behind ours, as before: it says the
+same a second time, with "403 FORBIDDEN ZONE_RESOURCE_POOL_EXHAUSTED" in front,
+and it was what stood on the page for as long as Manifold kept asking.
+
+**Why:** These two are what a first launch at Google meets. For everything else
+Google refuses, its own words stay: there we have none that say more.
+
+**Found on the way:** `nothing_came_of` knows by the sentence that another machine
+took the volume first, and a queued job asks again then. The first version of this
+change broke that, and no test saw it: the test had a copy of the sentence. It now
+takes the one that the provider really says.

@@ -217,7 +217,8 @@ async def test_a_project_that_cannot_be_read_is_no_reason_against_a_launch(
 async def test_a_full_zone_is_no_capacity(cloud, google_says, answer):
     google_says("POST instances", order("RUNNING"))
     google_says("GET operations", answer)
-    with pytest.raises(ProviderCapacityError):
+    with pytest.raises(ProviderCapacityError, match="^Google has no L4 machine free in "
+                                                    f"{ZONE} right now[.]$"):
         await launch(cloud)
     google_says("POST instances", no(503, FULL))
     with pytest.raises(ProviderCapacityError):
@@ -227,7 +228,14 @@ async def test_a_full_zone_is_no_capacity(cloud, google_says, answer):
 async def test_the_quota_that_is_used_up_is_named(cloud, google_says):
     """A new project has 0 of GPUS_ALL_REGIONS. The advice named the L4's own."""
     google_says("POST instances", no(403, NO_QUOTA))
-    with pytest.raises(ProviderError, match=r"metric GPUS_ALL_REGIONS\)"):
+    with pytest.raises(ProviderError, match=r"metric GPUS_ALL_REGIONS\)") as refusal:
+        await launch(cloud)
+    assert str(refusal.value).startswith(
+        "The project 'p' has no quota for another L4 machine: \"GPUs (all "
+        "regions)\" is 0. New projects")
+    google_says("POST instances", no(403, "Quota 'NVIDIA_L4_GPUS' exceeded. Limit: 1.0 in "
+                                          "region us-central1."))
+    with pytest.raises(ProviderError, match='"NVIDIA L4 GPUs" in us-central1 is 1[.] New'):
         await launch(cloud)
     google_says("POST instances", order("RUNNING"))
     google_says("GET operations", refused("QUOTA_EXCEEDED", NO_QUOTA, 403, "FORBIDDEN"))

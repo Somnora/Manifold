@@ -38,7 +38,7 @@ from app.connections import MockSSHConnection, _MockStream
 from app.db import utcnow
 from app.dispatcher import wrap_remote_command
 from app.lambda_api import MockLambdaClient
-from app.orchestrator import LaunchRejected, Orchestrator
+from app.orchestrator import LaunchRejected, Orchestrator, nothing_came_of
 from app.providers.base import ProviderUnavailable
 from app.providers.gcp_provider import MockGCPProvider, RealGCPProvider
 from app.providers.registry import ProviderRegistry
@@ -1277,8 +1277,11 @@ async def test_the_attach_race_gets_its_own_named_refusal(monkeypatch):
         await p.launch_instance("us-central1-a", "g2-standard-4", ["k"],
                                 ["crops"])
 
-    assert "already attached to another instance" in str(exc.value)
-    assert "one instance at a time" in str(exc.value)
+    assert "already attached to another machine" in str(exc.value)
+    assert "one machine at a time" in str(exc.value)
+    # A queued job and a capacity watch go by this sentence and ask again.
+    assert nothing_came_of({"status": "failed", "error": str(exc.value)}) == (
+        "another machine took its volume first")
 
 
 # -- the routes -------------------------------------------------------------------

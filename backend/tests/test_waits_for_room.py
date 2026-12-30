@@ -107,7 +107,8 @@ async def test_a_job_waits_for_a_volume_that_another_machine_holds(rig, queue, r
 
 
 def test_a_launch_that_lost_the_volume_at_the_last_moment_is_asked_for_again():
-    """The words are those of gcp_provider.py."""
+    """What gcp_provider.py says today is held against this in test_volumes.py;
+    this is the sentence of the releases before (Phase 549)."""
     launch = {"status": "failed", "error":
               "The data volume 'crops' is already attached to another instance, so this "
               "launch could not take it."}
