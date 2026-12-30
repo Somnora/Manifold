@@ -7897,7 +7897,7 @@ def create_app(
                 {**entry, "said": audit_words.said(entry["action"]),
                  "who": audit_words.ACTORS.get(entry["actor"], entry["actor"]),
                  "machines": names} for entry, names in zip(entries, machines)],
-                    "older": bool(entries and ask(limit=1, before=last))}
+                    "older": bool(ask(limit=1, before=last))}
 
         # Off-loop: a search reads every row there is.
         return await asyncio.to_thread(look)

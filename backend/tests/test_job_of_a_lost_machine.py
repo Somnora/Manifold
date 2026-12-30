@@ -76,7 +76,7 @@ async def test_a_job_goes_on_when_its_machine_is_listed_again(lost, waits):
     assert lost.db.get_launch(lost.launch_id)["status"] == "terminated"
     await lost.look(minutes=4)
     assert lost.task["status"] == "running"
-    assert "does not list instance i-1 any more; waiting 5 minutes" in lost.log
+    assert "does not list gpu_1x_a10 any more; waiting 5 minutes" in lost.log
 
     await lost.listed(True)
     lost.connect("i-1", [RUNNING, DONE])
