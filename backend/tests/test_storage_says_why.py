@@ -7,6 +7,7 @@ addresses gave to made-up keys on 2026-12-29.
 
 import io
 import socket
+from types import SimpleNamespace
 
 import pytest
 from botocore.awsrequest import AWSResponse
@@ -42,9 +43,15 @@ def lambda_says(monkeypatch):
         status, body = answers[request.url.split("/")[2].split(".")[1]]
         return AWSResponse(request.url, status, {}, Raw(body.encode()))
     monkeypatch.setattr(URLLib3Session, "send", send)
-    monkeypatch.setattr("time.sleep", lambda _s: None)      # between two tries
+    never_waits(monkeypatch)
     answers["asked"] = asked
     return answers
+
+
+def never_waits(monkeypatch):
+    """boto3 between two tries, and nobody else: without its sleep every thread
+    that waits for something would run without a pause (Phase 496)."""
+    monkeypatch.setattr("botocore.endpoint.time", SimpleNamespace(sleep=lambda _s: None))
 
 
 def storage(region="us-east-2"):
@@ -84,7 +91,7 @@ def test_a_region_without_file_access_is_named_as_that(monkeypatch):
         looked_up.append(host)
         raise socket.gaierror(8, "nodename nor servname provided, or not known")
     monkeypatch.setattr(socket, "getaddrinfo", nobody)
-    monkeypatch.setattr("time.sleep", lambda _s: None)
+    never_waits(monkeypatch)
     with pytest.raises(StorageError) as said:
         storage("us-east-1").list_files()
     assert said.value.kind == "no_address"
@@ -96,7 +103,7 @@ def test_an_address_where_nobody_answers_is_another_thing(monkeypatch):
     real = socket.getaddrinfo
     monkeypatch.setattr(socket, "getaddrinfo",
                         lambda _host, _port, *rest, **more: real("127.0.0.1", 9, *rest, **more))
-    monkeypatch.setattr("time.sleep", lambda _s: None)
+    never_waits(monkeypatch)
     with pytest.raises(StorageError) as said:
         storage("us-south-3").list_files()
     assert said.value.kind == "silent" and "gave no usable answer" in str(said.value)

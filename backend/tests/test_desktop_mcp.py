@@ -18,6 +18,8 @@ import pytest
 import desktop
 from app import mcp_server
 
+WATCH = desktop._watch_bridge_parent
+
 
 @pytest.fixture(autouse=True)
 def bridge_as_it_was(monkeypatch):
@@ -25,7 +27,16 @@ def bridge_as_it_was(monkeypatch):
     monkeypatch.setattr(mcp_server, "the_app", None)
 
 
-def test_mcp_flag_routes_to_bridge(monkeypatch):
+@pytest.fixture(autouse=True)
+def watched(monkeypatch):
+    """The thread that asks for the parent process would go on after its test,
+    and end the tests with this process's own parent."""
+    calls = []
+    monkeypatch.setattr(desktop, "_watch_bridge_parent", lambda: calls.append(True))
+    return calls
+
+
+def test_mcp_flag_routes_to_bridge(monkeypatch, watched):
     called = []
     monkeypatch.setattr(mcp_server, "main", lambda: called.append("mcp"))
     # uvicorn is imported lazily inside main()'s server branch (Phase
@@ -40,7 +51,7 @@ def test_mcp_flag_routes_to_bridge(monkeypatch):
     monkeypatch.setenv("MANIFOLD_API_TOKEN", "test-token-not-real")
 
     desktop.main()
-    assert called == ["mcp"]
+    assert called == ["mcp"] and watched == [True]
 
 
 def test_mcp_mode_skips_the_stdin_watchdog(monkeypatch):
@@ -158,11 +169,9 @@ def test_bridge_parent_watch_exits_on_reparent():
     the bridge polls its parent and exits when the chain above it died."""
     import threading
 
-    import desktop
-
     alive = [True, True, False]     # parent dies on the third poll
     exited = threading.Event()
-    desktop._watch_bridge_parent(
+    WATCH(
         parent_alive=lambda: alive.pop(0) if alive else False,
         exit_fn=exited.set,
         poll_seconds=0.01,
@@ -198,16 +207,15 @@ def test_agent_flag_routes_to_agent_cli_with_forwarded_args(monkeypatch, tmp_pat
 def test_bridge_parent_watch_stays_quiet_while_parent_lives():
     import time
 
-    import desktop
-
-    calls = []
-    desktop._watch_bridge_parent(
-        parent_alive=lambda: True,
+    calls, alive = [], [True]
+    WATCH(
+        parent_alive=lambda: alive[0],
         exit_fn=lambda: calls.append("exit"),
         poll_seconds=0.01,
     )
     time.sleep(0.1)
     assert calls == []
+    alive[0] = False            # or the thread goes on until the tests end
 
 
 def test_the_bridge_ends_without_a_traceback(tmp_path):

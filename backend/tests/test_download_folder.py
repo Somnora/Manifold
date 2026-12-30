@@ -218,7 +218,7 @@ async def test_what_has_come_stays_when_the_rest_cannot(box, here, monkeypatch):
     box.tool("tar", 'if [ -e "$HOME/once" ]; then echo "tar: disk error" >&2; '
                     'exit 2; fi; touch "$HOME/once"; exec /usr/bin/tar "$@"')
     result = await fetch(here)
-    assert "call again to go on" in result["error"]
+    assert "call again to go on" in result.get("error", ""), result
     assert len(files(here)) == 4
     box.tool("tar", 'exec /usr/bin/tar "$@"')
     assert await fetch(here) == whole(here, SMALL) and files(here) == SMALL

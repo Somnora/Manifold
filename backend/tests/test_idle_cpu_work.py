@@ -13,6 +13,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -35,8 +36,10 @@ class Proc:
         self.folder, self.programs, self.on_gpu = folder, {}, set()
         self.tick = sidecar.os.sysconf("SC_CLK_TCK")
         monkeypatch.setattr(sidecar.os, "getpid", lambda: 900)
-        monkeypatch.setattr(sidecar.time, "monotonic", lambda: self.now)
-        monkeypatch.setattr(sidecar.time, "sleep", self.a_second_passes)
+        # Its own clock. The one of this process belongs to other threads too.
+        monkeypatch.setattr(sidecar, "time", SimpleNamespace(**{
+            **vars(sidecar.time), "monotonic": lambda: self.now,
+            "sleep": self.a_second_passes}))
         monkeypatch.setattr(sidecar, "on_the_gpus", lambda: set(self.on_gpu))
         self.now = 0.0
         self.runs(1, "systemd", parent=0, group="0::/init.scope")

@@ -53,6 +53,8 @@ async def connected(box, tmp_path, monkeypatch,
                                      timeout=PATIENCE_SECONDS) as client:
             monkeypatch.setattr(mcp_server, "_client", client)
             monkeypatch.setattr(mcp_server, "FILE_RETRY_SECONDS", 0.05, raising=False)
+            # A busy computer may need longer than a client would wait.
+            monkeypatch.setattr(mcp_server, "CALL_SECONDS", PATIENCE_SECONDS)
             box.app, box.client = app, client
             box.id = await _launch_connected_async(app, clouds)
             yield box
