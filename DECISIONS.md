@@ -25618,3 +25618,26 @@ away from whoever was reading it.
 all rows of the spending: with a type and a price per row the list gets long, and the sum of
 the rest is what somebody needs to add it up.
 
+## 2026-12-30 - Phase 520: a terminal asks before it ends what runs in it
+
+**What was wrong:** The x on a tab of the terminal ends the shell with everything in it. It
+stands right beside the tab's name and the "+", and one click ended an agent that had worked
+there for hours. Whatever else Manifold ends asks first or saves something.
+
+**Decided:** The page asks the backend what runs, and the person only when there is something
+to lose. On this computer the terminal itself says which process group is in front of the
+shell. The question names the program, by its name alone, because its arguments can hold a key.
+It also says that "Hide" lets everything run on. An empty shell closes at once, as before.
+
+Of a shell on a machine SSH does not say what runs in it. There the question comes as soon as a
+line was sent to that shell, and says that nobody can tell. The same when the backend gives no
+answer.
+
+**Limits:** Only what is in front counts. A program that was sent to the background with `&`
+ends without a question. A program that replaced the shell itself (`exec`) counts as the shell.
+
+**Alternatives:** Looking at every process of the terminal: some prompts keep a helper running
+there all the time, and then every empty shell would ask. Reading the machine's process list:
+nothing there says which terminal is ours. Asking always: a question that comes every time is
+answered without reading it.
+

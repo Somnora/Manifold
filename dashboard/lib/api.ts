@@ -1792,6 +1792,14 @@ export const api = {
       timeoutMs: 15 * 60_000,
     }).then((r) => r.config),
 
+  // What closing a terminal would end. null: nobody can tell.
+  terminalRuns: (session: string, instanceId?: string) =>
+    request<{ running: boolean | null; program: string | null }>(
+      (instanceId
+        ? `/instances/${encodeURIComponent(instanceId)}`
+        : "/local") + `/terminal/running?session=${encodeURIComponent(session)}`,
+      { timeoutMs: 3000 },
+    ),
   localModels: () => request<LocalModelLibrary>("/models/local"),
 
   // Moves a whole model over SSH, so it gets a generous budget: the

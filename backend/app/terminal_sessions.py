@@ -29,9 +29,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import subprocess
 import time
 from typing import Callable
 
+from .config import for_programs
 from .harness.workspace import host_locale
 from .redact import live_env_secrets, redact_secrets
 
@@ -49,6 +51,16 @@ logger = logging.getLogger("manifold.terminal")
 
 # ~ a few thousand lines of replay; xterm's own scrollback is 5000 lines.
 SCROLLBACK_CHARS = 200_000
+
+
+def _name_of(pid: int) -> str | None:
+    """The program's name alone: its arguments can hold a key."""
+    try:
+        said = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], env=for_programs(),
+                              capture_output=True, text=True, errors="replace", timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return said.stdout.strip().rsplit("/", 1)[-1].lstrip("-") or None
 
 
 def in_our_terminal(env: dict[str, str]) -> dict[str, str]:
@@ -111,8 +123,13 @@ class TerminalSession:
         resize: Callable[[int, int], None],
         close: Callable[[], None],
         on_output: Callable[[], None] | None = None,
+        in_front: Callable[[], int] | None = None,
     ):
         self.id = session_id
+        # Gives the process group in front of the shell, 0 for the shell itself.
+        # None for a shell on a machine: SSH does not say what runs in it.
+        self._in_front = in_front
+        self._entered = False            # was a line sent to it?
         self._write_input = write_input
         self._resize = resize
         self._close = close
@@ -271,7 +288,21 @@ class TerminalSession:
         return said[-chars:]
 
     def write_input(self, data: str) -> None:
+        self._entered = self._entered or "\r" in data or "\n" in data
         self._write_input(data)
+
+    def what_runs(self) -> tuple[bool | None, str | None]:
+        """Whether something ends with this shell, and its name (Phase 520).
+        None is "nobody can tell". Without a line sent to it nothing runs."""
+        if self.exited:
+            return False, None
+        if self._in_front is None:
+            return (None if self._entered else False), None
+        try:
+            group = self._in_front()
+        except OSError:
+            return None, None
+        return (True, _name_of(group)) if group else (False, None)
 
     def resize(self, cols: int, rows: int) -> None:
         self._resize(cols, rows)

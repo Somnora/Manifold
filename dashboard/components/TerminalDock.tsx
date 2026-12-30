@@ -9,6 +9,8 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { api } from "@/lib/api";
+import { ask } from "@/components/Ask";
 import { TerminalPanel } from "@/components/TerminalPanel";
 import { ChatPanel } from "@/components/ChatPanel";
 import { RecentFiles } from "@/components/RecentFiles";
@@ -293,18 +295,47 @@ export function TerminalDockProvider({
     [],
   );
 
-  const closeSession = useCallback(
-    (id: string) => {
-      // The filter runs functionally (correct under rapid closes); the
-      // focus/open corrections use the rendered snapshot so the updater
-      // itself stays pure (StrictMode runs updaters twice).
-      setSessions((s) => s.filter((x) => x.id !== id));
-      const next = sessions.filter((x) => x.id !== id);
-      if (next.length === 0) setOpen(false);
-      else if (active === id) setActive(next[next.length - 1].id);
-    },
-    [sessions, active],
-  );
+  // As it is when a question was answered, and not when it was asked.
+  const latest = useRef({ sessions, active });
+  useEffect(() => {
+    latest.current = { sessions, active };
+  });
+
+  // Closing a tab ends its shell with everything in it, and an agent's hours
+  // of work went with one click beside the tab's name (Phase 520).
+  const closeSession = useCallback(async (s: Session) => {
+    if (s.kind === "local" || s.kind === "instance") {
+      const shell = await api
+        .terminalRuns(s.id, s.instanceId)
+        .catch(() => ({ running: null, program: null }));
+      const stays =
+        "Closing the tab ends the shell and everything in it. \u201cHide\u201d puts the terminal away and lets it run.";
+      if (
+        shell.running !== false &&
+        !(await ask(
+          shell.running
+            ? {
+                title: `${shell.program ?? "Something"} is running in \u201c${s.label}\u201d. End it?`,
+                text: stays,
+                action: "End it",
+              }
+            : {
+                title: `Close \u201c${s.label}\u201d?`,
+                text: `Manifold cannot tell whether something still runs in it. ${stays}`,
+                action: "Close it",
+              },
+        ))
+      )
+        return;
+    }
+    // The filter runs functionally (correct under rapid closes); the
+    // focus/open corrections use a snapshot so the updater itself stays
+    // pure (StrictMode runs updaters twice).
+    setSessions((all) => all.filter((x) => x.id !== s.id));
+    const next = latest.current.sessions.filter((x) => x.id !== s.id);
+    if (next.length === 0) setOpen(false);
+    else if (latest.current.active === s.id) setActive(next[next.length - 1].id);
+  }, []);
 
   // Reserve the dock's footprint at the matching page edge (see above).
   useEffect(() => {
@@ -455,7 +486,7 @@ export function TerminalDockProvider({
                       </button>
                     )}
                     <button
-                      onClick={() => closeSession(s.id)}
+                      onClick={() => void closeSession(s)}
                       title={
                         s.kind === "local" || s.kind === "instance"
                           ? "Close this shell (ends the session)"

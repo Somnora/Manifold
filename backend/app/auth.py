@@ -263,6 +263,8 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/instances/{instance_id}/detached"): "viewer",
     ("POST", "/instances/{instance_id}/chat"): "operator",
     ("WS", "/instances/{instance_id}/terminal"): "operator",
+    ("GET", "/instances/{instance_id}/terminal/running"): "operator",
+    ("GET", "/local/terminal/running"): "operator",
     ("WS", "/local/terminal"): "operator",
     ("POST", "/downloads/token"): "operator",
     ("GET", "/instances/{instance_id}/files/upload"): "operator",

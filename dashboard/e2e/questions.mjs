@@ -123,6 +123,45 @@ async function writtenTemplate() {
   await page.close();
 }
 
+// The x on a tab of the terminal ended an agent that had worked there for hours.
+async function terminalTab() {
+  const page = await newPage();
+  await page.routeWebSocket(/\/local\/terminal/, (ws) => ws.send("$ "));     // no real shell
+  let runs = { running: true, program: "claude" };
+  const asked = [];
+  await page.route((url) => url.pathname === "/local/terminal/running", (route) => {
+    asked.push(new URL(route.request().url()).searchParams.get("session"));
+    return runs ? route.fulfill({ json: runs }) : route.fulfill({ status: 503, json: { detail: "no" } });
+  });
+  await page.addInitScript(() => sessionStorage.setItem("manifold-dock", JSON.stringify({
+    sessions: [1, 2, 3].map((n) => ({ id: `s${n}`, kind: "local", label: `Shell ${n}` })),
+    active: "s1", open: true })));
+  await page.goto(`${BASE}/storage`, { waitUntil: "domcontentloaded" });
+  const close = page.getByTitle("Close this shell (ends the session)");
+  const question = page.getByRole("dialog");
+  const comes = () => question.waitFor({ timeout: 2000 }).then(() => true, () => false);
+  await close.first().waitFor();
+  await close.first().click();
+  ok(await comes() && /claude is running in .Shell 1/.test(await question.innerText()),
+     "closing a terminal names what runs in it");
+  await page.keyboard.press("Escape");
+  ok(await until(async () => !(await question.count())) && await close.count() === 3, "and a no keeps it");
+  await close.first().click();
+  await question.getByRole("button", { name: "End it" }).click();
+  ok(await until(async () => await close.count() === 2) && asked.join() === "s1,s1", `a yes ends that one (${asked})`);
+  runs = null;
+  await close.first().click();
+  ok(await comes() && /cannot tell whether something still runs/.test(await question.innerText()),
+     "without an answer it says that it cannot tell");
+  await question.getByRole("button", { name: "Close it" }).click();
+  await until(async () => await close.count() === 1);
+  runs = { running: false, program: null };
+  await close.first().click();
+  ok(await until(async () => await close.count() === 0) && await question.count() === 0,
+     "a terminal in which nothing runs is closed without a question");
+  await page.close();
+}
+
 // Cancelling the job of a deploy left its launch running without a word.
 async function deployed(task) {
   const page = await newPage();
@@ -403,7 +442,7 @@ async function storage() {
   ok(/What is on it is not known\./.test(unknown), `and a volume that nobody looked at (${unknown})`);
 }
 
-const checks = [jobs, writtenTemplate, settings, anotherAccount, modelKeys, workspace, somebodyElses, storage];
+const checks = [jobs, writtenTemplate, terminalTab, settings, anotherAccount, modelKeys, workspace, somebodyElses, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

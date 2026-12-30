@@ -3923,6 +3923,25 @@ def create_app(
                 else:
                     term_sessions.kill(session.id)
 
+    async def _what_runs(key: str) -> dict:
+        """What closing this terminal would end. `running` is null when that
+        cannot be told; `program` is a name, where there is one."""
+        session = term_sessions.get(key)
+        running, program = (await asyncio.to_thread(session.what_runs)
+                            if session else (False, None))
+        return {"running": running, "program": program}
+
+    @app.get("/instances/{instance_id}/terminal/running")
+    async def instance_terminal_running(instance_id: str, session: str):
+        return await _what_runs(f"inst:{instance_id}:{session}")
+
+    @app.get("/local/terminal/running")
+    async def local_terminal_running(request: Request, session: str):
+        if not from_this_machine(request.scope):
+            raise HTTPException(403, "The terminal of the computer that Manifold "
+                                     "runs on can be used only there.")
+        return await _what_runs(f"local:{session}")
+
     @app.websocket("/instances/{instance_id}/terminal")
     async def instance_terminal(ws: WebSocket, instance_id: str):
         """Browser terminal: xterm.js <-> this WS <-> SSH shell session.
@@ -4180,11 +4199,17 @@ def create_app(
         def close_pty() -> None:
             teardown_once()
 
+        def in_front() -> int:
+            # The number of a closed one may be another file by now.
+            group = pid if torn_down else os.tcgetpgrp(fd)
+            return 0 if group == pid else group
+
         session = TerminalSession(
             key or f"local:ephemeral-{pid}",
             write_input=lambda data: os.write(fd, data.encode()),
             resize=resize_pty,
             close=close_pty,
+            in_front=in_front,
         )
 
         # A 4096-byte pty read can split a multi-byte UTF-8 sequence (a TUI's
