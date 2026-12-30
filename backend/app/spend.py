@@ -90,10 +90,10 @@ BOUND_BASES = ("resolved_at", "last_seen_at", "active_at", "boot_timeout")
 # excluded: filesystems bill per GiB per month for as long as they exist, and
 # they are not launches, so they are nowhere in this math.
 DISCLAIMER = (
-    "Computed as rate x wall clock from launch acceptance, rounded up to the "
-    "minute. Lambda bills from health-check pass, so this is an upper bound. "
-    "Filesystems bill separately and are not included. Reconcile against your "
-    "Lambda invoice."
+    "Each machine counts from the accepted launch, by the started minute. The "
+    "cloud may bill less: Lambda counts from the moment a machine has passed its "
+    "health check, so for each machine this is an upper bound. Storage is billed "
+    "separately and is not included. What counts is the cloud's invoice."
 )
 
 # How a breakdown groups rows. `instance_type` prefers what actually launched

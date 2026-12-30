@@ -44,7 +44,7 @@ export function BudgetBurndown({ budget }: { budget: BudgetStatus }) {
         <a href="/settings?tab=limits" className="underline hover:text-zinc-900">
           Settings
         </a>{" "}
-        to see a burn-down here. It reports only, and never blocks a launch.
+        to see here how much of it is used. It only tells you, and never stops a launch.
       </div>
     );
   }

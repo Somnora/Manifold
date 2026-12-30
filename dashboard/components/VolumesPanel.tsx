@@ -116,12 +116,11 @@ export function VolumesPanel() {
           Google Cloud data volumes
         </h2>
         <p className="mt-1 text-xs text-zinc-500">
-          A persistent disk for a GCP instance, mounted at
-          /lambda/nfs/&lt;name&gt; and surviving the box it is attached to.
-          Zonal: it can only attach in its own zone, and GPU capacity varies
-          by zone, so pick the zone you actually launch in. One volume per
-          instance. Unlike a Lambda filesystem it cannot be browsed from here -
-          nothing outside the instance can read a detached disk.
+          A disk for a Google machine. On the machine it is the folder
+          /lambda/nfs/&lt;name&gt;, and it stays when the machine ends. It works
+          only in its own zone, so choose the zone where you will launch. A
+          machine takes one. Its files cannot be listed here: only a machine that
+          has the disk can read it.
         </p>
       </div>
 
@@ -285,8 +284,8 @@ export function VolumesPanel() {
           {creating ? "Creating..." : "Create"}
         </button>
         <p className="pb-1.5 text-xs text-zinc-500">
-          Lowercase letters, digits and dashes; 2-63 characters. Billing
-          starts at creation, by provisioned size, attached or not.
+          Lowercase letters, digits and dashes; 2-63 characters. Google bills
+          the whole size from the moment you create it.
           {priceBasis ? ` ${priceBasis}` : ""}
         </p>
       </form>

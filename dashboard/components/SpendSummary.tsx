@@ -167,7 +167,7 @@ export function SpendSummaryPanel() {
             </dl>
 
             <p className="mt-3 text-xs text-zinc-500">
-              Windows are local to {data.timezone_label}. Burning right now:{" "}
+              Days begin at midnight, {data.timezone_label}. Running now:{" "}
               <span className="font-medium tabular-nums text-zinc-700">
                 {formatMoney(data.live_burn_usd_per_hour)}/hr
               </span>
@@ -209,9 +209,8 @@ export function SpendSummaryPanel() {
 
             {data.lower_bound && (
               <p className="mt-3 text-xs text-zinc-500">
-                These totals are a lower bound: they cover launches Manifold
-                started. Instances launched elsewhere (the Lambda console, the
-                API) have no launch record here and are not counted.
+                Machines that were started outside Manifold, for example in
+                Lambda&rsquo;s own console, are not counted.
               </p>
             )}
 

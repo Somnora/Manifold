@@ -19,6 +19,13 @@ export default function StoragePage() {
   const google = useGoogle();
   return (
     <div className="space-y-4">
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Storage</h1>
+        <p className="mt-0.5 max-w-3xl text-sm text-zinc-500">
+          Files here stay when a GPU machine ends. Storage belongs to one place: only
+          machines that you launch there can use it.
+        </p>
+      </div>
       {lambda === false && (
         <NeedsCloud what="Filesystems whose files one can browse here come from" />
       )}
@@ -199,36 +206,39 @@ function Filesystems() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="block text-xs font-medium text-zinc-600">
-          Filesystem
-          <select
-            className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
-            value={selected}
-            onChange={(e) => setSelected(e.target.value)}
-          >
-            {filesystems.map((f) => (
-              <option key={f.name} value={f.name}>
-                {f.name} ({f.region})
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="block flex-1 text-xs font-medium text-zinc-600">
-          Prefix filter
-          <input
-            className="mt-1 block w-full max-w-sm rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-            placeholder="e.g. models/"
-            value={prefix}
-            onChange={(e) => setPrefix(e.target.value)}
-          />
-        </label>
-        {fs && (
-          <p className="pb-1.5 text-xs text-zinc-500">
-            mounted at {fs.mount_point} on instances
-          </p>
-        )}
-      </div>
+      {!(fsLoaded === "ok" && filesystems.length === 0) && (
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="block text-xs font-medium text-zinc-600">
+            Filesystem
+            <select
+              className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
+              value={selected}
+              onChange={(e) => setSelected(e.target.value)}
+            >
+              {filesystems.map((f) => (
+                <option key={f.name} value={f.name}>
+                  {f.name} ({f.region})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block flex-1 text-xs font-medium text-zinc-600">
+            Only names that begin with
+            <input
+              className="mt-1 block w-full max-w-sm rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+              placeholder="e.g. models/"
+              value={prefix}
+              onChange={(e) => setPrefix(e.target.value)}
+            />
+          </label>
+          {fs && (
+            <p className="pb-1.5 text-xs text-zinc-500">
+              On a machine it is the folder{" "}
+              <span className="font-mono">{fs.mount_point}</span>.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* These pile up by themselves and bill as storage, so they are said
           where storage is looked at. Only a running machine can measure or
@@ -244,120 +254,6 @@ function Filesystems() {
           delete them: in the Files panel of a running machine that has this
           filesystem.
         </p>
-      )}
-
-      <form
-        onSubmit={createFilebase}
-        className="flex flex-wrap items-end gap-3 rounded-lg border border-zinc-200 bg-white p-4"
-      >
-        <label className="block text-xs font-medium text-zinc-600">
-          New filesystem
-          <input
-            className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-            placeholder="e.g. training-data"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-          />
-        </label>
-        <label className="block text-xs font-medium text-zinc-600">
-          Region
-          <select
-            className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
-            value={newRegion}
-            onChange={(e) => setPickedRegion(e.target.value)}
-          >
-            {!regions && <option value="">Loading...</option>}
-            {regions?.map((r) => (
-              <option key={r.code} value={r.code}>
-                {r.name} ({r.code})
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="submit"
-          disabled={creating || !newName.trim() || !newRegion}
-          className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-        >
-          {creating ? "Creating..." : "Create"}
-        </button>
-        <p className="pb-1.5 text-xs text-zinc-500">
-          Creation is free; storage bills by the GB-month actually used.
-          Filesystems are region-locked: create one where you plan to
-          launch.
-        </p>
-        {!regions && regionsError && (
-          <p className="w-full text-xs text-red-700">
-            Lambda&rsquo;s regions could not be loaded: {regionsError}
-          </p>
-        )}
-        {createNote && (
-          <p className="w-full text-xs text-zinc-600">{createNote}</p>
-        )}
-      </form>
-
-      {fs && (
-        <div className="rounded-lg border border-zinc-200 bg-white p-4">
-          {deleteTyped === null ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                onClick={() => {
-                  setDeleteTyped("");
-                  setDeleteNote("");
-                }}
-                disabled={fs.is_in_use}
-                title={
-                  fs.is_in_use
-                    ? "Attached to a running instance; terminate it first"
-                    : `Delete ${fs.name} and everything on it`
-                }
-                className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-40"
-              >
-                Delete {fs.name}...
-              </button>
-              <p className="text-xs text-zinc-500">
-                Deletes the filesystem and every file on it. Permanent; no
-                undo, no rescue.
-                {fs.is_in_use &&
-                  " Unavailable while attached to a running instance."}
-              </p>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="block text-xs font-medium text-red-700">
-                Type {fs.name} to confirm. This deletes everything on it for
-                good.{" "}
-                {fs.bytes_used === null
-                  ? "Lambda does not say how much that is."
-                  : `Lambda counts ${formatBytes(fs.bytes_used)}, and updates that only every few hours.`}
-                {!!fs.saved_copies?.size_bytes &&
-                  ` Files saved from ended machines took ${formatBytes(fs.saved_copies.size_bytes)} here on ${formatDate(fs.saved_copies.measured_at)}.`}
-                <input
-                  autoFocus
-                  className="mt-1 block w-64 rounded border border-red-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-                  value={deleteTyped}
-                  onChange={(e) => setDeleteTyped(e.target.value)}
-                />
-              </label>
-              <button
-                onClick={deleteFilebase}
-                disabled={deleting || deleteTyped !== fs.name}
-                className="rounded bg-red-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-40"
-              >
-                {deleting ? "Deleting..." : "Delete forever"}
-              </button>
-              <button
-                onClick={() => setDeleteTyped(null)}
-                className="rounded border border-zinc-300 px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50"
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {deleteNote && (
-            <p className="mt-2 text-xs text-zinc-600">{deleteNote}</p>
-          )}
-        </div>
       )}
 
       {(error || failure) && (
@@ -392,7 +288,7 @@ function Filesystems() {
         <table className="w-full text-sm">
           <thead className="bg-zinc-50 text-left text-xs uppercase tracking-wide text-zinc-500">
             <tr>
-              <th className="px-4 py-2 font-medium">Key</th>
+              <th className="px-4 py-2 font-medium">File</th>
               <th className="px-4 py-2 font-medium">Size</th>
               <th className="px-4 py-2 font-medium">Modified</th>
               <th className="px-4 py-2" />
@@ -465,7 +361,7 @@ function Filesystems() {
                     : fsLoaded === "error"
                       ? "The filesystem list could not be read, so it is unknown (not necessarily empty)."
                       : filesystems.length === 0
-                        ? "No filesystems yet. Create one above: creation is free."
+                        ? "No filesystems yet. Create one below: that is free."
                         : !known && !failure
                           ? `Loading the files of ${selected}...`
                           : failure
@@ -488,11 +384,124 @@ function Filesystems() {
             {files.length} file{files.length === 1 ? "" : "s"},{" "}
             {formatBytes(totalBytes)} total
             {listing?.onlyFirst !== undefined &&
-              `. These are only the first ${listing.onlyFirst.toLocaleString()} of this filesystem: type a prefix to see others.`}
+              `. These are only the first ${listing.onlyFirst.toLocaleString()} of this filesystem: type how a name begins to see others.`}
           </p>
         ) : (
           <p className="text-xs text-zinc-400">File count unavailable.</p>
         ))}
+
+      <form
+        onSubmit={createFilebase}
+        className="flex flex-wrap items-end gap-3 rounded-lg border border-zinc-200 bg-white p-4"
+      >
+        <label className="block text-xs font-medium text-zinc-600">
+          New filesystem
+          <input
+            className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+            placeholder="e.g. training-data"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+          />
+        </label>
+        <label className="block text-xs font-medium text-zinc-600">
+          Region
+          <select
+            className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
+            value={newRegion}
+            onChange={(e) => setPickedRegion(e.target.value)}
+          >
+            {!regions && <option value="">Loading...</option>}
+            {regions?.map((r) => (
+              <option key={r.code} value={r.code}>
+                {r.name} ({r.code})
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="submit"
+          disabled={creating || !newName.trim() || !newRegion}
+          className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+        >
+          {creating ? "Creating..." : "Create"}
+        </button>
+        <p className="pb-1.5 text-xs text-zinc-500">
+          Creating one is free. You pay by the month for what is stored in it.
+          Choose the region where you will launch.
+        </p>
+        {!regions && regionsError && (
+          <p className="w-full text-xs text-red-700">
+            Lambda&rsquo;s regions could not be loaded: {regionsError}
+          </p>
+        )}
+        {createNote && (
+          <p className="w-full text-xs text-zinc-600">{createNote}</p>
+        )}
+      </form>
+
+      {fs && (
+        <div className="rounded-lg border border-zinc-200 bg-white p-4">
+          {deleteTyped === null ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => {
+                  setDeleteTyped("");
+                  setDeleteNote("");
+                }}
+                disabled={fs.is_in_use}
+                title={
+                  fs.is_in_use
+                    ? "Attached to a running instance; terminate it first"
+                    : `Delete ${fs.name} and everything on it`
+                }
+                className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-40"
+              >
+                Delete {fs.name}...
+              </button>
+              <p className="text-xs text-zinc-500">
+                Deletes the filesystem and every file on it. They cannot
+                be brought back.
+                {fs.is_in_use &&
+                  " Unavailable while attached to a running instance."}
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="block text-xs font-medium text-red-700">
+                Type {fs.name} to confirm. This deletes everything on it for
+                good.{" "}
+                {fs.bytes_used === null
+                  ? "Lambda does not say how much that is."
+                  : `Lambda counts ${formatBytes(fs.bytes_used)}, and updates that only every few hours.`}
+                {!!fs.saved_copies?.size_bytes &&
+                  ` Files saved from ended machines took ${formatBytes(fs.saved_copies.size_bytes)} here on ${formatDate(fs.saved_copies.measured_at)}.`}
+                <input
+                  autoFocus
+                  className="mt-1 block w-64 rounded border border-red-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+                  value={deleteTyped}
+                  onChange={(e) => setDeleteTyped(e.target.value)}
+                />
+              </label>
+              <button
+                onClick={deleteFilebase}
+                disabled={deleting || deleteTyped !== fs.name}
+                className="rounded bg-red-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-40"
+              >
+                {deleting ? "Deleting..." : "Delete forever"}
+              </button>
+              <button
+                onClick={() => setDeleteTyped(null)}
+                className="rounded border border-zinc-300 px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+          {deleteNote && (
+            <p className="mt-2 text-xs text-zinc-600">{deleteNote}</p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

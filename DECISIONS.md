@@ -24631,3 +24631,18 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   its pictures chooses a job first, because none is chosen by itself now.
 - **Not chosen:** titles in the audit log, in logs and in what agents get. There
   the template's name is what somebody can type.
+
+## 2026-12-29 - Phase 470: storage and costs in plain words
+
+- **What:** the Storage page says first what storage is for, then shows the
+  files; making a filesystem and deleting one come after them. Before, two forms
+  stood between the choice of a filesystem and its files, the red one last.
+  Without a filesystem there is nothing to choose, so only the form is there.
+  "Prefix filter", "Key", "zonal" and "GB-month" are said in words.
+- **Two bounds at once:** the cost page called its totals a lower bound (machines
+  started elsewhere are missing) and, in the next sentence, an upper bound (a
+  cloud bills less for a machine than its time since the launch). Both are true,
+  of different things. It says now what is not counted, and why the cloud may
+  bill less for what is.
+- **Not chosen:** taking the fields `lower_bound` and `disclaimer` out of
+  `GET /spend`: agents read them.
