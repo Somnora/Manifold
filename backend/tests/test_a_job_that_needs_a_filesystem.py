@@ -46,7 +46,7 @@ def test_it_waits_while_that_one_is_starting(client, mock_client, monkeypatch):
     dispatcher._pick_dispatchable()
     now = client.get(f"/tasks/{task['id']}").json()
     assert now["status"] == "queued"
-    assert "gpu_1x_a10 has no filesystem" in now["waiting_reason"]
+    assert "a10-1 has no filesystem" in now["waiting_reason"]
     # That one never came up: said at once, and not after a wait without an end.
     client.app.state.orchestrator.db.update_launch(started, status="failed")
     assert "launched without a filesystem" in wait_task(client, task["id"], ("failed",))["error"]

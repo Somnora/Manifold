@@ -90,7 +90,7 @@ async def test_a_launch_that_broke_says_that_its_machine_may_run(
         "internal error: a bug; its machine may still be running and cost money: "
         "terminate it if you do not want it.")
     [(kind, title, body)] = bell
-    assert (kind, title) == ("setup_incomplete", "gpu_1x_a10 is not ready to use")
+    assert (kind, title) == ("setup_incomplete", "a10-1 is not ready to use")
     assert body == "Internal error: a bug. It costs money until it is ended."
 
 

@@ -22,13 +22,13 @@ def another(db, status="active", kind="gpu_1x_a10"):
 
 def test_a_name_that_the_user_gave_counts_first(client, machine):
     db = client.app.state.orchestrator.db
-    assert db.machine_name(machine) == "gpu_1x_a10"
+    assert db.machine_name(machine) == "a10-1"
     client.post(f"/instances/{machine}/name", json={"name": "trainer"})
     another(db)
     assert db.machine_name(machine) == "trainer"
 
 
-@pytest.mark.parametrize("given, called", [("nightly", "nightly"), (" ", "gpu_1x_a10")])
+@pytest.mark.parametrize("given, called", [("nightly", "nightly"), (" ", "a10-1")])
 def test_a_name_from_the_launch_counts_too(client, given, called):
     """31 of 70 launches had one, and the bell said the type (Phase 489)."""
     db = client.app.state.orchestrator.db
@@ -52,7 +52,9 @@ async def test_the_machines_of_a_cluster_say_which(tmp_path):
 
 
 def test_two_of_one_type_are_told_apart(client, machine):
+    """Those that ran before every machine got a name (Phase 539)."""
     db = client.app.state.orchestrator.db
+    db.set_instance_name(machine, "")
     another(db, status="terminated")
     another(db, kind="gpu_8x_h100")
     assert db.machine_name(machine) == "gpu_1x_a10"

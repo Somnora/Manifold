@@ -62,6 +62,7 @@ from pathlib import Path
 from random import Random
 
 from .lambda_api import DEFAULT_MOCK_TYPES, InstanceInfo
+from .machine_names import gpu_of, short_gpu
 
 # Every seeded launch id starts with this. Fixture data has to be findable
 # by grep, not just by knowing which rows you put there.
@@ -290,6 +291,11 @@ def _write(db, launch_id: str, row: _Row) -> None:
         # the spend page has to say "unknown" instead of guessing.
         fields["hourly_rate_cents"] = None
     db.update_launch(launch_id, **fields)
+    if row.with_instance:
+        launch = db.get_launch(launch_id)
+        kind = launch["launched_type"] or launch["requested_type"]
+        db.name_machine(_instance_id(launch_id),
+                        short_gpu(gpu_of(DEFAULT_MOCK_TYPES[kind]), kind))
 
     db.record_audit(AUDIT_ACTOR, AUDIT_ACTION, _audit_detail(launch_id, row))
 

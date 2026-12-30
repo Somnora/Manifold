@@ -265,12 +265,12 @@ export function InstanceCard({
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   maxLength={64}
-                  placeholder={instance.name || instance.id}
                   className="rounded border border-zinc-300 bg-white px-2 py-0.5 text-sm font-medium"
                 />
                 <button
                   type="submit"
-                  className="rounded bg-zinc-900 px-2 py-0.5 text-xs font-medium text-white hover:bg-zinc-700"
+                  disabled={!newName.trim()}
+                  className="rounded bg-zinc-900 px-2 py-0.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
                 >
                   Save
                 </button>
@@ -288,14 +288,23 @@ export function InstanceCard({
                   <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 border border-zinc-200 tracking-wider">
                     {cloudName(instance.provider ?? "lambda")}
                   </span>
-                  <h3 className="min-w-0 break-words font-medium">{instance.name || instance.id}</h3>
+                  <h3
+                    className="min-w-0 break-words font-medium"
+                    title={
+                      instance.cloud_name && instance.cloud_name !== instance.name
+                        ? `${cloudName(instance.provider ?? "lambda")} calls it ${instance.cloud_name}`
+                        : undefined
+                    }
+                  >
+                    {instance.name || instance.id}
+                  </h3>
                 </div>
                 <button
                   onClick={() => {
                     setNewName(instance.name || "");
                     setRenaming(true);
                   }}
-                  title="Rename this machine (display name; empty restores Lambda's)"
+                  title="Give this machine another name, here in Manifold"
                   className="text-xs text-zinc-400 hover:text-zinc-700"
                 >
                   rename

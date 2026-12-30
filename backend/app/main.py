@@ -3538,7 +3538,7 @@ def create_app(
     async def rename_instance(instance_id: str, req: RenameRequest):
         """Set the display name Manifold shows for this instance. Lambda
         fixes the real name at launch, so this is a local overlay; an empty
-        name restores Lambda's."""
+        name is the one it has at its cloud."""
         db.set_instance_name(instance_id, req.name.strip())
         db.record_audit(current_principal(), "instance_renamed",
                         f"{instance_id} -> {req.name.strip()!r}")

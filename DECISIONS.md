@@ -25925,3 +25925,23 @@ use: the next click would launch a machine whose files are lost.
 running, the form still said "0 of 1 in use" and offered its volume. After the
 machine had ended the question before the deletion said "no machine was seen
 using it": the disk is looked at every two minutes, and the job took one.
+
+## 2026-12-30 - Phase 539: a machine that nobody named is called by its GPU and a number
+
+**Decided:** When the id of a new machine is known and nobody gave it a name,
+Manifold calls it "a10-1", "a10-2", "8xa100-1". That is stored like a name that
+a person gives on the card, so every place that names a machine says the same.
+The number is the one after the highest there ever was. `GET /instances` has
+`cloud_name` as well, and the card shows it on its heading. An empty name can
+be sent to `POST /instances/{id}/name` as before; the page asks for one.
+
+**Alternatives:** The same name at the cloud: a launch whose answer got lost is
+found by `manifold-<launch id>`, and two launches could ask for one number at
+the same time. The lowest free number: "a10-1" in yesterday's bell would be
+another machine than the one that runs today. Counting the launches when a name
+is shown, without storing it: a launch that fell back to another GPU would
+rename the ones after it.
+
+**Why:** One machine was "manifold-a9ee8bdacbe7" on its card and in the list of
+a job's form, and "gpu_1x_a10" in the bell. Neither can be said aloud, and with
+two machines nobody could tell which one the bell meant.

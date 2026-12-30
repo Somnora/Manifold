@@ -103,7 +103,7 @@ def test_scratch_only_jobs_need_a_filesystem(client):
     # "no filesystem recorded" was correct behaviour wearing an opaque
     # message, found live at the 2026-08-15 GCE gate.
     assert (task["error"] or "").startswith(
-        "gpu_1x_a10 was launched without a filesystem, and this job keeps its files on one. ")
+        "a10-1 was launched without a filesystem, and this job keeps its files on one. ")
     assert "Launch a machine with a filesystem" in task["error"]
 
 

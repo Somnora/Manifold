@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from .machine_names import next_name
 from .redact import without_known_keys
 
 # What this database, and the JSON every answer is written in, can hold.
@@ -3731,6 +3732,16 @@ class Database:
                 "DELETE FROM instance_names WHERE instance_id = ?",
                 (instance_id,),
             )
+
+    def name_machine(self, instance_id: str, short: str) -> None:
+        """Call a machine by its GPU and a number, when nobody named it."""
+        launch = self.find_launch_by_instance(instance_id) or {}
+        names = self.instance_names()
+        if launch.get("name") or instance_id in names:
+            return
+        given = self._execute("SELECT name FROM launches WHERE name IS NOT NULL").fetchall()
+        self.set_instance_name(
+            instance_id, next_name(short, [*names.values(), *(r["name"] for r in given)]))
 
     def instance_names(self) -> dict[str, str]:
         rows = self._execute("SELECT * FROM instance_names").fetchall()

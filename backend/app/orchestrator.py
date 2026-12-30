@@ -56,6 +56,7 @@ from . import engine_options
 from .auth import current_principal
 from .awake import Awake
 from .cloud_listing import ANSWER_SECONDS, CloudListing
+from .machine_names import gpu_of, short_gpu
 from . import mesh_stage
 from . import templates as templates_mod
 from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, SETUP_STEP_PROBE,
@@ -421,6 +422,8 @@ class LaunchPlan:
     # (they exist, they are in `region`, no duplicates). Only the provider
     # call reads them; every other step still means the primary.
     extra_filesystems: list[str] = field(default_factory=list)
+    # The GPU of each candidate in words, for the machine's name.
+    gpus: dict[str, str] = field(default_factory=dict)
     # Phase 118: set only for a node of a cluster with MORE than one node.
     # The boot script then puts the host firewall in first (admitting sshd
     # and this UDP port from the public network), and a tailscale mesh
@@ -459,6 +462,7 @@ class LaunchAdmission:
     bootstrap: str
     added_count: int
     capacity_warnings: list[str]
+    gpus: dict[str, str] = field(default_factory=dict)      # of each candidate
 
 
 @dataclass
@@ -1821,6 +1825,7 @@ class Orchestrator:
             bootstrap=bootstrap,
             added_count=added_count,
             capacity_warnings=capacity_warnings,
+            gpus={t: gpu_of(types[t]) for t in candidates},
         )
 
     @staticmethod
@@ -1912,6 +1917,7 @@ class Orchestrator:
             name=name,
             provider=admission.provider,
             extra_filesystems=list(admission.extra_filesystems),
+            gpus=dict(admission.gpus),
         )
 
     def _commit_launch(self, admission: "LaunchAdmission", *,
@@ -5821,7 +5827,10 @@ class Orchestrator:
             # 2026-08-15 GCE gate had to infer it from the id shape.
             "provider": ((launch.get("provider") if launch else None)
                          or getattr(inst, "provider", None) or "lambda"),
-            "name": aliases.get(inst.id) or inst.name,
+            "name": (aliases.get(inst.id) or (launch or {}).get("name")
+                     or inst.name),
+            # What its cloud calls it, for whoever looks into its console.
+            "cloud_name": inst.name,
             "status": inst.status,
             "ip": inst.ip,
             "region": inst.region,
@@ -6295,6 +6304,8 @@ class Orchestrator:
                 # resolved_at bounds the cost and terminated_at stays empty.
                 fields["resolved_at"] = utcnow()
             self.db.update_launch(launch["id"], **fields)
+            self.db.name_machine(inst.id, short_gpu(
+                getattr(inst, "gpu_description", ""), fields["launched_type"]))
             self._ambiguous_creates.pop(launch["id"], None)
             self.db.record_audit(
                 "backend", "unconfirmed_create_found",
@@ -6638,6 +6649,8 @@ class Orchestrator:
                     # no reader ever sees the row with neither.
                     **_NO_CREATE_PENDING,
                 )
+                self.db.name_machine(instance_id, short_gpu(
+                    plan.gpus.get(candidate, ""), candidate))
                 return instance_id, candidate
             # A list that does not say what is in stock is read once.
             if types is None or self._in_stock(plan, types) is not None:

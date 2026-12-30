@@ -432,6 +432,7 @@ export type Instance = {
   id: string;
   provider?: string;
   name: string;
+  cloud_name?: string; // what its cloud calls it, in its console
   status: string;
   ip: string | null;
   region: string;
