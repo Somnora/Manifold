@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { api, type PolicyDoc, type PolicyRules } from "@/lib/api";
+import { api, type PolicyRules } from "@/lib/api";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { GuideLink } from "@/components/GuideLink";
 
 // The launch policy as ENFORCED right now (Phase 82). Deliberately
@@ -9,13 +9,15 @@ import { GuideLink } from "@/components/GuideLink";
 // so every change is a reviewable commit, not a click. This card only
 // answers "what will the orchestrator refuse, and under which file".
 export function PolicyCard() {
-  const [doc, setDoc] = useState<PolicyDoc | null>(null);
+  const { data: doc, error } = usePolling(() => api.policy(), ONCE);
 
-  useEffect(() => {
-    api.policy().then(setDoc).catch(() => {});
-  }, []);
-
-  if (!doc) return null;
+  if (!doc) {
+    return error ? (
+      <p className="rounded-lg border border-zinc-200 bg-white p-5 text-xs text-zinc-500">
+        The launch policy could not be loaded: {error}
+      </p>
+    ) : null;
+  }
 
   return (
     <div className="rounded-lg border border-zinc-200 bg-white p-5">

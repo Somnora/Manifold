@@ -124,7 +124,7 @@ ok((await form.getByLabel(/^Model/).inputValue()) === FILE, "and can be tried ag
 await page.keyboard.press("Escape");
 
 // 5. Delete it.
-await page.getByRole("button", { name: "On this computer" }).click();
+await page.getByRole("button", { name: "On this computer", exact: true }).click();
 await mine.getByRole("button", { name: "Delete" }).click();
 ok((await form.innerText()).includes(FILE) && sent.at(-1)[0] !== "DELETE",
    "deleting asks first");

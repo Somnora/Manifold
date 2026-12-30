@@ -27,6 +27,13 @@ import { useTerminalDock } from "@/components/TerminalDock";
 
 const NO_TYPES: Record<string, InstanceTypeInfo> = {};
 const MESH: Record<string, string> = { wireguard: "WireGuard", tailscale: "Tailscale" };
+const STATE: Record<string, string> = {
+  provisioning: "starting",
+  booting: "starting",
+  active: "running",
+  degraded: "not working fully",
+  terminated: "ended",
+};
 const NETWORK: Record<string, string> = {
   ready: "connected",
   configuring: "being connected",
@@ -175,7 +182,7 @@ export function ClusterPanel() {
           clusterId,
           filesUnsaved: left.some((r) => r.outcome === "blocked"),
           homeFiles: false,
-          errors: errors.length ? errors : ["A node could not be terminated safely."],
+          errors: errors.length ? errors : ["A machine could not be ended safely."],
         });
       }
       refresh();
@@ -240,7 +247,10 @@ export function ClusterPanel() {
         </div>
         {lambda !== false && (
           <button
-            onClick={() => setShowLaunchModal(true)}
+            onClick={() => {
+              setFormErr("");
+              setShowLaunchModal(true);
+            }}
             className="shrink-0 rounded border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
           >
             + Launch Workspace
@@ -253,7 +263,7 @@ export function ClusterPanel() {
 
       {error && (
         <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-          Failed to load GPU workspaces: {error}
+          The workspaces could not be loaded: {error}
         </div>
       )}
 
@@ -317,7 +327,7 @@ export function ClusterPanel() {
                   }`}>
                     {c.status === "active" && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
                     {c.status === "provisioning" && <RefreshCw className="w-3 h-3 animate-spin" />}
-                    {c.status.toUpperCase()}
+                    {STATE[c.status] ?? c.status}
                   </span>
                 </div>
 
@@ -325,7 +335,7 @@ export function ClusterPanel() {
                   <div className="flex items-center gap-1.5 bg-white px-2 py-1 rounded-md border border-zinc-200">
                     <Cpu className="w-3.5 h-3.5 text-zinc-400" />
                     <span>
-                      {c.node_count === 1 ? "1 node" : `${c.node_count} nodes`}
+                      {c.node_count === 1 ? "1 machine" : `${c.node_count} machines`}
                       {" · "}<strong className="text-zinc-700">{c.gpu_type}</strong>
                     </span>
                   </div>
@@ -335,7 +345,7 @@ export function ClusterPanel() {
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Database className="w-3.5 h-3.5 text-zinc-400" />
-                    <span><strong className="text-zinc-700">{c.filesystem}</strong></span>
+                    <span><strong className="text-zinc-700">{c.filesystem || "no filesystem"}</strong></span>
                   </div>
                   {c.head_ip && (
                     <div className="flex items-center gap-1.5">
@@ -376,16 +386,16 @@ export function ClusterPanel() {
                     <button
                       onClick={() => dockInstance(headRealId(c)!, c.name || c.id)}
                       className="flex items-center gap-1.5 rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 transition-colors"
-                      title="Open SSH terminal to the workspace node"
+                      title="Open a terminal on its first machine"
                     >
                       <Terminal className="w-3.5 h-3.5" />
-                      SSH Node
+                      Terminal
                     </button>
                   )}
                   {c.status === "provisioning" && !headRealId(c) && (
                     <span
                       className="flex items-center gap-1.5 rounded border border-zinc-200 px-2.5 py-1 text-xs text-zinc-400"
-                      title="The machine is still starting. SSH works once it is up."
+                      title="The machine is still starting. The terminal works once it is up."
                     >
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                       Starting...
@@ -398,7 +408,7 @@ export function ClusterPanel() {
                       title="Serve one model with all of these machines together"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      Serve Model
+                      Serve a model
                     </button>
                   )}
                   <button
@@ -410,7 +420,7 @@ export function ClusterPanel() {
                     }`}
                   >
                     <Network className="w-3.5 h-3.5" />
-                    {selectedCluster?.id === c.id ? "Hide Nodes" : "Nodes"}
+                    {selectedCluster?.id === c.id ? "Hide machines" : "Machines"}
                   </button>
                   {c.status !== "terminated" && (
                     <button
@@ -441,27 +451,25 @@ export function ClusterPanel() {
                     ? "Kept running: some files could not be saved"
                     : termBlocked.homeFiles
                     ? "Still running: files in the home folder would be deleted"
-                    : "Not finished: some nodes are not known to be down"}
+                    : "Not finished: nobody knows whether every machine is off"}
                 </p>
                 <p className="mt-1 text-xs text-amber-800">
                   {termBlocked.filesUnsaved ? (
                     <>
-                      Manifold tried to save each workspace node&apos;s scratch files
-                      before shutting it down and could not. It is still billing,
-                      because losing these files is permanent and an extra billing
-                      hour is not.
+                      Manifold tried to save the scratch files of each machine
+                      before ending it and could not. It still costs money,
+                      because lost files are lost for good and one more hour is not.
                     </>
                   ) : termBlocked.homeFiles ? (
                     <>
                       Manifold does not save the home folder. To keep something,
-                      move it to /workspace/ephemeral on the same node and
-                      terminate again. Every node is still running and billing.
+                      move it to /workspace/ephemeral on the same machine and
+                      terminate again. Every machine is still running and costs money.
                     </>
                   ) : (
                     <>
-                      Manifold could not confirm that every node is down. Each line
-                      below says why and what to do next. No node was held back by
-                      unsaved files, so forcing would change nothing.
+                      Manifold could not confirm that every machine is off. Each line
+                      below says why and what to do next.
                     </>
                   )}
                 </p>
@@ -579,8 +587,9 @@ export function ClusterPanel() {
 
               <form onSubmit={handleLaunch} className="space-y-4 text-sm">
                 <div>
-                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Name</label>
+                  <label htmlFor="ws-name" className="block text-zinc-500 mb-1.5 text-xs font-medium">Name</label>
                   <input
+                    id="ws-name"
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -591,8 +600,9 @@ export function ClusterPanel() {
                 </div>
 
                 <div>
-                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">GPU</label>
+                  <label htmlFor="ws-gpu" className="block text-zinc-500 mb-1.5 text-xs font-medium">GPU</label>
                   <select
+                    id="ws-gpu"
                     value={gpuType}
                     disabled={!offer}
                     onChange={(e) => setPickedType(e.target.value)}
@@ -611,8 +621,9 @@ export function ClusterPanel() {
                 </div>
 
                 <div>
-                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Region</label>
+                  <label htmlFor="ws-region" className="block text-zinc-500 mb-1.5 text-xs font-medium">Region</label>
                   <select
+                    id="ws-region"
                     value={region}
                     disabled={!offer}
                     onChange={(e) => setPickedRegion(e.target.value)}
@@ -627,8 +638,9 @@ export function ClusterPanel() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Machines</label>
+                    <label htmlFor="ws-machines" className="block text-zinc-500 mb-1.5 text-xs font-medium">Machines</label>
                     <select
+                    id="ws-machines"
                       value={nodeCount}
                       onChange={(e) => setNodeCount(Number(e.target.value))}
                       className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
@@ -642,8 +654,9 @@ export function ClusterPanel() {
                   </div>
                   {nodeCount > 1 && (
                     <div>
-                      <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Connected by</label>
+                      <label htmlFor="ws-network" className="block text-zinc-500 mb-1.5 text-xs font-medium">Connected by</label>
                       <select
+                    id="ws-network"
                         value={meshMode}
                         onChange={(e) =>
                           setMeshMode(e.target.value as "" | "wireguard" | "tailscale")
@@ -659,8 +672,9 @@ export function ClusterPanel() {
                 </div>
 
                 <div>
-                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Filesystem</label>
+                  <label htmlFor="ws-filesystem" className="block text-zinc-500 mb-1.5 text-xs font-medium">Filesystem</label>
                   <select
+                    id="ws-filesystem"
                     value={filesystem}
                     disabled={!offer}
                     onChange={(e) => setPickedStorage(e.target.value)}
@@ -754,7 +768,7 @@ function EndedWorkspaces({ clusters }: { clusters: Cluster[] }) {
         {clusters.map((c) => (
           <li key={c.id}>
             <span className="font-medium text-zinc-700">{c.name || c.id}</span>
-            {` · ${c.node_count === 1 ? "1 node" : `${c.node_count} nodes`} ${c.gpu_type} in ${c.region}`}
+            {` · ${c.node_count === 1 ? "1 machine" : `${c.node_count} machines`} ${c.gpu_type} in ${c.region}`}
             {c.terminated_at && ` · ended ${new Date(c.terminated_at).toLocaleString()}`}
           </li>
         ))}
@@ -878,7 +892,7 @@ function ClusterMeshDetail({
                     </div>
                     <div>
                       <div className="font-mono text-zinc-900 text-xs flex items-center gap-2">
-                        {node.role.toUpperCase()} #{node.node_index}
+                        {node.role === "head" ? "First machine" : `Machine ${node.node_index + 1}`}
                         <span
                           className={`text-[9px] px-1.5 py-0.5 rounded-sm ${
                             node.status === "active"
@@ -886,7 +900,7 @@ function ClusterMeshDetail({
                               : "bg-zinc-100 text-zinc-600"
                           }`}
                         >
-                          {node.status}
+                          {STATE[node.status] ?? node.status}
                         </span>
                         {mNode?.mesh_state && (
                           <span className="text-[9px] px-1.5 py-0.5 rounded-sm bg-sky-50 text-sky-700">
@@ -949,7 +963,7 @@ function ServeOnClusterModal({
   onQueued: (message: string) => void;
 }) {
   const [modelId, setModelId] = useState("Qwen/Qwen2.5-72B-Instruct");
-  const [purpose, setPurpose] = useState("Multi-node agent inference");
+  const [purpose, setPurpose] = useState("A model for agents");
   const [engine, setEngine] = useState<"auto" | "vllm" | "sglang">("auto");
   const [targetContext, setTargetContext] = useState("65536");
   const [busy, setBusy] = useState(false);
@@ -969,7 +983,7 @@ function ServeOnClusterModal({
       });
       const groupId = typeof res.group_id === "string" ? res.group_id : "";
       onQueued(
-        `Queued ${modelName(modelId)} across ${cluster.node_count} nodes of ${cluster.name || cluster.id}${groupId ? ` (group ${groupId})` : ""}.`,
+        `Queued ${modelName(modelId)} on the ${cluster.node_count} machines of ${cluster.name || cluster.id}${groupId ? ` (group ${groupId})` : ""}.`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -985,10 +999,10 @@ function ServeOnClusterModal({
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 id="serve-cluster-title" className="text-base font-semibold text-zinc-900">
-              Serve Model on Cluster
+              Serve a model on this workspace
             </h3>
             <p className="mt-0.5 text-xs text-zinc-500">
-              {cluster.name || cluster.id} · {cluster.node_count} nodes ({cluster.gpu_type})
+              {cluster.name || cluster.id} · {cluster.node_count} machines ({cluster.gpu_type})
             </p>
           </div>
           <button
@@ -1002,10 +1016,11 @@ function ServeOnClusterModal({
 
         <form onSubmit={submit} className="mt-4 space-y-3 text-sm">
           <div>
-            <label className="block text-xs font-medium text-zinc-600">
+            <label htmlFor="serve-model" className="block text-xs font-medium text-zinc-600">
               Model: its name or link on Hugging Face
             </label>
             <input
+              id="serve-model"
               type="text"
               value={modelId}
               onChange={(e) => setModelId(nameFromLink(e.target.value))}
@@ -1015,40 +1030,43 @@ function ServeOnClusterModal({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-zinc-600">
-              Purpose
+            <label htmlFor="serve-purpose" className="block text-xs font-medium text-zinc-600">
+              What it is for
             </label>
             <input
+              id="serve-purpose"
               type="text"
               value={purpose}
               onChange={(e) => setPurpose(e.target.value)}
               required
               className="mt-1 w-full rounded border border-zinc-300 px-2.5 py-1.5 text-xs"
-              placeholder="What this deployment is for"
+              placeholder="A few words for the log"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-zinc-600">
+              <label htmlFor="serve-engine" className="block text-xs font-medium text-zinc-600">
                 Engine
               </label>
               <select
+              id="serve-engine"
                 value={engine}
                 onChange={(e) =>
                   setEngine(e.target.value as "auto" | "vllm" | "sglang")
                 }
                 className="mt-1 w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-xs"
               >
-                <option value="auto">Auto (compiler chooses)</option>
-                <option value="vllm">vLLM (TP × PP)</option>
-                <option value="sglang">SGLang (RadixAttention)</option>
+                <option value="auto">Chosen by Manifold</option>
+                <option value="vllm">vLLM</option>
+                <option value="sglang">SGLang</option>
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-zinc-600">
-                Target Context
+              <label htmlFor="serve-context" className="block text-xs font-medium text-zinc-600">
+                Text it can read, in tokens
               </label>
               <input
+              id="serve-context"
                 type="number"
                 min={1024}
                 max={1048576}
@@ -1079,7 +1097,7 @@ function ServeOnClusterModal({
               disabled={busy || !modelId.trim() || !purpose.trim()}
               className="rounded bg-zinc-900 px-4 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
             >
-              {busy ? "Planning & queueing..." : "Serve Across Cluster"}
+              {busy ? "Queueing..." : "Serve it"}
             </button>
           </div>
         </form>

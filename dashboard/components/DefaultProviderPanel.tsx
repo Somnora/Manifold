@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, ApiError, type Preferences } from "@/lib/api";
 import { cloudName } from "@/lib/format";
+import { ONCE, usePolling } from "@/lib/usePolling";
 
 // The account's default cloud (Phase 102): where a launch goes when nobody
 // names a provider. Agents over MCP, the bridge, and the launch form on
@@ -24,22 +25,12 @@ export function DefaultProviderPanel({
   gcpConfigured?: boolean;
   shadeformConfigured?: boolean;
 }) {
-  const [prefs, setPrefs] = useState<Preferences | null>(null);
-  const [providers, setProviders] = useState<string[]>([]);
+  const { data, error: loadError } = usePolling(() => api.preferences(), ONCE);
+  const [changed, setChanged] = useState<Preferences | null>(null);
+  const prefs = changed ?? data?.preferences;
+  const providers = data?.registered_providers ?? [];
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    api
-      .preferences()
-      .then((r) => {
-        setPrefs(r.preferences);
-        setProviders(r.registered_providers);
-      })
-      .catch((err) =>
-        setError(err instanceof ApiError ? err.message : String(err)),
-      );
-  }, []);
 
   async function choose(name: string) {
     if (!prefs || name === prefs.providers.default_provider) return;
@@ -48,7 +39,7 @@ export function DefaultProviderPanel({
       const updated = await api.updatePreferences({
         providers: { default_provider: name },
       });
-      setPrefs(updated);
+      setChanged(updated);
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
     } catch (err) {
@@ -68,7 +59,7 @@ export function DefaultProviderPanel({
   if (!prefs) {
     return (
       <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-500">
-        {error || "Loading..."}
+        {loadError ? `The default cloud could not be loaded: ${loadError}` : "Loading..."}
       </section>
     );
   }

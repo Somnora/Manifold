@@ -267,6 +267,13 @@ const which = serversDialog.getByLabel("Server");
 ok(String(await which.locator("option").evaluateAll((o) => o.map((x) => x.value))) === "8080,8081",
    "an adapter can go to those that take one");
 await which.selectOption("8081");
+// The chosen server stopped answering, and the adapter went to the first one.
+machine.servers[1].ready = false;
+await which.locator('option[value="8081"]', { hasText: "does not answer now" }).waitFor({ state: "attached", timeout: 9000 });
+ok(await which.inputValue() === "8081"
+   && await serversDialog.getByRole("button", { name: "Load adapter" }).isDisabled(),
+   "a server that was chosen stays chosen while it does not answer");
+machine.servers[1].ready = true;
 await serversDialog.getByLabel("Name of the adapter").fill("new-lora");
 await serversDialog.getByLabel("Path of the adapter").fill("/data/outputs/new-lora");
 await serversDialog.getByRole("button", { name: "Load adapter" }).click();

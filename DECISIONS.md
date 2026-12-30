@@ -25551,3 +25551,26 @@ for a limit that is over: a launch refuses a limit that is too short as well, an
 is there. A tool for agents to change limits: they set them at the launch, and a limit is
 there to end what an agent forgot.
 
+## 2026-12-30 - Phase 517: one click does one thing, and a failed question is no answer
+
+**Found by reading the pages again:**
+- Two clicks on "Watch" made two watches, and with "Launch it at once" two machines. The same
+  for a copy of a session and a run record.
+- The window for LoRA adapters fell back to the first server when the chosen one did not
+  answer, and loaded the adapter there.
+- "No model is being served here" stood in the chat before anybody had asked, and "The GPU
+  was not measured during this launch" when the question had failed.
+- The launch policy, the default cloud, the models to start with and the guide for a first
+  start were asked for once. After one failed request they were missing for good.
+- Why a launch failed stood only in the tooltip of its row in Activity. Cancelling an
+  Autopilot run said nothing when it did not work, while the run went on.
+- After the last filesystem was deleted, the sentence that says so was gone as well.
+
+**Decided:** A button that makes something is disabled until the answer is there. What is asked
+once uses `usePolling(..., ONCE)`, which asks until there is an answer. A server that was chosen
+stays chosen, as models (515) and machines (512) do.
+
+**Alternatives:** The same request name for a second click, as launches have (426): right for a
+lost answer, but two watches for the same GPU can be meant. Hiding what could not be loaded:
+an absent policy card reads like "there is no policy".
+

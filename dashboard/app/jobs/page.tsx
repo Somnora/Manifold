@@ -9,7 +9,6 @@ import {
   downloadRunCapsule,
   type Instance,
   type ModelFit,
-  type ModelPreset,
   type ModelStatus,
   type Task,
   type Template,
@@ -20,7 +19,7 @@ import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { ModalPortal } from "@/components/ModalPortal";
 import { endAnyway } from "@/lib/endAnyway";
 import { useUsualCloud } from "@/lib/useClouds";
-import { usePolling } from "@/lib/usePolling";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ParameterForm } from "@/components/ParameterForm";
@@ -59,7 +58,7 @@ export default function JobsPage() {
   const router = useRouter();
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateErrors, setTemplateErrors] = useState<Record<string, string>>({});
-  const [presets, setPresets] = useState<ModelPreset[]>([]);
+  const { data: presets } = usePolling(() => api.modelPresets(), ONCE);
   const [selected, setSelected] = useState("");
   // `at`: a preset that is clicked a second time is filled in again.
   const [seed, setSeed] = useState<{ model_id: string; parameters?: Record<string, unknown>; at: number } | null>(null);
@@ -189,7 +188,6 @@ export default function JobsPage() {
 
   useEffect(() => {
     loadTemplates();
-    api.modelPresets().then(setPresets).catch(() => {});
   }, []);
 
   const template = templates.find((t) => t.name === selected);
@@ -556,7 +554,7 @@ export default function JobsPage() {
                 ))}
               </div>
 
-              {isVllm && presets.length > 0 && (
+              {isVllm && presets && presets.length > 0 && (
                 <div className="mb-4 rounded border border-zinc-100 bg-zinc-50 p-2.5">
                   <p className="mb-2 text-xs font-medium text-zinc-600">
                     Models to start with (a click fills in the form, and none

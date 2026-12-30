@@ -14,7 +14,8 @@ import {
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
-import { formatDate } from "@/lib/format";
+import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { cloudName, formatDate } from "@/lib/format";
 import { useLambda } from "@/lib/useClouds";
 
 const NOTHING: [Record<string, InstanceTypeInfo>, Filesystem[], Region[]] = [{}, [], []];
@@ -39,7 +40,15 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
   const [pickedStorage, setPickedStorage] = useState("");
   const [error, setError] = useState("");
 
-  const { data, refresh } = usePolling(() => api.watches(), 5000);
+  const {
+    data,
+    refresh,
+    error: listError,
+    stale,
+    lastSuccess,
+  } = usePolling(() => api.watches(), 5000);
+  // Two clicks made two watches, and with auto-launch two machines.
+  const [busy, setBusy] = useState(false);
   const watches = (data?.watches ?? []).filter(
     (w) => w.status !== "cancelled",
   );
@@ -93,6 +102,7 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
   async function create(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    setBusy(true);
     try {
       await api.createWatch({
         // The cloud every option on this form was read from.
@@ -102,13 +112,16 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
         filesystem: autoLaunch ? filesystem : undefined,
         auto_launch: autoLaunch,
       });
-      refresh();
+      await refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   }
 
   async function cancel(id: string) {
+    setError("");
     try {
       await api.cancelWatch(id);
       refresh();
@@ -185,7 +198,7 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
             checked={autoLaunch}
             onChange={(e) => setAutoLaunch(e.target.checked)}
           />
-          auto-launch
+          Launch it at once
         </label>
         {autoLaunch && (
           <label className="block text-xs font-medium text-zinc-600">
@@ -208,7 +221,7 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
         )}
         <button
           type="submit"
-          disabled={!offer || (autoLaunch && !filesystem)}
+          disabled={busy || !offer || (autoLaunch && !filesystem)}
           className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
         >
           Watch
@@ -217,20 +230,26 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
       {lambda !== false && open && <LambdaOnlyNote className="mt-2" />}
       {offer && autoLaunch && !filesystem && (
         <p className="mt-2 text-xs text-amber-700">
-          Auto-launch attaches a filesystem, and you have none in {region}.
+          A machine launched this way gets a filesystem, and you have none in {region}.
           Pick another region, or create one there on the Storage page.
         </p>
       )}
       {autoLaunch && data && !data.auto_launch_enabled && (
         <p className="mt-2 text-xs text-amber-700">
-          Note: auto-launch is disabled in config.yaml
-          (watches.auto_launch_enabled), so this watch will only notify.
+          Launching at once is switched off in config.yaml
+          (watches.auto_launch_enabled), so this watch will only tell you.
         </p>
       )}
       {(error || (!offer && offerError)) && (
         <p className="mt-2 text-xs text-red-700">{error || offerError}</p>
       )}
 
+      <PollErrorBanner
+        error={listError}
+        stale={stale}
+        lastSuccess={lastSuccess}
+        what="capacity watches"
+      />
       {watches.length > 0 && (
         <ul className="mt-4 divide-y divide-zinc-100">
           {watches.map((w) => (
@@ -248,10 +267,10 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
                     created on another cloud. The form above is Lambda's,
                     so a watch that is not says whose it is. */}
                 {w.provider && w.provider !== LAMBDA_PROVIDER && (
-                  <Badge label={w.provider} tone="zinc" />
+                  <Badge label={cloudName(w.provider)} tone="zinc" />
                 )}
                 {w.auto_launch === 1 && (
-                  <Badge label="auto-launch" tone="zinc" />
+                  <Badge label="launches at once" tone="zinc" />
                 )}
               </div>
               <div className="flex items-center gap-3 text-xs text-zinc-500">

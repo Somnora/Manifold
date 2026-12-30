@@ -456,14 +456,16 @@ export default function AutopilotPage() {
 
 function RunCard({ run, onChanged }: { run: AgentRun; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
+  const [notCancelled, setNotCancelled] = useState("");
 
   async function cancel() {
+    setNotCancelled("");
     try {
       await api.cancelAutopilot(run.id);
-      onChanged();
-    } catch {
-      /* already finished */
+    } catch (err) {
+      setNotCancelled(err instanceof ApiError ? err.message : String(err));
     }
+    onChanged();
   }
 
   return (
@@ -558,6 +560,10 @@ function RunCard({ run, onChanged }: { run: AgentRun; onChanged: () => void }) {
         >
           {run.summary}
         </p>
+      )}
+      {/* It may go on and cost money, so a Cancel that did not work is said. */}
+      {notCancelled && run.status === "running" && (
+        <p className="mt-2 text-xs text-red-700">Not cancelled: {notCancelled}</p>
       )}
       {run.error && (
         <p className="mt-2 whitespace-pre-wrap rounded bg-red-50 px-3 py-2 text-xs text-red-800">

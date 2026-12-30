@@ -374,9 +374,93 @@ async function storage() {
   ok(await says(page, /only the first 5,000 of this filesystem/), "a list that was cut says so");
   await page.getByRole("button", { name: "Delete", exact: true }).first().click();
   await page.getByRole("button", { name: "Yes", exact: true }).click();
+  ok(await says(page, /No file here has a name that begins with runs\//),
+     "and an empty list says what was looked for");
   ok(await until(() => deleted.length === 1)
      && deleted[0].includes("/storage/files/runs/loss%20%231%3F.png?filesystem="),
      "a file is deleted by its whole name");
+  await page.close();
+}
+
+// The last filesystem took the sentence about its own deletion with it, and a name
+// that was typed while one was being created was gone.
+async function lastFilesystem() {
+  const page = await newPage();
+  const disk = (name) => ({ id: name, name, region: "us-east-1", mount_point: `/lambda/nfs/${name}`,
+    is_in_use: false, bytes_used: 0, saved_copies: null });
+  let create;
+  const slow = new Promise((r) => (create = r));
+  await page.route((url) => url.pathname === "/filesystems", async (route) => {
+    if (route.request().resourceType() === "document") return route.fallback();
+    if (route.request().method() === "GET") return route.fulfill({ json: { filesystems: [disk("only")] } });
+    await slow;
+    return route.fulfill({ status: 201, json: disk("made") });
+  });
+  await page.route((url) => url.pathname === "/filesystems/only", (route) =>
+    route.fulfill({ json: { deleted: "only", region: "us-east-1" } }));
+  await visit(page, `${BASE}/storage`, "/filesystems");
+  await page.getByRole("button", { name: "Delete only..." }).click();
+  await page.getByLabel(/^Type only to confirm/).fill("only");
+  await page.getByRole("button", { name: "Delete forever" }).click();
+  ok(await says(page, "Deleted only (us-east-1)."), "the last filesystem is gone, and that is said");
+
+  const name = page.getByPlaceholder("e.g. training-data");
+  await name.fill("made");
+  await page.getByRole("button", { name: "Create", exact: true }).first().click();
+  await page.getByRole("button", { name: "Creating..." }).waitFor();
+  ok(!(await name.isEditable()), "nothing can be typed into a name that is about to be emptied");
+  create();
+  ok(await until(async () => await name.isEditable() && await name.inputValue() === ""),
+     "then the next one can be typed");
+  await page.close();
+}
+
+// Asked for once and quiet when that failed: the rules of a launch were missing for good.
+async function rulesAndDefaultCloud() {
+  const page = await newPage();
+  const policy = await refuse(page, "/policy");
+  const settings = await refuse(page, "/preferences");
+  await visit(page, `${BASE}/settings?tab=limits`, "/policy");
+  ok(await says(page, /launch policy could not be loaded: The cloud did not answer/),
+     "a launch policy that could not be loaded is not left out");
+  policy.open();
+  await page.clock.fastForward(11000);
+  ok(await until(async () => !(await page.getByText("launch policy could not be loaded").count())),
+     "and is asked for again");
+  await visit(page, `${BASE}/settings?tab=cloud`, "/preferences");
+  ok(await says(page, /default cloud could not be loaded: The cloud did not answer/),
+     "neither is the default cloud");
+  settings.open();
+  await page.clock.fastForward(11000);
+  ok(await until(async () => !(await page.getByText("default cloud could not be loaded").count())),
+     "which comes without a reload");
+  await page.close();
+}
+
+// A question that failed was answered with "the GPU was not measured", and why a launch
+// failed stood only in the tooltip of its row.
+async function oneLaunch() {
+  const page = await newPage();
+  const row = (id, more) => ({ id, created_at: "2026-12-29T10:00:00+00:00", requested_type: id, region: "r1",
+    connection_mode: "direct-ssh", attempts: 1, hourly_rate_cents: 100, launched_at: null, terminated_at: null, ...more });
+  await page.route((url) => url.pathname === "/launches", (route) => route.fulfill({ json: { launches: [
+    row("ran", { status: "terminated", launched_type: "ran", launched_at: "2026-12-29T10:00:00+00:00",
+                 terminated_at: "2026-12-29T11:00:00+00:00" }),
+    row("not", { status: "failed", error: "No capacity in any region." })] } }));
+  const measured = await refuse(page, "/launches/ran/utilization");
+  await visit(page, `${BASE}/history`, "/launches");
+  const more = page.getByRole("button", { name: "More about this launch" });
+  await more.nth(1).press("Enter");
+  ok(await says(page, "No capacity in any region."), "why a launch failed is there to read, by the keyboard too");
+  await more.first().click();
+  ok(await says(page, /could not be loaded: The cloud did not answer/)
+     && await page.getByText("was not measured").count() === 0,
+     "a question that failed is not answered with a guess");
+  await page.route((url) => url.pathname === "/launches/ran/utilization", (route) =>
+    route.fulfill({ json: { available: true, sample_count: 7, verdict: "It was busy." } }));
+  measured.open();
+  await page.clock.fastForward(11000);
+  ok(await says(page, "It was busy."), "and is asked again");
   await page.close();
 }
 
@@ -516,7 +600,7 @@ async function auditTrail() {
   await page.close();
 }
 
-const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
+const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

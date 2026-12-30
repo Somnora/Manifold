@@ -38,6 +38,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
   const changed = () => setChanges((n) => n + 1);
   const fileInput = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   function absolute(name?: string) {
     const rel = [path, name].filter(Boolean).join("/");
@@ -134,6 +135,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
 
   async function doDelete(entry: Entry) {
     setError("");
+    setDeleting(true);
     try {
       await api.deletePath(
         instanceId,
@@ -147,6 +149,8 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
       setConfirm(null);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -308,9 +312,10 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
           <span className="ml-2 inline-flex gap-2">
             <button
               onClick={() => doDelete(confirmDelete)}
-              className="rounded bg-red-600 px-2 py-0.5 font-medium text-white hover:bg-red-500"
+              disabled={deleting}
+              className="rounded bg-red-600 px-2 py-0.5 font-medium text-white hover:bg-red-500 disabled:opacity-50"
             >
-              Delete
+              {deleting ? "Deleting..." : "Delete"}
             </button>
             <button
               onClick={() => setConfirm(null)}

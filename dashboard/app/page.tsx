@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, LAMBDA_PROVIDER, type Launch } from "@/lib/api";
 import { endAnyway } from "@/lib/endAnyway";
-import { usePolling } from "@/lib/usePolling";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { LaunchForm } from "@/components/LaunchForm";
 import { InstanceCard } from "@/components/InstanceCard";
 import { SilentClouds } from "@/components/SilentClouds";
@@ -48,17 +48,13 @@ export default function InstancesPage() {
   // finished or skipped. All three matter. Checking only the key would greet
   // someone who deliberately removed it; checking only the launch history
   // would greet a real install that is currently in demo mode, which reads
-  // from a different database. `onboardingDone` starts null (unknown) so the
+  // from a different database. `onboardingDone` is null (unknown) at first so the
   // wizard cannot flash on screen before the answer arrives.
-  const [onboardingDone, setOnboardingDone] = useState<boolean | null>(null);
-  useEffect(() => {
-    api
-      .preferences()
-      .then(({ preferences: { onboarding } }) =>
-        setOnboardingDone(onboarding.completed || onboarding.dismissed_at !== ""),
-      )
-      .catch(() => setOnboardingDone(true)); // unreachable backend: stay quiet
-  }, []);
+  const { data: saved } = usePolling(() => api.preferences(), ONCE);
+  const [finished, setFinished] = useState(false);
+  const guide = saved?.preferences.onboarding;
+  const onboardingDone =
+    finished || (guide ? guide.completed || guide.dismissed_at !== "" : null);
   const anyCloudConfigured = Boolean(
     setup?.lambda_configured ||
       setup?.gcp_configured ||
@@ -115,7 +111,7 @@ export default function InstancesPage() {
             refreshSetup();
             setSetupChanges((n) => n + 1);
           }}
-          onFinished={() => setOnboardingDone(true)}
+          onFinished={() => setFinished(true)}
         />
       )}
       {setup && !setup.mock && !anyCloudConfigured && (

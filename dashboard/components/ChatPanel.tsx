@@ -43,7 +43,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
     setPickedPort(null);
     return api.modelStatus(instanceId);
   }, [instanceId, pickedPort]);
-  const { data: model, refresh } = usePolling(load, 5000);
+  const { data: model, error: statusError, refresh } = usePolling(load, 5000);
   const endpoints = model?.endpoints ?? [];
 
   // A new choice is asked about now, not at the next 5s tick.
@@ -226,17 +226,24 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
       </label>
     ) : null;
 
-  if (!model?.serving) {
+  if (!model) {
     return (
       <div className="mt-3 rounded border border-zinc-100 bg-zinc-50 p-4 text-sm text-zinc-500">
-        No model is being served here yet. Deploy any model from the{" "}
+        {statusError
+          ? `Nobody can tell whether a model runs here: ${statusError}`
+          : "Looking for a model on this machine..."}
+      </div>
+    );
+  }
+  if (!model.serving) {
+    return (
+      <div className="mt-3 rounded border border-zinc-100 bg-zinc-50 p-4 text-sm text-zinc-500">
+        No model runs on this machine yet. Start one on the{" "}
         <Link href="/models" className="font-medium text-teal-600 hover:underline">
           Models page
-        </Link>{" "}
-        or queue a <span className="font-mono text-xs">vllm-serve</span> job on
-        the Jobs page; once it is ready, the chat opens automatically. (First
-        run downloads the weights to persistent storage; subsequent serves
-        start much faster.)
+        </Link>
+        . The chat opens here when it is ready. The first start of a model
+        downloads it; later ones are much faster.
       </div>
     );
   }
@@ -248,15 +255,14 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
       <div className="mt-3 flex items-start gap-3 rounded border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
         <span className="mt-1.5 h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
         <span>
-          <span className="font-mono">{model.model_id}</span> is loading on
-          this instance: downloading the weights (a 7B model is ~15 GB on
-          first serve) and warming up the GPU. Chat opens automatically when
-          it is ready. This can take several minutes. Watch real progress in
-          the job&apos;s <span className="font-medium">Logs</span> on the Jobs
-          page (look for the model shards downloading).
+          <span className="font-mono">{model.model_id}</span> is starting on
+          this machine. At its first start it is downloaded, about 15 GB for a
+          model with 7 billion parameters, which can take several minutes. The
+          chat opens here when it is ready. How far it is stands in the{" "}
+          <span className="font-medium">Logs</span> of its job on the Jobs page.
           {model.status_detail ? (
             <span className="mt-1 block text-xs text-amber-700">
-              Not answering yet; normal while it loads (probe:{" "}
+              It does not answer yet, which is normal while it starts (
               {model.status_detail}).
             </span>
           ) : null}
@@ -290,7 +296,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
           )}
           <label
             className="flex cursor-pointer items-center gap-1 text-xs text-zinc-500"
-            title="Let the model browse/read this machine's filesystems and queue jobs (guarded backend loop). Off = pure streaming chat."
+            title="The model may list and read files on this machine's filesystems and queue jobs. Without it you only talk, and the answer appears word by word."
           >
             <input
               type="checkbox"
@@ -329,10 +335,10 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         <div className="space-y-3">
           {messages.length === 0 && (
             <p className="text-sm text-zinc-400">
-              Say something: tokens are generated on this GPU and streamed back
-              over the managed SSH connection. With Tools on, the model can list
-              and read files on the machine&apos;s filesystems and queue jobs.
-              Drag an image in to send it (vision models only).
+              Say something. The answer comes from this machine, and nothing goes
+              to a company&apos;s API. With Tools on, the model can list and read
+              files on the machine&apos;s filesystems and queue jobs. A model that
+              sees pictures takes one that you drag in here.
             </p>
           )}
           {messages.map((m, i) =>
@@ -401,8 +407,8 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
             Clear
           </button>
           <span className="text-[11px] text-zinc-400">
-            Sent as image input: the served model must be a vision model
-            (e.g. Qwen2.5-VL) or it will error.
+            Only a model that sees pictures can answer this, for example
+            Qwen2.5-VL.
           </span>
         </div>
       )}
@@ -422,10 +428,10 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
-          title="Attach an image (vision models only)"
+          title="Send a picture, to a model that sees pictures"
           className="rounded border border-zinc-300 px-2.5 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50"
         >
-          Img
+          Picture
         </button>
         <input
           className="flex-1 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"

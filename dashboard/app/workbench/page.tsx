@@ -151,6 +151,8 @@ export default function WorkbenchPage() {
   const [sending, setSending] = useState(false);
   // The checkpoint whose state is being put back now.
   const [goingBack, setGoingBack] = useState("");
+  // One click, one copy or record: `fork <step>` or `record` while it is made.
+  const [making, setMaking] = useState("");
   // What came of the last act on each session. An answer that is late is about the
   // session it was asked for, not about the one that is open by then.
   const [errs, setErrs] = useState<Record<string, string>>({});
@@ -389,6 +391,7 @@ export default function WorkbenchPage() {
     if (!activeId) return;
     setActionErr("");
     setActionMsg("");
+    setMaking(`fork ${stepIndex}`);
     try {
       const forked = await api.forkHarnessSession(activeId, {
         from_step: stepIndex,
@@ -398,6 +401,8 @@ export default function WorkbenchPage() {
       refreshSessions();
     } catch (ex) {
       setActionErr(ex instanceof ApiError ? ex.message : String(ex));
+    } finally {
+      setMaking("");
     }
   }
 
@@ -439,11 +444,14 @@ export default function WorkbenchPage() {
     if (!activeId) return;
     setActionErr("");
     setActionMsg("");
+    setMaking("record");
     try {
       const cap = await api.sealAgentCapsule(activeId);
       setActionMsg(`Saved as run record ${cap.id}. Its checksum shows any later change.`);
     } catch (ex) {
       setActionErr(ex instanceof ApiError ? ex.message : String(ex));
+    } finally {
+      setMaking("");
     }
   }
 
@@ -728,6 +736,7 @@ export default function WorkbenchPage() {
                       <button
                         type="button"
                         onClick={sealCapsule}
+                        disabled={making !== ""}
                         className="rounded border border-zinc-300 bg-white px-2 py-1 text-[11px] hover:bg-zinc-100"
                       >
                         Save run record
@@ -801,6 +810,7 @@ export default function WorkbenchPage() {
                                 <button
                                   type="button"
                                   onClick={() => forkAt(t.step_index)}
+                                  disabled={making !== ""}
                                   className="hover:text-zinc-800 hover:underline"
                                 >
                                   Fork from here
@@ -849,6 +859,7 @@ export default function WorkbenchPage() {
                                 <button
                                   type="button"
                                   onClick={() => forkAt(t.step_index)}
+                                  disabled={making !== ""}
                                   className="hover:text-zinc-800 hover:underline"
                                 >
                                   Fork from here

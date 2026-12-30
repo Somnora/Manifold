@@ -95,6 +95,7 @@ function Filesystems() {
   const [deleting, setDeleting] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState<string | null>(null);
   const [deleteNote, setDeleteNote] = useState("");
+  const [removing, setRemoving] = useState(""); // the file that is being deleted
 
   useEffect(() => {
     api
@@ -179,6 +180,8 @@ function Filesystems() {
   }, [selected, prefix, asked]);
 
   async function deleteFile(key: string) {
+    setError("");
+    setRemoving(key);
     try {
       await api.deleteFile(selected, key);
       setListing(
@@ -194,6 +197,8 @@ function Filesystems() {
       setConfirming(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setRemoving("");
     }
   }
 
@@ -341,9 +346,10 @@ function Filesystems() {
                       </span>
                       <button
                         onClick={() => deleteFile(f.key)}
-                        className="rounded bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-500"
+                        disabled={removing !== ""}
+                        className="rounded bg-red-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-40"
                       >
-                        Yes
+                        {removing === f.key ? "Deleting..." : "Yes"}
                       </button>
                       <button
                         onClick={() => setConfirming(null)}
@@ -394,7 +400,9 @@ function Filesystems() {
                           ? `Loading the files of ${selected}...`
                           : failure
                             ? "The files could not be listed (the reason is above), so this list is unknown, not necessarily empty."
-                            : "No files match."}
+                            : prefix
+                              ? `No file here has a name that begins with ${prefix}`
+                              : "No files on it yet."}
                 </td>
               </tr>
             )}
@@ -428,6 +436,7 @@ function Filesystems() {
             className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
             placeholder="e.g. training-data"
             value={newName}
+            readOnly={creating}
             onChange={(e) => setNewName(e.target.value)}
           />
         </label>
@@ -490,8 +499,17 @@ function Filesystems() {
                 Deletes the filesystem and every file on it. They cannot
                 be brought back.
                 {fs.is_in_use &&
-                  " Unavailable while attached to a running machine."}
+                  " Not possible while a running machine has it."}
               </p>
+              {fs.is_in_use && (
+                <button
+                  type="button"
+                  onClick={() => setAttempt((n) => n + 1)}
+                  className="rounded border border-zinc-300 px-2 py-0.5 text-xs hover:bg-zinc-50"
+                >
+                  Look again
+                </button>
+              )}
             </div>
           ) : (
             <div className="flex flex-wrap items-end gap-3">
@@ -525,11 +543,9 @@ function Filesystems() {
               </button>
             </div>
           )}
-          {deleteNote && (
-            <p className="mt-2 text-xs text-zinc-600">{deleteNote}</p>
-          )}
         </div>
       )}
+      {deleteNote && <p className="text-xs text-zinc-600">{deleteNote}</p>}
     </div>
   );
 }

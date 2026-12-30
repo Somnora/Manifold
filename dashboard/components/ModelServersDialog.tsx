@@ -37,7 +37,12 @@ export function ModelServersDialog({
 
   const servers = data?.servers ?? [];
   const takers = servers.filter((s) => s.ready && s.takes_loras !== false);
-  const target = takers.find((s) => s.port === pickedPort) ?? takers[0];
+  // The one that was proposed or picked stays, also while it does not answer: the
+  // adapter went to the next server in the list.
+  const port = pickedPort ?? takers[0]?.port ?? null;
+  if (pickedPort === null && port !== null) setPickedPort(port);
+  const target = servers.find((s) => s.port === port);
+  const offered = servers.filter((s) => takers.includes(s) || s === target);
 
   async function run(act: () => Promise<unknown>, done: string) {
     setBusy(true);
@@ -65,7 +70,7 @@ export function ModelServersDialog({
         api.loadLora(instanceId, {
           lora_name: name,
           lora_path: loraPath.trim(),
-          port: target.port,
+          port: target!.port,
         }),
       `Loaded ${name}. Agents ask for it by that name, as they do for a model.`,
     );
@@ -169,16 +174,17 @@ export function ModelServersDialog({
                 Load an adapter from /data/outputs or /data/models on the
                 machine. The server goes on answering meanwhile.
               </p>
-              {takers.length > 1 && (
+              {offered.length > 1 && (
                 <select
                   aria-label="Server"
                   value={target.port}
                   onChange={(e) => setPickedPort(Number(e.target.value))}
                   className={`w-full ${FIELD}`}
                 >
-                  {takers.map((s) => (
+                  {offered.map((s) => (
                     <option key={s.port} value={s.port}>
                       {s.model} (port {s.port})
+                      {!s.ready && " · does not answer now"}
                     </option>
                   ))}
                 </select>
@@ -201,7 +207,11 @@ export function ModelServersDialog({
                   className={FIELD}
                 />
               </div>
-              <button type="submit" disabled={busy} className={SEND}>
+              <button
+                type="submit"
+                disabled={busy || !takers.includes(target)}
+                className={SEND}
+              >
                 Load adapter
               </button>
             </form>

@@ -201,7 +201,7 @@ async function capacityWatch() {
   await page.route(`${BASE}/watches`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     sent.push(route.request().postDataJSON());
-    return route.fulfill({ status: 201, json: { watch: {} } });
+    return sleep(300).then(() => route.fulfill({ status: 201, json: { watch: {} } }));
   });
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   const button = page.getByRole("button", { name: "Watch", exact: true });
@@ -209,12 +209,17 @@ async function capacityWatch() {
   const opens = page.getByRole("button", { name: "Watch for a GPU" });
   await until(async () => { await opens.click({ timeout: 500 }).catch(() => {}); return button.isVisible(); });
   await until(() => button.isEnabled());
-  await form.getByLabel("auto-launch").check();
+  await form.getByLabel("Launch it at once").check();
+  // Two clicks made two watches, which would have launched two machines.
+  await button.dblclick();
+  await sleep(600);
+  ok(sent.length === 1, `a double click makes one watch (${sent.length})`);
   const [region, storage] = [1, 2].map((i) => form.locator("select").nth(i));
   const watched = async () => {
     const before = sent.length;
     await button.click();
     await until(() => sent.length > before);
+    await until(() => button.isEnabled());
     return `${sent.at(-1)?.region} ${sent.at(-1)?.filesystem}`;
   };
   let got = await watched();
@@ -226,7 +231,7 @@ async function capacityWatch() {
   ok(await button.isDisabled() && (await storage.inputValue()) === ""
      && (await page.getByText(/you have none in r1/).count()) === 1,
      "without one there it says so, instead of being refused");
-  await form.getByLabel("auto-launch").uncheck();
+  await form.getByLabel("Launch it at once").uncheck();
   ok(await button.isEnabled(), "only watching needs none");
   await page.close();
 }

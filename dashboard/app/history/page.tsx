@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { api, type Launch, type Utilization } from "@/lib/api";
-import { usePolling } from "@/lib/usePolling";
+import { api, type Launch } from "@/lib/api";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { StatusBadge } from "@/components/Badge";
 import { Asked, remember } from "@/components/Asked";
 import { AuditLog } from "@/components/AuditLog";
@@ -81,7 +81,7 @@ function WorklogLedger() {
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-xs text-zinc-500">
         <span>
-          Persistent worklog{" "}
+          Kept in{" "}
           {data?.path ? (
             <span className="font-mono text-zinc-700">{data.path}</span>
           ) : null}
@@ -102,8 +102,7 @@ function WorklogLedger() {
           <p className="text-xs text-zinc-400">Loading worklog entries...</p>
         ) : data.entries.length === 0 ? (
           <p className="rounded-lg border border-dashed border-zinc-300 bg-white p-6 text-center text-sm text-zinc-500">
-            No worklog entries yet. Completed jobs and agent runs append summary
-            notes here automatically.
+            Nothing yet. Every job and agent run that ends gets an entry here.
           </p>
         ) : (
           [...data.entries].reverse().map((entry, idx) => (
@@ -184,8 +183,6 @@ function SpendLedger() {
 
 function LaunchRow({ launch: l }: { launch: Launch }) {
   const [open, setOpen] = useState(false);
-  const [util, setUtil] = useState<Utilization | null>(null);
-  const [loading, setLoading] = useState(false);
 
   // Wall clock between two timestamps the record HAS. When there is no end
   // time, Manifold never observed one, and substituting "now" is exactly the
@@ -204,32 +201,23 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
   const script = l.bootstrap?.state === "exited" && l.bootstrap.exit_code !== 0
     ? l.bootstrap : null;
 
-  function toggle() {
-    const next = !open;
-    setOpen(next);
-    // Fetch once, on first expand. Utilization only exists once a launch has
-    // recorded telemetry samples, so this is cheap and idempotent.
-    if (next && util === null && !loading) {
-      setLoading(true);
-      api
-        .launchUtilization(l.id)
-        .then(setUtil)
-        .catch(() => setUtil({ available: false, reason: "unavailable" }))
-        .finally(() => setLoading(false));
-    }
-  }
-
   return (
     <>
       <tr
-        onClick={toggle}
-        title={l.error ?? "Click for utilization"}
+        onClick={() => setOpen(!open)}
+        title={l.error ?? "How busy its GPU was"}
         className="cursor-pointer hover:bg-zinc-50"
       >
         <td className="px-4 py-2 whitespace-nowrap text-zinc-600">
-          <span className="mr-1.5 inline-block w-2 text-zinc-400">
+          {/* A button for the Tab key; its click is the row's. */}
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label="More about this launch"
+            className="mr-1.5 inline-block w-2 text-zinc-400"
+          >
             {open ? "▾" : "▸"}
-          </span>
+          </button>
           {formatDate(l.created_at)}
         </td>
         <td className="px-4 py-2">
@@ -291,7 +279,17 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
                 {script.reason ?? "Its log gave no reason, or could not be read."}
               </p>
             )}
-            <UtilizationDetail loading={loading} util={util} />
+            {l.error && (
+              <p className="mb-1.5 break-words text-xs text-red-700">{l.error}</p>
+            )}
+            {l.launched_at && <UtilizationDetail launch={l} />}
+            {!l.launched_at && !l.error && (
+              <p className="text-xs text-zinc-500">
+                {["failed", "terminated"].includes(l.status)
+                  ? "No machine was started."
+                  : "There is no machine yet."}
+              </p>
+            )}
           </td>
         </tr>
       )}
@@ -299,15 +297,20 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
   );
 }
 
-function UtilizationDetail({
-  loading,
-  util,
-}: {
-  loading: boolean;
-  util: Utilization | null;
-}) {
-  if (loading || util === null) {
-    return <p className="text-xs text-zinc-400">Loading utilization…</p>;
+// Asked when the row is opened, and every half minute while the machine runs.
+function UtilizationDetail({ launch }: { launch: Launch }) {
+  const { data: util, error } = usePolling(
+    () => api.launchUtilization(launch.id),
+    launch.status === "active" ? 30_000 : ONCE,
+  );
+  if (!util) {
+    return (
+      <p className="text-xs text-zinc-500">
+        {error
+          ? `How busy its GPU was could not be loaded: ${error}`
+          : "Loading how busy its GPU was..."}
+      </p>
+    );
   }
   if (!util.available) {
     return (
