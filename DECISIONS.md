@@ -25303,3 +25303,15 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   `folder_place` refuses the folders that the bundled templates use, and the root itself, for
   the Jobs page and the API too. A test compares the list with the templates.
 - Not built: finding out which modules a script imports, to warn about one that is not sent.
+
+## 2026-12-30 - Phase 504: the requirements of a project in a folder of its own
+
+- `script-run` installed `scripts/requirements.txt` only, while its guide says "beside it".
+  With whole folders on their way (Phases 491 and 503) a project lies in `scripts/project`,
+  and its own `requirements.txt` was passed over in silence: the job ended with a module that
+  is not there, on a machine that was paid for.
+- Every `requirements.txt` from `scripts/` down to the script's folder is installed, the
+  nearest last, so its versions count. Only the nearest one was the other choice; it would
+  have taken packages away from scripts in subfolders that rely on the one in `scripts/`.
+- The script still runs in `/data`, not in its own folder: existing scripts name their files
+  from there. The parameter's description and the guide say so now.

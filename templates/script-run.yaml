@@ -12,8 +12,10 @@
 #
 # Preflight: if the named script is not under scripts/, the job fails fast
 # with a clear message instead of a confusing mid-container crash.
-# If <filesystem>/scripts/requirements.txt exists it is pip-installed first,
-# with wheels cached on persistent storage so re-runs do not re-download.
+# A requirements.txt beside the script is pip-installed first, with wheels
+# cached on persistent storage so re-runs do not re-download. For
+# project/train.py that is the one in scripts/ and then the one in
+# scripts/project/, whose versions count.
 # API keys: upload a .env to the filesystem (e.g. research/.env) via Browse
 # and name it in `env_file`; it is sourced into the environment before your
 # script runs, so keys stay on the instance and never touch git.
@@ -33,7 +35,7 @@ command: >
 parameters:
   - name: script
     type: string
-    description: Script filename under <filesystem>/scripts (e.g. scrape_candidates.py)
+    description: Script under <filesystem>/scripts (e.g. scrape.py or project/train.py). It runs in /data
   - name: args
     type: string
     default: ""
@@ -60,9 +62,17 @@ env:
       fi
       set -a; . "$ef"; set +a
     fi
-    if [ -f /data/scripts/requirements.txt ]; then
-      pip install -q --cache-dir /data/.cache/pip -r /data/scripts/requirements.txt
-    fi
+    at=/data/scripts; rest="$1"
+    while :; do
+      if [ -f "$at/requirements.txt" ]; then
+        echo "manifold: installing $at/requirements.txt"
+        pip install -q --cache-dir /data/.cache/pip -r "$at/requirements.txt"
+      fi
+      case "$rest" in
+        */*) at="$at/${rest%%/*}"; rest="${rest#*/}" ;;
+        *) break ;;
+      esac
+    done
     python "$s" "$2"
 
 needs_files:

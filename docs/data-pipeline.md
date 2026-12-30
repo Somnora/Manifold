@@ -38,6 +38,10 @@ with open("/data/research/scrapes/candidates-raw.jsonl", "w") as out:
 
 Put it into a folder named `scripts` on your computer, with a
 `requirements.txt` beside it if it needs packages (`script-run` installs them).
+A project with several files goes into a folder of its own, as
+`scripts/project`: run it as `project/train.py`, and the `requirements.txt` in
+that folder is installed as well. A script runs in `/data`, the root of the
+filesystem, so name what it reads from there on, like `datasets/rows.jsonl`.
 Then: instance card → **Browse** → **Upload folder**, and choose `scripts`.
 To replace one file later, open `scripts/` there and use **Upload here**.
 
