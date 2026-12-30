@@ -841,6 +841,8 @@ export type RunCapsuleSummary = {
 
 export type RunCapsule = {
   id: string;
+  // What people call the machine that was chosen for it. Only when asked for one.
+  chosen_machine?: string | null;
   task_id: string;
   parent_capsule_id: string | null;
   created_at: string;

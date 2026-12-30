@@ -26472,3 +26472,20 @@ and a cloud that does not answer would hold up the others.
 **Why:** Seen in the owner's own log. The default here is Google. An agent read Lambda's
 list, launched from it without naming the cloud, and read that its filesystem "is not a
 usable volume name" and has to be in lowercase. Nothing said that it was the wrong cloud.
+
+## 2026-12-30 - Phase 572: four small faults on the pages
+
+**Decided:** (1) A session's helpers are named by what they were started for; the id is the
+button's tooltip, where somebody who looks for its copy in the data folder finds it. (2) A
+job's record names the machine that was chosen for it (`chosen_machine`, beside the record
+and not in it: the record is hashed). (3) "Where it went" stays while another grouping
+loads, without the old rows. (4) A folder typed under Settings is kept by its own field
+until it is left or Enter is pressed, as an amount is (`FolderField`).
+
+**Alternatives:** Keeping the old rows until the new ones are there: they would stand under
+the wrong button. Putting the machine's name into the record: names change, and records
+that exist would not have it.
+
+**Why:** (3) and (4) take something away from under the hand: the button that was pressed
+vanished for as long as the answer took, and the answer to a switch put the old folder
+back into the field somebody was typing in. The ids were left over from phase 487.

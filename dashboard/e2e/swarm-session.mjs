@@ -101,7 +101,10 @@ await check({
   await summer.getByText("1 file not merged yet").waitFor();
   ok(await greeter.getByRole("button", { name: "Merge into the folder" }).count() === 0,
      "the page says which helper's work is not merged yet, and offers only that");
-  const summerId = (await summer.innerText()).match(/hs_[0-9a-f]+/)[0];
+  const named = await page.getByTestId("swarm-tree").innerText();
+  ok(!named.includes("hs_") && named.includes("two helpers"),
+     "helpers are named by what they do, not by an id", named);
+  const summerId = await summer.locator("button[title^=hs_]").getAttribute("title");
   ok(fs.readFileSync(path.join(copies, summerId, "notes.txt"), "utf8") === "not in git yet\n",
      "a helper's copy holds files that are not in git yet");
   const [own, all] = [page.getByTestId("workbench-tokens-used"),

@@ -26,21 +26,35 @@ const isBusy = (node: SwarmNode) =>
 
 const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
 
+// What it was started for. The backend writes the role in front of it.
+const titleOf = (node: SwarmNode) =>
+  node.title?.replace(`[${node.role}] `, "") || node.session_id;
+
+function find(node: SwarmNode, id: string): SwarmNode | undefined {
+  if (node.session_id === id) return node;
+  for (const child of node.children ?? []) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+}
+
 function countHelpers(node: SwarmNode): number {
   return (node.children ?? []).reduce((n, child) => n + 1 + countHelpers(child), 0);
 }
 
 // What became of the copies, one line each. Work that was never merged is
 // saved as a commit before its copy goes, so say where it is.
-function copiesText(copies: SubagentCopy[]): string {
+function copiesText(copies: SubagentCopy[], tree: SwarmNode): string {
   return copies
-    .map((c) =>
-      c.copy === "kept"
-        ? `The copy of ${c.subagent_id} was kept: ${c.reason ?? "no reason was given"}`
+    .map((c) => {
+      const helper = find(tree, c.subagent_id);
+      const whose = `The copy of ${helper ? `“${titleOf(helper)}”` : c.subagent_id}`;
+      return c.copy === "kept"
+        ? `${whose} was kept: ${c.reason ?? "no reason was given"}`
         : c.saved_commit
-          ? `The copy of ${c.subagent_id} is deleted. What was not merged is saved: git show ${c.saved_commit.slice(0, 12)}`
-          : `The copy of ${c.subagent_id} is deleted. Nothing in it was left to merge.`,
-    )
+          ? `${whose} is deleted. What was not merged is saved: git show ${c.saved_commit.slice(0, 12)}`
+          : `${whose} is deleted. Nothing in it was left to merge.`;
+    })
     .join("\n");
 }
 
@@ -119,7 +133,7 @@ export function SwarmTree({
       const res = await api.cancelHarnessSubagent(id);
       return {
         good: true,
-        text: ["Cancelled.", copiesText(res.copies)].filter(Boolean).join("\n"),
+        text: ["Cancelled.", copiesText(res.copies, swarm.tree)].filter(Boolean).join("\n"),
         diff: null,
       };
     });
@@ -140,7 +154,7 @@ export function SwarmTree({
       const res = await api.cancelHarnessSubagent(id, true);
       return {
         good: res.copies.every((c) => c.copy === "deleted"),
-        text: copiesText(res.copies),
+        text: copiesText(res.copies, swarm.tree),
         diff: null,
       };
     });
@@ -232,6 +246,7 @@ function SwarmNodeCard({
   const hasCopy =
     node.workspace_mode === "worktree" && node.worktree_state !== "cleaned";
   const facts = [
+    node.role,
     node.lora_name ? `${node.model_ref} +${node.lora_name}` : node.model_ref,
     node.observed_tok_per_sec != null ? `${node.observed_tok_per_sec} tok/s` : null,
     node.tokens_used != null ? `${node.tokens_used.toLocaleString()} tokens` : null,
@@ -249,19 +264,15 @@ function SwarmNodeCard({
           <button
             type="button"
             onClick={() => onSelect(node.session_id)}
-            className="truncate text-left font-mono text-[11px] font-semibold text-zinc-900 hover:underline"
+            title={node.session_id}
+            className="line-clamp-2 min-w-0 text-left text-[11px] font-semibold text-zinc-900 hover:underline"
           >
-            [{node.role}] {node.session_id}
+            {titleOf(node)}
           </button>
           <span className="shrink-0 rounded bg-zinc-200 px-1 py-0.5 font-mono text-[9px]">
             {statusWords(node.status)}
           </span>
         </div>
-        {depth > 0 && node.title && (
-          <p className="mt-0.5 line-clamp-2 text-[11px] text-zinc-700">
-            {node.title.replace(`[${node.role}] `, "")}
-          </p>
-        )}
         <p className="mt-0.5 break-words font-mono text-[10px] text-zinc-500">
           {facts.join(" · ")}
         </p>

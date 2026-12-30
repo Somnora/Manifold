@@ -280,7 +280,8 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
         <p className="text-sm text-zinc-500">Loading the spend history...</p>
       )}
 
-      {rows.length > 0 && (
+      {/* It stays while another answer is loading: its buttons are in it. */}
+      {(!data || rows.length > 0) && (
         <div className="rounded-lg border border-zinc-200 bg-white p-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
@@ -307,6 +308,11 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
               ))}
             </div>
           </div>
+          {!data && (
+            <p className="mt-3 text-sm text-zinc-500">
+              {error ? "Not loaded." : "Loading..."}
+            </p>
+          )}
           <ul className="mt-3 space-y-2">
             {rows.slice(0, SHOWN).map((r) => (
               <li key={r.key} className="text-sm">

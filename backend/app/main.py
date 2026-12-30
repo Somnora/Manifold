@@ -5853,6 +5853,9 @@ def create_app(
         capsule = db.get_run_capsule(capsule_id)
         if capsule is None:
             raise HTTPException(404, "Run capsule not found")
+        # For a person: the record itself holds the id only.
+        chosen = (capsule["snapshot"].get("environment") or {}).get("target_instance_id")
+        capsule["chosen_machine"] = db.machine_name(chosen) if chosen else None
         result = capsule["result"]
         if log_tail is not None and isinstance(result, dict) \
                 and isinstance(result.get("logs"), list):
@@ -8374,7 +8377,7 @@ def create_app(
                           ) -> tuple[list[HardwareOption], list[dict]]:
         """Connected instances a model server could land on now. Skipped
         ones are listed with the reason (auto-managed lifecycle owns it,
-        still provisioning, a node of a multi-node cluster, or not the one
+        still starting, a node of a multi-node cluster, or not the one
         asked for).
 
         A node of a multi-node cluster is offered only when it is the one
@@ -8426,7 +8429,7 @@ def create_app(
                 continue
             if launch is not None and launch.get("status") == "booting":
                 skipped.append({"instance_id": iid,
-                                "reason": "still provisioning"})
+                                "reason": "it is still starting"})
                 continue
             provider = (launch or {}).get("provider") or "lambda"
             itype = (launch or {}).get("launched_type")

@@ -128,7 +128,7 @@ export function chosenFor(
 }
 
 /** Where a job ran, and before it has: what was asked for. */
-export function whereItRan({ snapshot, result }: RunCapsule): string {
+export function whereItRan({ snapshot, result, chosen_machine }: RunCapsule): string {
   const sent = snapshot.environment;
   const machine = (of: Record<string, unknown>) =>
     [
@@ -142,8 +142,9 @@ export function whereItRan({ snapshot, result }: RunCapsule): string {
   if (result && !result.instance_id) return "on no machine";
   if (result) return machine(result.actual_environment) || "unknown";
   if (sent.auto_manage) return `a new GPU, only for this job: ${machine(sent)}`;
-  if (sent.target_instance_id) return `the machine that was chosen: ${sent.target_instance_id}`;
-  if (sent.target_launch_id) return `the machine that was launched for it: ${sent.target_launch_id}`;
+  if (sent.target_instance_id)
+    return `the machine that was chosen: ${chosen_machine ?? sent.target_instance_id}`;
+  if (sent.target_launch_id) return "the machine that is launched for it";
   return "any machine that is running";
 }
 

@@ -11,6 +11,46 @@ import {
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { AmountField } from "@/components/AmountField";
 
+// A folder is saved when the field is left or Enter is pressed, as an amount is.
+// Until then the answer to another change on this page does not overwrite it.
+function FolderField({
+  label,
+  value,
+  placeholder,
+  onSave,
+  children,
+}: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  onSave: (folder: string) => void;
+  children: React.ReactNode;
+}) {
+  const [typed, setTyped] = useState<string | null>(null);
+  function commit() {
+    if (typed === null) return;
+    setTyped(null);
+    if (typed.trim() !== value) onSave(typed.trim());
+  }
+  return (
+    <label className="block text-xs font-medium text-zinc-600">
+      {label}
+      <input
+        type="text"
+        placeholder={placeholder}
+        value={typed ?? value}
+        onChange={(e) => setTyped(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === "Enter" && commit()}
+        className="mt-1 block w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+      />
+      <span className="mt-1 block text-[11px] font-normal text-zinc-400">
+        {typed === null || typed.trim() === value ? children : "Not saved yet. Press Enter."}
+      </span>
+    </label>
+  );
+}
+
 // The backend reads 0 as "not set", which is the default and not "nothing".
 const ZERO_IS_NO_LIMIT =
   "0 does not stop launches. Leave it empty for the default.";
@@ -372,27 +412,14 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
 
         {ds.to_local && (
           <div className="mt-3 space-y-3 rounded border border-zinc-200 bg-zinc-50 p-3">
-            <label className="block text-xs font-medium text-zinc-600">
-              Save to
-              <input
-                type="text"
-                value={ds.local_dir}
-                onChange={(e) =>
-                  setPrefs({
-                    ...prefs,
-                    data_safety: { ...ds, local_dir: e.target.value },
-                  })
-                }
-                onBlur={(e) =>
-                  save({ data_safety: { local_dir: e.target.value.trim() } })
-                }
-                className="mt-1 block w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-              />
-              <span className="mt-1 block text-[11px] font-normal text-zinc-400">
-                Files land in{" "}
-                <span className="font-mono">{ds.local_dir}/&lt;machine&gt;/</span>
-              </span>
-            </label>
+            <FolderField
+              label="Save to"
+              value={ds.local_dir}
+              onSave={(local_dir) => save({ data_safety: { local_dir } })}
+            >
+              Files land in{" "}
+              <span className="font-mono">{ds.local_dir}/&lt;machine&gt;/</span>
+            </FolderField>
 
             <AmountField
               label="Transfer at most"
@@ -453,29 +480,18 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
           into a folder of yours, for example an Obsidian vault or a project,
           so other tools and agents can read what was done.
         </p>
-        <label className="mt-3 block text-xs font-medium text-zinc-600">
-          Mirror folder (blank = no mirror)
-          <input
-            type="text"
+        <div className="mt-3">
+          <FolderField
+            label="Mirror folder (blank = no mirror)"
             placeholder="/Users/you/ObsidianVault/Manifold"
             value={prefs.worklog.mirror_dir}
-            onChange={(e) =>
-              setPrefs({
-                ...prefs,
-                worklog: { mirror_dir: e.target.value },
-              })
-            }
-            onBlur={(e) =>
-              save({ worklog: { mirror_dir: e.target.value.trim() } })
-            }
-            className="mt-1 block w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-          />
-          <span className="mt-1 block text-[11px] font-normal text-zinc-400">
+            onSave={(mirror_dir) => save({ worklog: { mirror_dir } })}
+          >
             Entries append to{" "}
             <span className="font-mono">manifold-worklog.md</span> in that
             folder.
-          </span>
-        </label>
+          </FolderField>
+        </div>
       </section>
     </>
   );

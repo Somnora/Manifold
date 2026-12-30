@@ -1093,7 +1093,55 @@ async function launchedTwice() {
   await page.close();
 }
 
-const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, jobWithoutAFilesystem, launchForm, launchChoices, regionalPrice, volumeOnTheSpot, stopTheServer, chosenAndGone, limitsOfAMachine, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+// What somebody is using does not go away or change while an answer is on its way.
+async function inUseMeanwhile() {
+  const page = await newPage();
+  const row = (key) => ({ json: { mock: true, breakdown: [{ key, usd: 5, count: 1 }] } });
+  const breakdown = (by) => (url) =>
+    url.pathname === "/spend/breakdown" && url.searchParams.get("by") === by;
+  await page.route(breakdown("instance_type"), (route) => route.fulfill(row("a machine")));
+  const people = await hold(page, breakdown("created_by"));
+  await page.goto(`${BASE}/history/`, { waitUntil: "domcontentloaded" });
+  await page.getByText("a machine", { exact: true }).waitFor();
+  const byWho = page.getByRole("button", { name: "by who", exact: true });
+  await byWho.click();
+  await until(() => people.asked() > 0);
+  ok(await byWho.isVisible() && !(await page.getByText("a machine", { exact: true }).count()),
+     "the choice of what the spend is grouped by stays while it loads, without the old rows");
+  people.open(row("a person"));
+  await page.getByText("a person", { exact: true }).waitFor();
+
+  const { preferences } = await (await page.request.get(`${BASE}/preferences`)).json();
+  const sent = [];
+  let answer;
+  const answered = new Promise((r) => (answer = r));
+  await page.route(`${BASE}/preferences`, async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    const patch = route.request().postDataJSON();
+    sent.push(patch);
+    if (sent.length === 1) await answered;
+    for (const [part, values] of Object.entries(patch)) Object.assign(preferences[part], values);
+    await route.fulfill({ json: { preferences } });
+  });
+  await page.goto(`${BASE}/settings/?tab=all`, { waitUntil: "domcontentloaded" });
+  await page.getByLabel("runs a job").click();
+  await until(() => sent.length === 1);
+  const folder = page.getByLabel("Mirror folder");
+  await folder.fill("/Users/me/notes");
+  answer();
+  await sleep(500);
+  ok(await folder.inputValue() === "/Users/me/notes" && sent.length === 1,
+     "a folder that is being typed is not overwritten by the answer to another change");
+  await folder.press("Enter");
+  await until(() => sent.length === 2);
+  await folder.blur();
+  await sleep(300);
+  ok(sent.length === 2 && sent[1].worklog.mirror_dir === "/Users/me/notes",
+     `and it is saved once (${sent.length - 1})`);
+  await page.close();
+}
+
+const checks = [inUseMeanwhile, launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, jobWithoutAFilesystem, launchForm, launchChoices, regionalPrice, volumeOnTheSpot, stopTheServer, chosenAndGone, limitsOfAMachine, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

@@ -3,6 +3,7 @@
 import json
 
 from app.task_queue import SQLiteTaskQueue
+from tests.conftest import wait_for_launch_status
 
 
 def _enqueue(client):
@@ -64,6 +65,20 @@ def test_terminal_result_is_insert_once_and_survives_history_clear(client):
     retained = client.get(f"/run-capsules/{task['capsule_id']}")
     assert retained.status_code == 200
     assert retained.json()["capsule"]["result"]["logs"][1]["line"] == "transcribed 1 file"
+
+
+def test_the_record_names_the_machine_that_was_chosen(client):
+    """The page showed its id (Phase 572)."""
+    launch = client.post("/instances", json={
+        "instance_type": "gpu_1x_a10", "region": "us-east-1",
+        "filesystem": "manifold-data"}).json()["launch"]["id"]
+    box = wait_for_launch_status(client, launch)["lambda_instance_id"]
+    assert client.post(f"/instances/{box}/name", json={"name": "the blue one"}).status_code == 200
+    for target, named in ((box, "the blue one"), (None, None)):
+        task = client.post("/tasks", json={
+            "template": "gpu-smoke", "parameters": {}, "target_instance_id": target}).json()["task"]
+        record = client.get(f"/run-capsules/{task['capsule_id']}").json()["capsule"]
+        assert record["chosen_machine"] == named and record["integrity_verified"]
 
 
 def test_dispatch_uses_frozen_template_after_live_template_removed(client):
