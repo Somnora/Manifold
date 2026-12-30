@@ -111,6 +111,20 @@ def upstream_error_message(body: str | None) -> str | None:
     return body.strip()
 
 
+def window_of(entry: dict) -> int | None:
+    """How many tokens a model reads, in the words of the server that lists it, or
+    None. vLLM and SGLang say it as max_model_len, llama-server in `meta`: there it
+    is what one of its slots takes."""
+    meta = entry.get("meta")
+    for said in (*(entry.get(key) for key in ("max_model_len", "context_length",
+                                              "max_context_length", "n_ctx")),
+                 meta.get("n_ctx") if isinstance(meta, dict) else None):
+        # More than SQLite's largest number is no count.
+        if type(said) is int and 0 < said < 2 ** 63:
+            return said
+    return None
+
+
 def served_models(info) -> list[tuple[str, str | None]] | None:
     """What a server's GET /v1/models body says it answers to, as
     (id, parent) pairs in the server's order. parent is the base model's id

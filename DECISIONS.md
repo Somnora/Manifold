@@ -26421,3 +26421,21 @@ description of `list_instances`: agents follow the answer that they have just re
 **Why:** the audit log of a real launch. The agent asked for the list eleven times and sent two
 commands to a machine that was still starting. In eight of 67 launches by agents something
 was sent too early.
+
+## 2026-12-30 - Phase 569: what a model server says about itself
+
+**Decided:**
+- `window_of` in model_client.py reads how many tokens a model takes from the list of its
+  server, for the pages, the agent sessions and the check of a new server alike. The list of
+  models knew vLLM's word only, so a llama-server of one's own had no number there.
+- The name of the program comes from `owned_by`, and is absent when a server signs with
+  anything but vLLM, SGLang or llama-server. It does not go into `engine_hint`: that one
+  decides how LoRA adapters are loaded.
+- A server that has neither Ollama's nor LM Studio's list is not asked for them again for
+  ten minutes. Only "no such page" counts as that answer, a server that is starting does not.
+
+**Alternatives:** asking `/props` of a llama-server: `/v1/models` says the same and is asked
+anyway. Never asking again: another program may answer at the same address tomorrow.
+
+**Why:** a trial of phase 567 with the real llama-server and a key. Two requests that every
+vLLM or llama-server refuses went ahead of each longer request, over the internet too.

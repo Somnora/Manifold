@@ -13,6 +13,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from .model_client import window_of
+
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 SECONDS = 8.0
 _OWN_NETWORK = (".local", ".lan", ".internal", ".home.arpa", ".ts.net")
@@ -98,7 +100,7 @@ def read_along(base_url: str) -> str:
 
 def listed(body: object) -> dict[str, int | None] | None:
     """The models in an answer to /models and how many tokens each reads, where the
-    server says so (vLLM does). None when it is no such answer. An Ollama without a
+    server says so. None when it is no such answer. An Ollama without a
     model says {"data": null}."""
     if not isinstance(body, dict) or "data" not in body:
         return None
@@ -108,8 +110,7 @@ def listed(body: object) -> dict[str, int | None] | None:
     found: dict[str, int | None] = {}
     for row in rows:
         if isinstance(row, dict) and row.get("id"):
-            tokens = row.get("max_model_len")
-            found[str(row["id"])] = tokens if type(tokens) is int and tokens > 0 else None
+            found[str(row["id"])] = window_of(row)
     return found
 
 

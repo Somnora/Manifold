@@ -260,6 +260,29 @@ async def test_an_api_elsewhere_is_never_asked():
     assert sent == ["sent"]
 
 
+async def test_a_server_that_is_neither_is_left_alone_for_a_while():
+    seen, clear = [], [404]
+
+    def vllm(request):
+        seen.append(request.url.path)
+        return httpx.Response(clear[0], json={"detail": "Not Found"})
+    client = brain(vllm)
+    both = ["/api/ps", "/api/v1/models"]
+    for _ in range(3):
+        assert await client.loaded_window("qwen3:8b") is None
+    assert seen == both
+    client._neither_until = 0.0         # ten minutes later it may be another server
+    assert await client.loaded_window("qwen3:8b") is None
+    assert seen == both * 2
+
+    # One that is only just starting has not said what it is.
+    client, clear[0] = brain(vllm), 503
+    seen.clear()
+    for _ in range(2):
+        assert await client.loaded_windows() == {}
+    assert seen == ["/api/ps", "/api/ps"]
+
+
 async def test_nobody_there():
     def refused(request):
         raise httpx.ConnectError("refused")

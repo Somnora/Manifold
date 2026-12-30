@@ -119,6 +119,9 @@ class LoadedWindow:
 # NEVER_TOO_LONG tokens would be, so the engine is not asked about those.
 CLEARLY_TOO_LONG = 1.5
 NEVER_TOO_LONG = 2048
+# vLLM and llama-server know neither question. On a server elsewhere two of them
+# before each step of an agent cost time, and its log fills with them (Phase 569).
+NEITHER_SECONDS = 600.0
 RAISE_OLLAMAS_WINDOW = (
     "Ollama sets the maximum, not the model: choose a larger context length in "
     "Ollama's settings, or start it with OLLAMA_CONTEXT_LENGTH=32768")
@@ -150,11 +153,14 @@ class ExternalBrainClient:
         self._client: httpx.AsyncClient | None = None
         # "ollama" or "lmstudio", once it answered a question that only it knows.
         self._engine: str | None = None
+        self._signs_as: str | None = None       # who owns its models, it says
+        # Until when a server that answered "no such page" to both is left alone.
+        self._neither_until = 0.0
 
     @property
     def engine(self) -> str | None:
-        """Known of Ollama and LM Studio alone, once they were asked."""
-        return self._engine
+        """What runs there, as far as it said so itself."""
+        return self._engine or self._signs_as
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or getattr(self._client, "is_closed", False):
@@ -266,6 +272,10 @@ class ExternalBrainClient:
             raise ModelClientError(
                 f"the model at {self.base_url} did not answer /models with a "
                 f"JSON object", status=resp.status_code, body=resp.text)
+        rows = body.get("data")
+        owner = (rows[0].get("owned_by") if isinstance(rows, list) and rows
+                 and isinstance(rows[0], dict) else None)
+        self._signs_as = owner if owner in ("vllm", "sglang", "llamacpp") else None
         return body
 
     async def loaded_window(self, model: str) -> LoadedWindow | None:
@@ -295,7 +305,8 @@ class ExternalBrainClient:
 
     async def loaded_windows(self) -> dict[str, LoadedWindow | None]:
         """loaded_window of every model that is loaded. Loads nothing."""
-        if not self.base_url.endswith("/v1"):
+        if (not self.base_url.endswith("/v1")
+                or asyncio.get_running_loop().time() < self._neither_until):
             return {}
         root = self.base_url.removesuffix("/v1")
         found: dict[str, LoadedWindow | None] = {}
@@ -323,12 +334,17 @@ class ExternalBrainClient:
                                 for name in (row.get("key"), one.get("id")):
                                     add(name, config.get("context_length"),
                                         RAISE_LMSTUDIOS_WINDOW)
+            if self._engine is None:
+                self._neither_until = asyncio.get_running_loop().time() + NEITHER_SECONDS
         except (httpx.HTTPError, ValueError):
             pass
         return found
 
     async def _models_at(self, url: str) -> list[dict] | None:
+        """None from a server that has no such list. ValueError when it did not say."""
         resp = await self._get_client().get(url, timeout=5.0, headers=self._headers)
+        if resp.status_code not in (200, 404, 405):
+            raise ValueError(f"it answered {resp.status_code}")
         body = resp.json() if resp.status_code == 200 else None
         if not isinstance(body, dict) or "models" not in body:
             return None

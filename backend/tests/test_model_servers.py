@@ -130,6 +130,20 @@ def test_its_models_can_be_used_at_once_and_not_after_it_is_removed(client, box)
     assert client.delete("/model-servers/my-box").status_code == 404
 
 
+@pytest.mark.parametrize("row, reads, engine", [
+    # As llama-server 1.1.1 says it.
+    ({"meta": {"n_ctx": 8192, "n_ctx_train": 262144}, "owned_by": "llamacpp"}, 8192, "llamacpp"),
+    ({"max_model_len": 32768, "context_length": 1, "owned_by": "vllm"}, 32768, "vllm"),
+    ({"meta": {"n_ctx_train": 262144}, "owned_by": "me"}, None, None),  # what it was made for
+    ({"meta": None, "max_model_len": True, "owned_by": ["vllm"]}, None, None),
+    ({"max_model_len": 2 ** 70}, None, None)])
+def test_a_server_says_how_much_it_reads_and_what_it_is(client, box, row, reads, engine):
+    box.rows = [{"id": "qwen", **row}]
+    assert add(client, box).status_code == 201
+    [brain] = [b for b in client.get("/brains").json()["brains"] if b["kind"] == "server"]
+    assert (brain["context_length"], brain["engine"]) == (reads, engine)
+
+
 def test_its_key_goes_to_it_and_nowhere_else(client, box):
     box.key = KEY
     said = add(client, box)

@@ -202,7 +202,7 @@ from app.harness.workspace import (
     write_spill,
 )
 from app.harness.workspace import same_or_inside as same_or_inside_local
-from app.model_client import ModelClientError
+from app.model_client import ModelClientError, window_of
 from app.patience import MACHINE_LOOK_SECONDS, PATIENCE_SECONDS, Patience
 
 log = logging.getLogger("manifold.harness.runtime")
@@ -2287,16 +2287,7 @@ class HarnessRuntime:
         for entry in data:
             if not isinstance(entry, dict) or entry.get("id") != attempt.upstream_model:
                 continue
-            for key in ("max_model_len", "context_length", "max_context_length", "n_ctx"):
-                value = _int_or_none(entry.get(key))
-                if value is not None:
-                    return value
-            meta = entry.get("meta")
-            if isinstance(meta, dict):
-                # llama-server reports per-slot active context in meta.n_ctx.
-                value = _int_or_none(meta.get("n_ctx"))
-                if value is not None:
-                    return value
+            return window_of(entry)
         return None
 
     @staticmethod

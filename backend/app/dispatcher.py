@@ -47,7 +47,7 @@ from .data_safety import describe_size
 from .disk import disk_is_full
 from .image_checker import ImageChecker
 from .lambda_api import LambdaAPIError, LambdaClient
-from .model_client import ModelClientError, engine_hint, served_models
+from .model_client import ModelClientError, engine_hint, served_models, window_of
 from .job_errors import LOOK_AT, what_the_log_says
 from .job_files import JobFiles, earlier_name, sha256_of_the_first
 from .job_results import JobResults
@@ -250,14 +250,11 @@ async def agent_readiness_probe(client, port: int, model_info: dict | None,
     without ever exercising the parser.
 
     context_window_reported is what the server itself states in
-    /v1/models (vLLM's max_model_len), or None when it says nothing."""
+    /v1/models, or None when it says nothing."""
     out = dict(AGENT_PROBE_DEFAULTS)
     entries = (model_info or {}).get("data") or []
     first = entries[0] if entries and isinstance(entries[0], dict) else {}
-    reported = first.get("max_model_len")
-    if isinstance(reported, int) and not isinstance(reported, bool) \
-            and reported > 0:
-        out["context_window_reported"] = reported
+    out["context_window_reported"] = window_of(first)
     model_name = first.get("id")
     if not model_name:
         out["probe_error"] = ("GET /v1/models listed no model, so there "
