@@ -420,12 +420,27 @@ await newSessionHeading.waitFor({ state: "detached", timeout: 5000 });
   await form.getByText("No GPU machine is running.").waitFor();
   ok(await form.getByRole("button", { name: "Start session" }).isDisabled(),
      "a session on a machine waits for a machine");
-  machines = [{ id: "i-1", name: "box" }];
+  const box = (id, connection_state) => ({ id, name: id, connection_state, region: "r1",
+    instance_type: "gpu_1x_a10", gpu_description: "A10" });
+  machines = [box("starts", "connecting")];
+  await form.getByText("No GPU machine is connected yet.").waitFor({ timeout: 20000 });
+  machines = [box("starts", "connecting"), box("first", "connected"), box("second", "connected")];
   const there = form.getByLabel("Folder there (optional)");
   await there.waitFor({ timeout: 20000 });
   ok(await there.inputValue() === "" &&
      (await there.getAttribute("placeholder")) === "/workspace/ephemeral",
      "a folder of this computer is not proposed on a machine");
+  const on = form.getByLabel(/^GPU machine/);
+  ok(await on.inputValue() === "first" && await on.locator("option").count() === 2,
+     "a machine that is still starting is not offered: a session there is refused");
+  await on.selectOption("second");
+  const start = form.getByRole("button", { name: "Start session" });
+  ok(await start.isEnabled(), "a connected one can be chosen");
+  machines = [box("first", "connected")];
+  await form.getByText("second is gone. Choose another machine.").waitFor({ timeout: 20000 });
+  ok(await on.inputValue() === "second" &&
+     await start.isDisabled(),
+     "a chosen machine that has ended is not replaced by another one without a word");
   await fresh.close();
 }
 

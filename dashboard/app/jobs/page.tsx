@@ -16,6 +16,7 @@ import {
   type RunCapsule,
 } from "@/lib/api";
 import { ask } from "@/components/Ask";
+import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { ModalPortal } from "@/components/ModalPortal";
 import { endAnyway } from "@/lib/endAnyway";
 import { useUsualCloud } from "@/lib/useClouds";
@@ -112,17 +113,9 @@ export default function JobsPage() {
   const { data: capsules, refresh: refreshCapsules } = usePolling(
     () => api.runCapsules(100), 5000,
   );
-  const connected = (instances ?? []).filter(
-    (i: Instance) => i.connection_state === "connected",
-  );
-  // The chosen one as it was then. It stays in the list when it is not connected any
-  // more: "first free machine" stood there, and this one was sent.
-  const [picked, setPicked] = useState<Instance | null>(null);
+  const machine = useMachine(instances);
+  const { connected, picked, lost } = machine;
   const targetInstance = picked?.id ?? "";
-  const pickedNow = instances?.find((i: Instance) => i.id === targetInstance);
-  const pickedIs = !picked || !instances || pickedNow?.connection_state === "connected"
-    ? "" : pickedNow ? "not connected" : "gone";
-  const machines = pickedIs ? [...connected, pickedNow ?? picked!] : connected;
   // This job may stop a server there that leaves it no GPU memory.
   const [stopServer, setStopServer] = useState(false);
 
@@ -205,7 +198,7 @@ export default function JobsPage() {
     t?.runs_without_filesystem === false && i.has_filesystem === false;
   const nowhere = (t: Template | undefined) =>
     connected.length > 0 && connected.every((i) => noPlaceFor(t, i));
-  const target = machines.find((i) => i.id === targetInstance);
+  const target = machine.machines.find((i) => i.id === targetInstance);
   const label = (t: Template) =>
     nowhere(t) ? `${jobTitle(t.name)} (needs a filesystem)` : jobTitle(t.name);
   function choose(name: string) {
@@ -628,36 +621,20 @@ export default function JobsPage() {
                 {/* Manual jobs: which running instance takes this job. With
                     one instance this is informational; with several it is the
                     multi-GPU router. */}
-                {!auto.enabled && machines.length > 0 && (
+                {!auto.enabled && machine.machines.length > 0 && (
                   <label className="block text-xs font-medium text-zinc-600">
                     Run on
-                    <select
+                    <MachineSelect
+                      of={machine}
+                      none={`first free machine (${connected.length} connected)`}
+                      blocked={(i) => (noPlaceFor(template, i) ? "no filesystem" : "")}
                       className="mt-1 w-full min-w-0 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
-                      value={targetInstance}
-                      onChange={(e) =>
-                        setPicked(machines.find((i) => i.id === e.target.value) ?? null)}
-                    >
-                      <option value="">
-                        first free machine ({connected.length} connected)
-                      </option>
-                      {machines.map((i: Instance) => (
-                        <option
-                          key={i.id}
-                          value={i.id}
-                          disabled={noPlaceFor(template, i)}
-                        >
-                          {i.name} · {i.gpu_description || i.instance_type} ·{" "}
-                          {i.region}
-                          {noPlaceFor(template, i) ? " · no filesystem" : ""}
-                          {pickedIs && i.id === targetInstance ? ` · ${pickedIs}` : ""}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   </label>
                 )}
-                {!auto.enabled && picked && pickedIs && (
+                {!auto.enabled && picked && lost && (
                   <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                    {pickedIs === "gone"
+                    {lost === "gone"
                       ? `${picked.name} is gone. Choose another machine, or the first free one.`
                       : `${picked.name} is not connected at the moment. The job waits until it is.`}
                   </p>

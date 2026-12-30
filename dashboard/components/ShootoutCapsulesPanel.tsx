@@ -13,11 +13,13 @@ import {
 } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { LocalFolderField } from "@/components/LocalFolders";
+import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { ModalPortal } from "@/components/ModalPortal";
 import { statusWords } from "@/lib/sessionStatus";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { useSessionModels } from "@/lib/sessionModels";
 import { formatDate, formatMoney } from "@/lib/format";
+import { modelName, nameFromLink } from "@/lib/modelName";
 
 function fmtPct(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return "—";
@@ -212,10 +214,6 @@ export function ShootoutCapsulesPanel() {
   const [showShootoutModal, setShowShootoutModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [actionErr, setActionErr] = useState("");
-
-  const connectedInstances: Instance[] = (instances ?? []).filter(
-    (i) => i.connection_state === "connected",
-  );
 
   function toggleSelect(id: string) {
     setSelectedCaps((prev) =>
@@ -587,7 +585,7 @@ export function ShootoutCapsulesPanel() {
       {showExportModal && (
         <ExportDatasetModal
           capsuleIds={selectedCaps}
-          connectedInstances={connectedInstances}
+          instances={instances}
           onClose={() => setShowExportModal(false)}
         />
       )}
@@ -824,11 +822,11 @@ function NewShootoutModal({
 
 function ExportDatasetModal({
   capsuleIds,
-  connectedInstances,
+  instances,
   onClose,
 }: {
   capsuleIds: string[];
-  connectedInstances: Instance[];
+  instances: Instance[] | null;
   onClose: () => void;
 }) {
   const [fmt, setFmt] = useState<
@@ -838,7 +836,8 @@ function ExportDatasetModal({
   const [onlyVerified, setOnlyVerified] = useState(true);
   const [includeReasoning, setIncludeReasoning] = useState(true);
   const [dest, setDest] = useState<"local" | "remote">("local");
-  const [instanceId, setInstanceId] = useState(connectedInstances[0]?.id ?? "");
+  const machine = useMachine(instances);
+  const instanceId = (machine.picked ?? machine.connected[0])?.id;
   const [studentBase, setStudentBase] = useState("Qwen/Qwen2.5-7B-Instruct");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -861,7 +860,7 @@ function ExportDatasetModal({
         destination: dest,
         dataset_name: normalizedName,
         instance_id: dest === "remote" ? instanceId : undefined,
-        student_base_model: studentBase.trim(),
+        student_base_model: modelName(studentBase),
       });
       setResult(res);
     } catch (ex) {
@@ -929,7 +928,7 @@ function ExportDatasetModal({
                 </select>
               </label>
               <label className="space-y-1">
-                <span className="font-medium text-zinc-700">Filename</span>
+                <span className="font-medium text-zinc-700">Name of the file</span>
                 <input
                   required
                   value={datasetName}
@@ -941,7 +940,7 @@ function ExportDatasetModal({
 
             <div className="grid grid-cols-2 gap-3">
               <label className="space-y-1">
-                <span className="font-medium text-zinc-700">Destination</span>
+                <span className="font-medium text-zinc-700">Where to</span>
                 <select
                   value={dest}
                   onChange={(e) =>
@@ -949,22 +948,22 @@ function ExportDatasetModal({
                   }
                   className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
                 >
-                  <option value="local">Local (DATA_ROOT/datasets/)</option>
+                  <option value="local">This computer</option>
                   <option
                     value="remote"
-                    disabled={connectedInstances.length === 0}
+                    disabled={machine.machines.length === 0}
                   >
-                    Remote GPU Persistent FS (mountpoint -q)
+                    The filesystem of a GPU machine
                   </option>
                 </select>
               </label>
               <label className="space-y-1">
                 <span className="font-medium text-zinc-700">
-                  Student Base Model
+                  Model to train
                 </span>
                 <input
                   value={studentBase}
-                  onChange={(e) => setStudentBase(e.target.value)}
+                  onChange={(e) => setStudentBase(nameFromLink(e.target.value))}
                   className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
                 />
               </label>
@@ -973,19 +972,17 @@ function ExportDatasetModal({
             {dest === "remote" && (
               <label className="block space-y-1">
                 <span className="font-medium text-zinc-700">
-                  Connected GPU Machine
+                  GPU machine
                 </span>
-                <select
-                  value={instanceId}
-                  onChange={(e) => setInstanceId(e.target.value)}
-                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-                >
-                  {connectedInstances.map((i) => (
-                    <option key={i.id} value={i.id}>
-                      {i.name || i.id} ({i.instance_type})
-                    </option>
-                  ))}
-                </select>
+                <MachineSelect
+                  of={machine}
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+                />
+                {machine.lost && (
+                  <span className="block text-amber-800">
+                    {machine.picked?.name} is {machine.lost}. Choose another machine.
+                  </span>
+                )}
               </label>
             )}
 
@@ -996,7 +993,7 @@ function ExportDatasetModal({
                   checked={onlyVerified}
                   onChange={(e) => setOnlyVerified(e.target.checked)}
                 />
-                <span>Only verified passing</span>
+                <span>Only runs whose check passed</span>
               </label>
               <label className="flex items-center gap-1.5">
                 <input
@@ -1004,7 +1001,7 @@ function ExportDatasetModal({
                   checked={includeReasoning}
                   onChange={(e) => setIncludeReasoning(e.target.checked)}
                 />
-                <span>Include reasoning traces</span>
+                <span>With the model&apos;s thinking</span>
               </label>
             </div>
 
@@ -1018,10 +1015,10 @@ function ExportDatasetModal({
               </button>
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || (dest === "remote" && (!instanceId || machine.lost !== ""))}
                 className="rounded bg-teal-600 px-3.5 py-1.5 font-medium text-white hover:bg-teal-500 disabled:opacity-50"
               >
-                {busy ? "Exporting..." : "Export Dataset"}
+                {busy ? "Writing..." : "Write the file"}
               </button>
             </div>
           </form>

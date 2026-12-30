@@ -25453,16 +25453,19 @@ model.
 what was sent, and a dozen readers take the model's name from there (which model a server
 gives, the run record, the gateway): each of them would have to know links.
 
-## 2026-12-30 - Phase 512: what the form of a job shows is what it sends
+## 2026-12-30 - Phase 512: what a form shows is what it sends
 
 **Found:** The form offers the connected machines and the jobs that are not done yet, and it
 kept what was chosen by its id alone. When the chosen machine ended or lost its connection,
 the list showed "first free machine" and the old id was still sent. The backend refused it
 with the id of a machine that nobody could unselect. The same with "Run after": a checked job
 that had failed was gone from the list, and every further job was refused because of it,
-until the page was loaded again.
+until the page was loaded again. The Workbench sent a machine that had ended while another
+one stood in the list, and proposed one that was still starting, where a session is refused.
+The same in the form that writes a training file from run records.
 
-**Decided:** What was chosen stays in its list with what became of it ("not connected",
+**Decided:** `components/MachineSelect.tsx` is the one picker for a machine: it offers the
+connected ones. What was chosen stays in its list with what became of it ("not connected",
 "gone", "failed", "removed"), and a sentence says what that means for the job. The person
 changes it; nothing is changed for them.
 

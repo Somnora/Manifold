@@ -18,6 +18,7 @@ import { Asked, remember } from "@/components/Asked";
 import { CopyButton } from "@/components/CopyButton";
 import { LocalFolderField } from "@/components/LocalFolders";
 import { McpServersField } from "@/components/McpServersField";
+import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import {
@@ -1376,8 +1377,8 @@ function NewSessionModal({
       : {},
   );
   const workspaceRoot = workspaceKind === "none" ? "" : (roots[workspaceKind] ?? "");
-  const [typedInstance, setInstanceId] = useState("");
-  const instanceId = typedInstance || (instances?.[0]?.id ?? "");
+  const machine = useMachine(instances);
+  const instanceId = (machine.picked ?? machine.connected[0])?.id ?? "";
   const [message, setMessage] = useState("");
   const [spendCap, setSpendCap] = useState("");
   const [tokenCap, setTokenCap] = useState("");
@@ -1567,21 +1568,24 @@ function NewSessionModal({
               </Link>{" "}
               first.
             </p>
+          ) : instances && machine.machines.length === 0 ? (
+            <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
+              No GPU machine is connected yet. A session can begin as soon as one is.
+            </p>
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <label className="space-y-1">
                 <span className="font-medium text-zinc-700">GPU machine</span>
-                <select
-                  value={instanceId}
-                  onChange={(e) => setInstanceId(e.target.value)}
-                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
-                >
-                  {(instances ?? []).map((i) => (
-                    <option key={i.id} value={i.id}>
-                      {i.name || i.id}
-                    </option>
-                  ))}
-                </select>
+                <MachineSelect
+                  of={machine}
+                  className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
+                />
+                {machine.lost && (
+                  <span className="block text-amber-800">
+                    {machine.picked?.name} is {machine.lost}. Choose another machine
+                    {machine.lost === "gone" ? "." : ", or wait until it is back."}
+                  </span>
+                )}
               </label>
               <label className="space-y-1">
                 <span className="font-medium text-zinc-700">Folder there (optional)</span>
@@ -1694,7 +1698,9 @@ function NewSessionModal({
           </button>
           <button
             type="submit"
-            disabled={busy || (workspaceKind === "remote_gpu" && !instanceId)}
+            disabled={
+              busy || (workspaceKind === "remote_gpu" && (!instanceId || machine.lost !== ""))
+            }
             className="rounded bg-zinc-900 px-3.5 py-1.5 font-medium text-white disabled:opacity-50"
           >
             {busy ? "Starting..." : "Start session"}
