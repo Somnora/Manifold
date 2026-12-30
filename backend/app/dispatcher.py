@@ -41,7 +41,7 @@ from asyncssh.constants import OPEN_REQUEST_SESSION_FAILED
 from .auth import current_principal
 from .autowake import create_unconfirmed
 from .config import Settings
-from .connections import ConnectionState, ManagedConnection
+from .connections import ConnectionState, ManagedConnection, link_is_gone
 from .db import LIVE_LAUNCH_STATUSES, NOT_FINITE, Database, not_finite, utcnow
 from .data_safety import describe_size
 from .disk import disk_is_full
@@ -50,6 +50,7 @@ from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
 from .job_errors import LOOK_AT, what_the_log_says
 from .job_files import JobFiles, earlier_name, sha256_of_the_first
+from .job_results import JobResults
 from .model_compiler import (cannot_load, has_to_start_with, least_on_gpu_gb,
                              longest_text, too_much_context)
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected, launch_progress,
@@ -99,13 +100,6 @@ class StoppedMeanwhile(Exception):
 class NothingSent(ConnectionError):
     """The connection was gone, or the machine took no more, before a job's
     command was sent: nothing of it runs (Phase 290)."""
-
-
-def link_is_gone(exc: Exception) -> bool:
-    """Whether this is the connection's fault and not the machine's answer."""
-    return isinstance(exc, (ConnectionError, asyncssh.DisconnectError,
-                            asyncssh.ChannelOpenError, asyncssh.SFTPNoConnection,
-                            asyncssh.SFTPConnectionLost))
 
 
 def _what_it_said(exc: Exception) -> str:
@@ -1315,6 +1309,9 @@ class Dispatcher:
         # refuses anything, it only tells you where you are.
         self.prefs = prefs
         self._clock = clock
+        # What jobs wrote comes to this computer (Phase 492).
+        self.results = JobResults(db, settings.tasks, orchestrator, clock=clock,
+                                  touch=self.touch_activity, notifier=notifier)
         self._model_lookup = model_lookup
         self._cloud_silent_since: dict[str, float] = {}     # by job id
         self._lost_answers: Counter = Counter()             # by job id
@@ -1536,6 +1533,7 @@ class Dispatcher:
         for fut in list(self._group_gates.values()) + list(self._background):
             fut.cancel()
             await asyncio.gather(fut, return_exceptions=True)
+        await self.results.stop()
         self._loops = []
         self._dispatching = {}
         self._dispatching_on = {}
@@ -2063,7 +2061,8 @@ class Dispatcher:
         if not notify or self.notifier is None:
             return
         name = task.get("template", "job")
-        where = f" on {task['instance_id']}" if task.get("instance_id") else ""
+        where = (f" on {self.db.machine_name(task['instance_id'])}"
+                 if task.get("instance_id") else "")
         if succeeded:
             outputs = task.get("output_paths") or []
             self.notifier.notify(
@@ -3723,6 +3722,7 @@ class Dispatcher:
                 await self._look_at_models()
                 await self._look_at_the_gpus()
                 self._dispatch_once()
+                self.results.look()
                 self._make_room()
                 self._say_who_waits()
             except asyncio.CancelledError:
@@ -6570,6 +6570,11 @@ class Dispatcher:
     async def _auto_sync(self, job: dict) -> None:
         """syncing -> terminating. Always sync ephemeral scratch first."""
         iid = self._job_instance_id(job)
+        if self.results.goes_on(job):
+            said = "what it wrote is being copied to this computer"
+            if job["lifecycle_detail"] != said:
+                self.db.set_task_lifecycle(job["id"], "syncing", detail=said, stamp=False)
+            return
         self.db.record_task_event(job["id"], "synced", instance_id=iid, detail="Syncing outputs")
         said = "its files are saved, the machine is being ended"
         if iid:
@@ -6632,7 +6637,8 @@ class Dispatcher:
                 return f"Manifold is starting a machine for it. {instead}"
             return "its machine is not ended yet. Remove it after that"
         if task["status"] != "queued":
-            return None
+            return ("what it wrote is being copied to this computer. Remove it after that"
+                    if self.results.goes_on(task) else None)
         start = self._dispatching.get(task_id)
         if start is not None and not start.done():
             return f"it is just being started. {instead}"

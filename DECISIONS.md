@@ -25080,3 +25080,37 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   that is there. The training file goes along only under the name that the draft
   has for it; when the field names another by now, the page says to draft again.
 - **Not done:** the forms for clusters, Autopilot's and the harness's `run_job`.
+
+## 2026-12-30 - Phase 492: a job's results come to this computer
+
+- Results stay on the filesystem, and only a running machine reaches that. A machine
+  that was launched for one job is ended right after it, so whoever wanted the
+  trained model had to rent another one, or have S3 keys for that region.
+- **What:** `copy_results` of a job copies what it wrote to `~/Manifold/results/`
+  when it has succeeded, before its machine is ended. In the form it is on for a job
+  with a machine of its own and off for the others, which can be asked later. Over
+  the API it is off: an agent gets nothing it did not ask for.
+- **What a result is:** each file that changed since the job began, in the places
+  that it writes to. No template has to say it, so it works for custom ones and for
+  scripts. Left out are downloaded models (`cache/`), what Manifold keeps there, what
+  came with the job (Phase 491), and an earlier result that was moved aside.
+- **The time of the last change (ctime), not of the content:** `tar` and `wget` give
+  a file the time that it had elsewhere.
+- What another job writes to the same place at the same time is copied as well.
+  Nobody can tell whose a file is, and one too many is better than one that is lost.
+- **By the clock of the machine, asked first.** Counting back from the moment when
+  the machine looks lost files: a program that starts slowly looks later, and what a
+  short job wrote was "older than the job". Asked before, an old answer can only make
+  the time too early, which adds a file and never loses one.
+- **Two limits** (5 GB, 15 minutes), because the machine costs money meanwhile. The
+  smallest files come first: a report and an adapter are worth more than one of ten
+  checkpoints. What stays there is counted and named on the job's card.
+- **Succeeded jobs only.** What a failed one leaves is on the filesystem, and its log
+  says more.
+- **Nothing in here can keep a machine:** `goes_on` is over a minute after the time
+  limit, whatever happened.
+- It uses the transfer of the rescue (`copy_here`): what arrived is kept over a broken
+  line and a restart of Manifold, and a half file never has the name of a whole one.
+- The demo has a folder beside its own database, and its one file says that it is no
+  real result.
+- **Not done:** `run_job` of agents, a run that is replayed, cluster groups.

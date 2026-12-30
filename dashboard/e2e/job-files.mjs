@@ -1,11 +1,12 @@
-// Can a job bring its files along from this computer?
+// Can a job bring its files along from this computer, and its results back?
 //
 //   node e2e/job-files.mjs     (after npm run build; SHOTS=<folder> keeps screenshots)
 //
 // A job's script, recordings or dataset had to be on the filesystem already, and
 // only a running machine could put them there. Now they are chosen in the job's
 // form (components/BringAlong.tsx), and the backend puts them on the machine, a
-// real SSH server here, before the job starts.
+// real SSH server here, before the job starts. What it writes can be copied here
+// when it is done (components/JobResults.tsx).
 import fs from "node:fs";
 import path from "node:path";
 import { ok, until, withSshBackend } from "./support/ssh-backend.mjs";
@@ -122,4 +123,32 @@ await withSshBackend("job-files", async ({ page, folder, base, shot }) => {
   const talks = fs.readdirSync(volume).filter((n) => n.startsWith("talks"));
   ok(there("talks/old.mp3") === null && talks.length === 2 && there(`${talks[1]}/old.mp3`) === "old",
      "it is not mixed with the folder of that name, which is kept", talks.join(" "));
+
+  // And back: what the job writes comes to this computer.
+  const back = page.locator('[name="copy_results"]');
+  const results = path.join(folder, "results");
+  ok(!fs.existsSync(results), "nothing was copied for the jobs that did not ask for it");
+  await choose("vllm-serve", "model_id");
+  ok(await back.count() === 0, "a server, which has no end, does not offer it");
+  await choose("script-run", "script");
+  ok(!(await back.isChecked()), "a job on a machine that goes on copies nothing by itself");
+  const own = page.getByRole("checkbox", { name: /auto-manage/i });
+  await own.check();
+  ok(await back.isChecked() && await page.getByText("Its machine is ended after that").isVisible(),
+     "one with a machine of its own does, and says what that costs");
+  await back.scrollIntoViewIfNeeded();
+  await shot("own-machine");
+  await own.uncheck();
+  await back.check();
+  await named("script").fill("train.py");
+  await queue();
+  const line = page.getByText(/files? \(.*\) on this computer:/);
+  await line.waitFor();
+  await line.scrollIntoViewIfNeeded();
+  const [copied] = fs.readdirSync(results);
+  ok((await line.innerText()).includes(path.join(results, copied)), "the job's card says where they are", await line.innerText());
+  const [run] = fs.readdirSync(path.join(results, copied, "outputs"));
+  ok(fs.readFileSync(path.join(results, copied, "outputs", run, "model.bin"), "utf8") === "weights",
+     "and there they are");
+  await shot("results");
 });

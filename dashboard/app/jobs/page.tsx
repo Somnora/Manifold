@@ -24,6 +24,7 @@ import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ParameterForm } from "@/components/ParameterForm";
 import { EstimateWidget } from "@/components/EstimateWidget";
+import { CopyResults, ResultsLine, type ResultsGoTo } from "@/components/JobResults";
 import { TemplateEditor } from "@/components/TemplateEditor";
 import { VisualTaskGraph } from "@/components/VisualTaskGraph";
 import { DistillConfigPanel } from "@/components/DistillConfigPanel";
@@ -78,6 +79,10 @@ export default function JobsPage() {
   } | null>(null);
   const formRef = useRef<HTMLHeadingElement>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Null: nobody has chosen. A machine that is there for one job is gone after
+  // it, and with it the way to the job's results.
+  const [resultsTo, setResultsTo] = useState<ResultsGoTo | null>(null);
+  const [copyResults, setCopyResults] = useState<boolean | null>(null);
   // How far the files of a job are, and what ends their sending.
   const [sending, setSending] = useState("");
   const stopSending = useRef<AbortController | null>(null);
@@ -176,6 +181,7 @@ export default function JobsPage() {
       .then((r) => {
         setTemplates(r.templates);
         setTemplateErrors(r.errors);
+        setResultsTo(r.results);
         // The pinned ones come first. Without one, nobody has said what they want.
         const first = r.templates[0];
         if (first?.favorite) setSelected((v) => v || first.name);
@@ -208,6 +214,8 @@ export default function JobsPage() {
     template?.role !== "server" &&
     !!template?.gpu?.min_vram_gib;
   const isVllm = selected === "vllm-serve";
+  const copiesResults =
+    !!resultsTo && template?.role !== "server" && (copyResults ?? auto.enabled);
 
   // Advisory model-vs-VRAM preflight. The GPU it checks against follows the
   // launch decision: auto-manage's chosen type, else the targeted (or first
@@ -297,6 +305,7 @@ export default function JobsPage() {
         dependsOn,
         offersToStop && stopServer,
         files,
+        copiesResults,
       );
       const chained = dependsOn.length
         ? `; runs after ${dependsOn.length} job${dependsOn.length === 1 ? "" : "s"}`
@@ -613,6 +622,13 @@ export default function JobsPage() {
                   </span>
                 </label>
               )}
+              <CopyResults
+                template={template}
+                to={resultsTo}
+                ownMachine={auto.enabled}
+                checked={copiesResults}
+                onChange={setCopyResults}
+              />
               {/* Gated on instances != null: before /instances has answered
                   (or if it never does), "no instance is connected" is a
                   guess - and one that steers toward renting a SECOND GPU
@@ -1338,6 +1354,7 @@ function TaskCard({
           <span className="font-mono">{task.output_paths.join(", ")}</span>
         </p>
       )}
+      {task.results && <ResultsLine results={task.results} status={task.status} />}
 
       {showLogs && (
         <TaskLogs

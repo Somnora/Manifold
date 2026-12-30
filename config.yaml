@@ -130,6 +130,12 @@ tasks:
   # before the FIRST job on each instance, then dispatches anyway.
   gpu_ready_timeout_seconds: 180
   gpu_ready_poll_seconds: 10
+  # A job can copy what it wrote to this computer when it has succeeded. The
+  # smallest files come first. What is over one of these limits stays on the
+  # filesystem and is named; the machine costs money while the copy goes on.
+  results_dir: "~/Manifold/results"
+  results_max_gb: 5
+  results_max_minutes: 15
 
 idle:
   # No running job and no terminal activity for this long -> the backend

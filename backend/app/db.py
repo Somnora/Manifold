@@ -1172,6 +1172,9 @@ class Database:
         self._ensure_column("tasks", "stop_server", "INTEGER")
         # Phase 491: the files that came with the job, as JSON (job_files.py).
         self._ensure_column("tasks", "files", "TEXT")
+        # Phase 492: how the copy of what it wrote went, as JSON (job_results.py).
+        # NULL when nobody asked for one.
+        self._ensure_column("tasks", "results", "TEXT")
         # Phase 118: a cluster group's members. Every member of one
         # distributed run (a head and its workers) shares group_id;
         # group_rank is the node rank it runs on (0 = head) and group_role
@@ -2416,6 +2419,7 @@ class Database:
                     exact_type: bool = False,
                     stop_server: bool = False,
                     files: list[dict] | None = None,
+                    copy_results: bool = False,
                     task_id: str | None = None,
                     created_at: str | None = None) -> str:
         """`task_id` and `created_at` are for the demo's invented history
@@ -2438,9 +2442,9 @@ class Database:
                         lifecycle, lifecycle_events, target_instance_id,
                         depends_on, created_by, capsule_id, provider,
                         target_launch_id, for_session, exact_type, stop_server,
-                        files)
+                        files, results)
                        VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?)""",
+                               ?, ?)""",
                     (task_id, created_at, template, json.dumps(parameters),
                      1 if auto_manage else 0, gpu_type, region, filesystem,
                      lifecycle, events, target_instance_id,
@@ -2449,7 +2453,8 @@ class Database:
                      provider if auto_manage else None,
                      None if auto_manage else target_launch_id, for_session,
                      1 if exact_type else 0, 1 if stop_server else 0,
-                     json.dumps(files) if files else None),
+                     json.dumps(files) if files else None,
+                     json.dumps({"state": "wanted"}) if copy_results else None),
                 )
                 if capsule_snapshot is not None:
                     from .run_capsules import canonical_json, capsule_sha256
@@ -2559,11 +2564,11 @@ class Database:
 
     def update_task(self, task_id: str, **fields: Any) -> None:
         allowed = {"status", "instance_id", "started_at", "finished_at",
-                   "exit_code", "error", "output_paths", "files"}
+                   "exit_code", "error", "output_paths", "files", "results"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unknown task fields: {unknown}")
-        for name in ("output_paths", "files"):
+        for name in ("output_paths", "files", "results"):
             if name in fields and not isinstance(fields[name], str):
                 fields[name] = json.dumps(fields[name])
         cols = ", ".join(f"{k} = ?" for k in fields)
@@ -2616,8 +2621,9 @@ class Database:
         task["output_paths"] = json.loads(task["output_paths"] or "[]")
         task["auto_manage"] = bool(task.get("auto_manage"))
         task["stop_server"] = bool(task.get("stop_server"))
-        if (files := task.pop("files", None)):
-            task["files"] = json.loads(files)
+        for name in ("files", "results"):       # absent when there are none
+            if (said := task.pop(name, None)):
+                task[name] = json.loads(said)
         task["depends_on"] = json.loads(task["depends_on"]) if task.get("depends_on") else []
         events = json.loads(task["lifecycle_events"]) if task.get("lifecycle_events") else {}
         task["lifecycle_events"] = events
@@ -2627,6 +2633,14 @@ class Database:
         task["launch_to_ready_seconds"] = _interval(
             events.get("launching"), events.get("ready"))
         return task
+
+    def tasks_with_results_to_copy(self) -> list[dict]:
+        """The jobs that ended and whose results somebody waits for."""
+        marks = ", ".join("?" for _ in self.FINISHED_STATUSES)
+        return [task for row in self._execute(
+                    f"SELECT * FROM tasks WHERE results IS NOT NULL AND status IN ({marks})",
+                    self.FINISHED_STATUSES).fetchall()
+                if (task := self._task_row(row))["results"]["state"] in ("wanted", "copying")]
 
     def job_file_ids(self) -> tuple[set[str], set[str]]:
         """(needed, over): the kept files of the jobs that are queued or
@@ -3045,6 +3059,7 @@ class Database:
         keep |= {r["id"] for r in self._execute(
             f"SELECT id FROM tasks WHERE auto_manage = 1 "
             f"AND lifecycle IN ({owning})", self._OWNING_LIFECYCLE)}
+        keep |= {t["id"] for t in self.tasks_with_results_to_copy()}
         placeholders = ", ".join("?" for _ in self.FINISHED_STATUSES)
         with self._lock:
             ids = [r["id"] for r in self._conn.execute(

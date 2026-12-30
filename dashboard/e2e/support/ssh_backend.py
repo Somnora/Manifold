@@ -1,8 +1,9 @@
 """A backend with mock clouds and one instance whose SSH server is a real one
 with a slow line (backend/tests/ssh_box.py), for e2e/upload.mjs,
 e2e/upload-folder.mjs, e2e/job-files.mjs and e2e/files-panel.mjs. A job's container
-does not really run there, everything before it does. Nothing is read or written outside the folder it is given,
-and nothing can be spent.
+does not really run there, everything before and after it does, and a small file
+stands for what it writes. Nothing is read or written outside the folder it is
+given, and nothing can be spent.
 
     python ssh_backend.py <port> <folder>       (from backend/)
 
@@ -25,6 +26,7 @@ from app.main import create_app                              # noqa: E402
 from app.sidecar_client import RealSidecarClient             # noqa: E402
 from app.storage import MockStorage                          # noqa: E402
 from tests.conftest import make_settings                     # noqa: E402
+from tests.ssh_box import VOLUME                             # noqa: E402
 from tests.test_files import _launch_connected_async         # noqa: E402
 from tests.test_folder_download import FolderBox             # noqa: E402
 
@@ -57,7 +59,17 @@ async def main(port: int, folder: Path) -> None:
         while not server.started:
             await asyncio.sleep(0.05)
         instance_id = await _launch_connected_async(app, clouds)
-        app.state.dispatcher._gpu_ready.add(instance_id)     # it has none to wait for
+        dispatcher = app.state.dispatcher
+        dispatcher._gpu_ready.add(instance_id)     # it has none to wait for
+        run = dispatcher._stream_run
+
+        async def writes(conn, command, task_id):
+            ended = await run(conn, command, task_id)
+            wrote = box.path(f"{VOLUME}/outputs/{task_id}/model.bin")
+            wrote.parent.mkdir(parents=True)
+            wrote.write_bytes(b"weights")
+            return ended
+        dispatcher._stream_run = writes
         print("ready", instance_id, flush=True)
 
         words = asyncio.StreamReader()

@@ -55,6 +55,13 @@ CONNECTION_MODES = ("direct-ssh", "tailscale")
 _USE_DEFAULT_TIMEOUT = object()
 
 
+def link_is_gone(exc: BaseException) -> bool:
+    """Whether this is the connection's fault and not the machine's answer."""
+    return isinstance(exc, (ConnectionError, asyncssh.DisconnectError,
+                            asyncssh.ChannelOpenError, asyncssh.SFTPNoConnection,
+                            asyncssh.SFTPConnectionLost))
+
+
 def _as_sent(path: str) -> str | bytes:
     """asyncssh sends a name as UTF-8, or the bytes that it is given."""
     return path if readable(path) == path else path.encode("utf-8", "surrogateescape")
@@ -1451,6 +1458,30 @@ class MockSSHConnection:
                 stderr = ""
 
             return _Checksum()
+
+        from .job_results import CLOCK, asked_of
+        if command == CLOCK:
+            class _Clock:
+                exit_status = 0
+                stdout = str(time.time())
+                stderr = ""
+
+            return _Clock()
+
+        if asked := asked_of(command):
+            # What a job wrote. Nothing ran in here, and the file says so.
+            wrote = asked["places"][0] + "/result-of-the-demo.txt"
+            text = b"This is the demo: no job really ran, so this is no real result.\n"
+            self.sftp_files[wrote] = text
+
+            class _Wrote:
+                exit_status = 0
+                stdout = json.dumps({
+                    "files": [[wrote.removeprefix(asked["root"] + "/"), len(text)]],
+                    "count": 1, "bytes": len(text), "unread": 0})
+                stderr = ""
+
+            return _Wrote()
 
         if "find \"$real\"" in command:
             # folder_download.look_line: everything here can be read.

@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.brains import BrainRegistry
-from app.config import Guardrails, LaunchPolicy, Settings, SSHSettings
+from app.config import (Guardrails, LaunchPolicy, Settings, SSHSettings,
+                        TaskSettings)
 from app.connections import MockSSHConnection
 from app.db import Database
 from app.lambda_api import MockLambdaClient
@@ -38,6 +39,7 @@ def make_settings(tmp_path, **overrides) -> Settings:
             reconnect_max_seconds=0.05,
         ),
         db_path=str(tmp_path / "test.db"),
+        tasks=TaskSettings(results_dir=str(tmp_path / "results")),
     )
     defaults.update(overrides)
     return Settings(**defaults)

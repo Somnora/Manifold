@@ -104,6 +104,9 @@ To train a model on the result, use `output_format: alpaca` and go on with
 
 ## 4. Pull the results down
 
+Check **Copy its results to this computer** in the job's form, and what it wrote
+is in `~/Manifold/results/` when it has succeeded. Or by hand:
+
 Browse → `synthesized/` → **Download** the .jsonl (or **Download folder
 (.tar.gz)** to grab everything). Done: raw scrapes stay on the filesystem
 for re-synthesis with a better instruction. The box can be terminated:

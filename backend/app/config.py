@@ -219,6 +219,11 @@ class TaskSettings:
     # anyway) instead of burning billed minutes on a doomed container.
     gpu_ready_timeout_seconds: float = 180.0
     gpu_ready_poll_seconds: float = 10.0
+    # Where the results of a job go that is asked to copy them here (Phase
+    # 492), and what bounds the copy: the machine costs money meanwhile.
+    results_dir: str = "~/Manifold/results"
+    results_max_gb: float = 5.0
+    results_max_minutes: float = 15.0
 
 
 @dataclass(frozen=True)
@@ -1280,6 +1285,9 @@ def load_settings(
             poll_seconds=tasks.number("poll_seconds", 1.0, least=0.1),
             gpu_ready_timeout_seconds=tasks.number("gpu_ready_timeout_seconds", 180),
             gpu_ready_poll_seconds=tasks.number("gpu_ready_poll_seconds", 10, least=1),
+            results_dir=tasks.text("results_dir", "~/Manifold/results"),
+            results_max_gb=tasks.number("results_max_gb", 5),
+            results_max_minutes=tasks.number("results_max_minutes", 15),
         ),
         idle=IdleSettings(
             # The least that one launch may ask for is the least here too: 0 is

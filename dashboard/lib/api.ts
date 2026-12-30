@@ -767,6 +767,19 @@ export type Task = {
   capsule_id?: string | null;
   // What came with it from somebody's computer (Phase 491).
   files?: { path: string; bytes: number; sha256: string; folder?: boolean }[];
+  // How the copy of what it wrote went (Phase 492). Absent: nobody asked for one.
+  results?: JobResults;
+};
+
+export type JobResults = {
+  state: "wanted" | "copying" | "here" | "partly" | "none" | "failed";
+  files?: number;
+  bytes?: number;
+  of_files?: number;
+  of_bytes?: number;
+  folder?: string;
+  left?: { files: number; bytes: number; why: string; named: string[] };
+  error?: string;
 };
 
 export type RunCapsuleSummary = {
@@ -1486,9 +1499,12 @@ export const api = {
     }),
 
   templates: () =>
-    request<{ templates: Template[]; errors: Record<string, string> }>(
-      "/templates",
-    ),
+    request<{
+      templates: Template[];
+      errors: Record<string, string>;
+      // Where a job's results go on this computer, and how much of them.
+      results: { folder: string; max_gb: number; max_minutes: number };
+    }>("/templates"),
 
   tasks: () => request<{ tasks: Task[] }>("/tasks").then((r) => r.tasks),
 
@@ -1500,6 +1516,7 @@ export const api = {
     dependsOn?: string[],
     stopServer?: boolean,
     files?: JobFile[],
+    copyResults?: boolean,
   ) =>
     request<{
       // What it cost is only in the list.
@@ -1517,6 +1534,7 @@ export const api = {
         ...(dependsOn && dependsOn.length ? { depends_on: dependsOn } : {}),
         ...(stopServer ? { stop_server: true } : {}),
         ...(files && files.length ? { files } : {}),
+        ...(copyResults ? { copy_results: true } : {}),
       }),
     }),
 

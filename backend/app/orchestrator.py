@@ -131,6 +131,12 @@ logger = logging.getLogger("manifold.orchestrator")
 ARRIVING = ".manifold-part"
 
 
+def forget_arriving(folder: Path) -> None:
+    """Delete what arrived of files that are not all here."""
+    for left in folder.rglob("*" + ARRIVING):
+        left.unlink()
+
+
 def _pin_name(conn) -> str:
     """The name a connection's host key is pinned under: "[host]:port" for
     a non-default SSH port, the bare host otherwise (Phase 117). A
@@ -5336,8 +5342,13 @@ class Orchestrator:
         conn = self.connections.get(instance_id)
         if conn is None:
             raise ConnectionError(self.no_connection(instance_id))
-        remote = remote_path(rel_path)
-        target = local_path(local_dir, instance_id, rel_path)
+        return await self.copy_here(conn, remote_path(rel_path),
+                                    local_path(local_dir, instance_id, rel_path))
+
+    async def copy_here(self, conn, remote: str, target: Path,
+                        on_chunk: Callable[[int], None] | None = None) -> int:
+        """One file of a machine, as `_download_to_local` says it. `on_chunk` is
+        told how much of it has arrived."""
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ARRIVING)
         # Not the size from the look, which can be old by now.
@@ -5351,6 +5362,8 @@ class Orchestrator:
                 keep_room(partial.parent)
                 fh.write(chunk)
                 written += len(chunk)
+                if on_chunk:
+                    on_chunk(written)
             if written < size:
                 raise OSError(f"only {written} of {size} bytes arrived")
             # The machine is ended next, and this is the only copy then.
@@ -5379,9 +5392,7 @@ class Orchestrator:
     def _forget_arriving(self, instance_id: str) -> None:
         """What had arrived of files that were not saved. Their machine is
         gone, so nothing can go on with it."""
-        folder = Path(self._data_safety().local_dir).expanduser() / instance_id
-        for left in folder.rglob("*" + ARRIVING):
-            left.unlink()
+        forget_arriving(Path(self._data_safety().local_dir).expanduser() / instance_id)
 
     async def sync_ephemeral(self, instance_id: str, *, everything: bool = True,
                              leave: Collection[str] = ()) -> dict:

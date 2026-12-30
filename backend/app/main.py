@@ -671,6 +671,9 @@ class TaskRequest(RequestModel):
     input_artifacts: list[dict] = Field(default_factory=list)
     # Put on the job's filesystem before it starts (Phase 491).
     files: list[JobFile] = Field(default_factory=list, max_length=200)
+    # What it wrote is copied to this computer when it has succeeded, before
+    # its machine is ended (Phase 492).
+    copy_results: bool = False
 
 
 class ModelPlanRequest(RequestModel):
@@ -1334,6 +1337,10 @@ def create_app(
             shared_model = MockModelClient()
             model_client_factory = lambda conn: shared_model  # noqa: E731
         lambda_client = lambda_client or MockLambdaClient()
+        # Invented results do not belong among somebody's real ones.
+        db_file = Path(settings.db_path)
+        settings = replace(settings, tasks=replace(
+            settings.tasks, results_dir=str(db_file.with_name(f"{db_file.stem}-results"))))
         if storage_factory is None:
             shared = MockStorage()
             if mock_seed_days > 0:      # what the invented jobs wrote
@@ -5370,7 +5377,11 @@ def create_app(
             out.append(entry)
         out.sort(key=lambda e: (0, favorites.index(e["name"]))
                  if e["favorite"] else (1, 0))
-        return {"templates": out, "errors": template_errors}
+        return {"templates": out, "errors": template_errors,
+                # Where copy_results of a job puts what it wrote, and how much.
+                "results": {"folder": settings.tasks.results_dir,
+                            "max_gb": settings.tasks.results_max_gb,
+                            "max_minutes": settings.tasks.results_max_minutes}}
 
     @app.post("/templates/custom", status_code=201)
     async def save_custom_template(req: CustomTemplateRequest):
@@ -5531,6 +5542,10 @@ def create_app(
                 422, "Nothing was queued: stop_server only counts for a job that "
                      "needs GPU memory of its own (a training, a merge) on the "
                      "machine that target_instance_id names.")
+        if req.copy_results and template.role == "server":
+            raise HTTPException(
+                422, f"Nothing was queued: {req.template} runs until it is stopped, so "
+                     f"there is no end at which copy_results could copy what it wrote.")
         # --trust-remote-code is policy-gated (Phase 115); a refusal is a
         # 403 from the orchestrator, audited, before anything is queued.
         orchestrator.guard_remote_code(
@@ -5610,7 +5625,7 @@ def create_app(
                 auto_manage=True, gpu_type=req.gpu_type, region=req.region,
                 filesystem=req.filesystem, depends_on=depends_on,
                 created_by=current_principal(), capsule_snapshot=snapshot,
-                provider=provider, files=files)
+                provider=provider, files=files, copy_results=req.copy_results)
             db.record_audit(
                 current_principal(), "task_enqueue_auto",
                 f"{task_id} ({req.template}) auto-manage {provider} "
@@ -5623,7 +5638,8 @@ def create_app(
                                     depends_on=depends_on,
                                     created_by=current_principal(),
                                     capsule_snapshot=snapshot,
-                                    stop_server=req.stop_server, files=files)
+                                    stop_server=req.stop_server, files=files,
+                                    copy_results=req.copy_results)
             db.record_audit(
                 current_principal(), "task_enqueue",
                 f"{task_id} ({req.template})"

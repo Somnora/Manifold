@@ -78,9 +78,13 @@ the earlier folder is kept as `<run_name>-before-<date and time>`.
 
 ### 4. Bring the policy home
 
-The trained policy is in `<filesystem>/outputs/<run_name>/` - download
-it from the Files browser or MCP `download_file`, the whole folder in one call. It is a few hundred
-MB at most.
+The trained policy is in `<filesystem>/outputs/<run_name>/`. When you queue the
+training with auto-manage, **Copy its results to this computer** is on: what it
+wrote is in `~/Manifold/results/` before its machine is ended. It is a few
+hundred MB at most.
+
+While a machine with that filesystem runs you can also download it from the
+Files browser or with MCP `download_file`, the whole folder in one call.
 
 ### 5. Run it ON the arm, not in the cloud
 
