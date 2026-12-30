@@ -25008,3 +25008,17 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   (`max_lifetime_seconds`, `bootstrap`, `run_detached`). "Idle timeout" and "Keep
   alive" stay too, because messages of the backend and the bell use them.
 - The cloud stood twice in the head of a card; the second is gone.
+
+## 2026-12-30 - Phase 489: a name given at the launch is the machine's name
+
+- 31 of the 70 launches that agents made here had a name. It went to the cloud and
+  came back in the list of machines, so the card showed it, but the bell and the
+  Models page (Phases 486 and 487) fell back to the type.
+- **What:** the launch row keeps it (`launches.name`, NULL when nobody gave one, and
+  then absent in an answer), and `db.machine_name` asks it after a name from the
+  card. The Activity page shows it with the launch. A node of a cluster is
+  "nightly (2 of 4)".
+- **Why not ask the cloud's list:** the bell also speaks of machines that are gone,
+  and of clouds that do not answer.
+- The name that Manifold makes up for the cloud ("manifold-<launch id>") is not
+  kept: it says less than the type.

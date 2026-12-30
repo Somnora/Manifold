@@ -543,6 +543,7 @@ export type Launch = {
   // read carries it, so the form that launched has to show it.
   cross_provider_warning?: string;
   created_at: string;
+  name?: string; // given at the launch; absent when nobody gave one
   requested_type: string;
   launched_type: string | null;
   region: string;

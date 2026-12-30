@@ -1239,6 +1239,9 @@ class Database:
         # Phase 431: the private key file on this computer that opens the
         # machine. NULL: nobody compared. It is read by launch_key_file only.
         self._ensure_column("launches", "ssh_key_file", "TEXT")
+        # Phase 489: what whoever launched it called the machine. NULL: nobody
+        # gave a name, or the row is older.
+        self._ensure_column("launches", "name", "TEXT")
         # Phase 273: what makes an alias stop waking after wakes in vain.
         self._ensure_column("autowake_aliases", "failed_wakes",
                             "INTEGER NOT NULL DEFAULT 0")
@@ -1469,6 +1472,7 @@ class Database:
         extra_filesystems: list[str] | None = None,
         bootstrap: str | None = None,
         ssh_key_file: str | None = None,
+        name: str | None = None,
     ) -> str:
         """Insert a launch row and return its id.
 
@@ -1492,7 +1496,7 @@ class Database:
             max_active_seconds=max_active_seconds, provider=provider,
             created_at=created_at, created_by=created_by, purpose=purpose,
             extra_filesystems=extra_filesystems, bootstrap=bootstrap,
-            ssh_key_file=ssh_key_file))
+            ssh_key_file=ssh_key_file, name=name))
         return launch_id
 
     @staticmethod
@@ -1514,6 +1518,7 @@ class Database:
         extra_filesystems: list[str] | None = None,
         bootstrap: str | None = None,
         ssh_key_file: str | None = None,
+        name: str | None = None,
     ) -> tuple[str, tuple]:
         """The one INSERT that writes a launch row, as (sql, params).
 
@@ -1527,8 +1532,8 @@ class Database:
                 connection_mode, hourly_rate_cents, status,
                 idle_timeout_seconds, max_lifetime_seconds,
                 max_active_seconds, created_by, purpose, extra_filesystems,
-                bootstrap, ssh_key_file)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'launching', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                bootstrap, ssh_key_file, name)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'launching', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (launch_id, provider, created_at or utcnow(), requested_type,
              region, filesystem, connection_mode, hourly_rate_cents,
              idle_timeout_seconds, max_lifetime_seconds, max_active_seconds,
@@ -1537,7 +1542,8 @@ class Database:
              # The script is stored VERBATIM (it is a file the box will run;
              # stripping it would edit the user's code), but a blank one is
              # NULL: "no bootstrap" has exactly one spelling.
-             bootstrap if (bootstrap or "").strip() else None, ssh_key_file),
+             bootstrap if (bootstrap or "").strip() else None, ssh_key_file,
+             (name or "").strip() or None),
         )
 
     @staticmethod
@@ -1553,6 +1559,8 @@ class Database:
         """
         launch = dict(row)
         launch.pop("ssh_key_file", None)    # a path on this computer: no client's
+        if launch.get("name") is None:      # nobody gave one, or an older row
+            launch.pop("name", None)
         raw = launch.pop("extra_filesystems", None)
         if raw:
             launch["extra_filesystems"] = json.loads(raw)
@@ -3684,15 +3692,17 @@ class Database:
         return {r["instance_id"]: r["name"] for r in rows}
 
     def machine_name(self, instance_id: str) -> str:
-        """What a person calls this machine: the name they gave it, else its
-        type. The end of its id is added only when another machine of that
-        type runs as well (Phase 487)."""
+        """What a person calls this machine: the name they gave it, on its
+        card or else at its launch, or its type. The end of its id is added
+        to a type only when another such machine runs as well (Phase 487)."""
         named = self._execute("SELECT name FROM instance_names WHERE instance_id = ?",
                               (instance_id,)).fetchone()
         if named:
             return named["name"]
-        launch = self.find_launch_by_instance(instance_id)
-        kind = launch and (launch["launched_type"] or launch["requested_type"])
+        launch = self.find_launch_by_instance(instance_id) or {}
+        if launch.get("name"):
+            return launch["name"]
+        kind = launch.get("launched_type") or launch.get("requested_type")
         if not kind:
             return f"instance {instance_id[:12]}"
         marks = ",".join("?" for _ in LIVE_LAUNCH_STATUSES)

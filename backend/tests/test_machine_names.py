@@ -3,6 +3,8 @@
 
 import pytest
 
+from tests.conftest import wait_for_launch_status
+from tests.test_clusters_multinode import A10, make_orch, stop_launch_tasks
 from tests.test_reconcile import launch_connected
 
 
@@ -24,6 +26,29 @@ def test_a_name_that_the_user_gave_counts_first(client, machine):
     client.post(f"/instances/{machine}/name", json={"name": "trainer"})
     another(db)
     assert db.machine_name(machine) == "trainer"
+
+
+@pytest.mark.parametrize("given, called", [("nightly", "nightly"), (" ", "gpu_1x_a10")])
+def test_a_name_from_the_launch_counts_too(client, given, called):
+    """31 of 70 launches had one, and the bell said the type (Phase 489)."""
+    db = client.app.state.orchestrator.db
+    launch = client.post("/instances", json={
+        "instance_type": "gpu_1x_a10", "region": "us-east-1", "filesystem": "manifold-data",
+        "name": given}).json()["launch"]
+    machine = wait_for_launch_status(client, launch["id"], ("active",))["lambda_instance_id"]
+    listed = next(l for l in client.get("/launches").json()["launches"] if l["id"] == launch["id"])
+    assert db.machine_name(machine) == called
+    assert listed.get("name", "nobody gave one") == (given.strip() or "nobody gave one")
+    client.post(f"/instances/{machine}/name", json={"name": "trainer"})
+    assert db.machine_name(machine) == "trainer"
+
+
+async def test_the_machines_of_a_cluster_say_which(tmp_path):
+    orch, db, _ = make_orch(tmp_path)
+    await orch.launch_cluster(**A10, node_count=2, name="nightly")
+    await stop_launch_tasks(orch)
+    assert sorted(launch["name"] for launch in db.list_launches()) == [
+        "nightly (1 of 2)", "nightly (2 of 2)"]
 
 
 def test_two_of_one_type_are_told_apart(client, machine):

@@ -233,6 +233,7 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
           {formatDate(l.created_at)}
         </td>
         <td className="px-4 py-2">
+          {l.name && <span className="mr-1.5 font-medium text-zinc-900">{l.name}</span>}
           {l.requested_type}
           {fellBack && (
             <span className="text-zinc-500"> (launched {l.launched_type})</span>

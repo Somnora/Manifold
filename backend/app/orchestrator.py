@@ -1891,7 +1891,7 @@ class Orchestrator:
                        name: str = "") -> dict:
         """Write one admitted launch and start its pipeline. Synchronous on
         purpose: see _admit_launch."""
-        launch_id = self.db.create_launch(**self._launch_row(admission))
+        launch_id = self.db.create_launch(**self._launch_row(admission), name=name)
         plan = self._plan_for(admission, launch_id,
                               name or f"manifold-{launch_id}")
         self._launch_tasks[launch_id] = asyncio.create_task(self._run_launch(plan))
@@ -3023,7 +3023,9 @@ class Orchestrator:
             launch_id = uuid.uuid4().hex[:12]
             hostname = cluster_hostname(cluster_id, rank)
             nodes.append({
-                "launch": self._launch_row(admission, launch_id),
+                "launch": {**self._launch_row(admission, launch_id),
+                           "name": name if node_count == 1 else
+                           f"{cluster_name} ({rank + 1} of {node_count})"},
                 "role": "head" if rank == 0 else "worker",
                 "node_index": rank,
                 "hostname": hostname,
@@ -5704,7 +5706,8 @@ class Orchestrator:
 
     def _name_and_price(self, launch: dict) -> str:
         kind = launch["launched_type"] or launch["requested_type"]
-        name = self.db.instance_names().get(launch["lambda_instance_id"])
+        name = (self.db.instance_names().get(launch["lambda_instance_id"])
+                or launch.get("name"))
         cents = launch["hourly_rate_cents"]
         about = [kind] * bool(name) + [f"${cents / 100:.2f} an hour"] * bool(cents)
         return (name or kind) + (f" ({', '.join(about)})" if about else "")
