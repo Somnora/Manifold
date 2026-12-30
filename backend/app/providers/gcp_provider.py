@@ -365,6 +365,9 @@ class RealGCPProvider(GCPProvider):
         # key MATERIAL in metadata, not a registered name like Lambda.
         self._public_key_fn = public_key_fn
         self._warned = False
+        # Whether somebody has to sign in, by Google's last answer. None: it
+        # has not answered yet.
+        self.login_needed: bool | None = None
 
     def use_project(self, project_id: str, default_zone: str,
                     credentials_file: str) -> None:
@@ -377,6 +380,14 @@ class RealGCPProvider(GCPProvider):
         if credentials_file:
             os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = credentials_file
         self.project_id = project_id
+
+    @property
+    def uses_a_file(self) -> bool:
+        """A service account's file is used and not somebody's login, which
+        would change nothing then."""
+        import os
+        return bool(self.credentials_file
+                    or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"))
 
     def unconfigured_reason(self) -> Optional[str]:
         """No project id means nothing here can work, and the catalog says
@@ -450,7 +461,9 @@ class RealGCPProvider(GCPProvider):
         """Run one sync SDK call off the event loop, translating auth
         failures into the sentence that fixes them."""
         try:
-            return await in_thread(fn)
+            answer = await in_thread(fn)
+            self.login_needed = False
+            return answer
         except (ProviderError, _StillAtIt):
             raise
         except Exception as exc:
@@ -461,15 +474,28 @@ class RealGCPProvider(GCPProvider):
             # weeks), so they must read as the one command that fixes them,
             # not as a traceback - this exact wording was hit live at the
             # 2026-08-15 gate when a 21-day-old ADC token expired.
+            # One that Google's library would try again (`retryable`) is an
+            # outage of their login service, and says nothing of the login.
             if ("reauthentication" in lower
-                    or type(exc).__name__ == "RefreshError"):
+                    or type(exc).__name__ == "RefreshError"
+                    and not getattr(exc, "retryable", False)):
                 # Set up, and refused: what it runs goes on running.
+                if self.uses_a_file:
+                    raise ProviderAuthRefused(
+                        "Google no longer accepts the credentials file that "
+                        "Manifold uses (GOOGLE_APPLICATION_CREDENTIALS). Its "
+                        "key may have been deleted, or its account switched "
+                        "off. Make a new key for the service account, or sign "
+                        "in without a file."
+                    ) from exc
+                self.login_needed = True
                 raise ProviderAuthRefused(
                     "Your Google login has expired (ADC refresh tokens "
                     "age out). Run `gcloud auth application-default login` "
                     "to sign in again; nothing else needs changing."
                 ) from exc
             if "default credentials" in lower or "ADC" in text:
+                self.login_needed = True
                 raise ProviderUnavailable(
                     "No Google credentials found. Run `gcloud auth "
                     "application-default login` (browser OAuth, keyless) or "

@@ -231,7 +231,8 @@ const install = async (status) => {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Connect a cloud" }).click();
   await welcome.locator("xpath=../..").getByRole("button", { name: "Google Cloud" }).click();
-  ok(await page.getByText("gcloud auth application-default login").count() === 1 &&
+  ok(await page.getByText("gcloud auth application-default login").waitFor()
+       .then(() => true, () => false) &&
      await page.getByPlaceholder("paste your Lambda Cloud API key").count() === 0,
      "the guide knows Google, and says which login it uses");
   await page.getByPlaceholder("Project ID").fill("crop-models");

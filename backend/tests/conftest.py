@@ -63,6 +63,8 @@ def _programs_work_elsewhere(tmp_path_factory):
         made = BrainRegistry.__init__
         ours.setattr(BrainRegistry, "__init__", lambda self, *args, which=None, **more: made(
             self, *args, which=which or (lambda name: None), **more))
+        # A test that presses the button must not open Google's page (Phase 476).
+        ours.setattr("app.google_login.installed", lambda: None)
         # The SSH keys of whoever runs the tests are none of their business.
         ours.setattr("app.ssh_keys.FOLDER", str(tmp_path_factory.getbasetemp() / "no-keys"))
         ours.delenv("SSH_AUTH_SOCK", raising=False)

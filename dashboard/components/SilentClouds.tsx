@@ -1,6 +1,7 @@
 "use client";
 
 import { type Fleet } from "@/lib/api";
+import { GoogleSignIn } from "@/components/GoogleSignIn";
 import { cloudName, formatDate, formatMoney } from "@/lib/format";
 
 // Clouds that did not say what they are running, above the list of instances.
@@ -52,6 +53,7 @@ export function SilentClouds({ fleet }: { fleet: Fleet }) {
           </p>
         )}
         <p className="break-words text-xs opacity-80">{cloud.problem}</p>
+        {cloud.provider === "gcp" && <GoogleSignIn />}
       </div>
     );
   });

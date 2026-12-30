@@ -106,6 +106,7 @@ from .auth import (
     valid_principal_name,
 )
 from . import folder_download
+from . import google_login
 from . import localmodels
 from . import model_keys
 from . import uploads
@@ -1805,6 +1806,7 @@ def create_app(
         await term_sessions.stop()
         await local_runners.stop_all()
         await app.state.demo.stop()
+        await app.state.google_login.stop()
         await brains.aclose()
         await orchestrator.shutdown()
         await lambda_client.close()
@@ -1826,6 +1828,12 @@ def create_app(
     app.state.brains = brains
     app.state.local_runners = local_runners
     app.state.demo = Demo(demo_argv())
+
+    def _signed_in_to_google() -> None:
+        # What Google said of the login before is about another one.
+        orchestrator.providers.get_provider("gcp").login_needed = None
+
+    app.state.google_login = google_login.GoogleLogin(_signed_in_to_google)
     app.state.pull_manager = pull_manager
     app.state.research_keys = research_keys
     app.state.autopilot = autopilot
@@ -2105,6 +2113,48 @@ def create_app(
         """End the demo that was started here. Its files are deleted."""
         await app.state.demo.stop()
         return {"demo_url": None}
+
+    def _no_google_login(request: Request) -> str | None:
+        """Why nobody can sign in to Google from here, or None."""
+        if mock:
+            return "In mock mode Google is made up."
+        if getattr(orchestrator.providers.get_provider("gcp"), "uses_a_file", False):
+            return ("Manifold uses a credentials file for Google "
+                    "(GOOGLE_APPLICATION_CREDENTIALS), and no login.")
+        if not from_this_machine(request.scope):
+            return ("Google's page opens on the computer Manifold runs on. "
+                    "Open Manifold there to sign in.")
+        if google_login.installed() is None:
+            return ("Google's gcloud program is not on this computer. Get it "
+                    "from https://cloud.google.com/sdk/docs/install.")
+        return None
+
+    def _google_login(request: Request) -> dict:
+        login = app.state.google_login
+        return {
+            "state": login.state, "problem": login.problem,
+            # By Google's last answer; null while it has not said.
+            "needed": getattr(orchestrator.providers.get_provider("gcp"),
+                              "login_needed", None),
+            "why_not": _no_google_login(request),
+        }
+
+    @app.get("/google-login")
+    async def google_login_state(request: Request):
+        """Whether somebody has to sign in to Google, whether that can be done
+        from here (`why_not` is null then), and how far it is."""
+        return _google_login(request)
+
+    @app.post("/google-login")
+    async def sign_in_to_google(request: Request):
+        """Open Google's sign-in page in this computer's browser, by its own
+        gcloud program. Again, when somebody closed the page."""
+        if why_not := _no_google_login(request):
+            raise HTTPException(409, why_not)
+        await app.state.google_login.start(google_login.installed())
+        db.record_audit(current_principal(), "google_login",
+                        "opened Google's sign-in page on this computer")
+        return _google_login(request)
 
     @app.get("/settings/status")
     async def settings_status():

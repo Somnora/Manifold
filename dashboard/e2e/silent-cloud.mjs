@@ -112,6 +112,13 @@ answer = {
     on_record: [],
   }],
 };
+// Somebody has to sign in, and can do that from here (Phase 476).
+const login = { state: "idle", problem: null, needed: true, why_not: null };
+let pages = 0;
+await page.route((url) => url.pathname === "/google-login", (route) => {
+  if (route.request().method() === "POST") { pages += 1; login.state = "waiting"; }
+  return route.fulfill({ json: login });
+});
 await open();
 await page.getByText("Google Cloud did not say what is running there").waitFor({ timeout: 30000 });
 await chip.waitFor({ timeout: 30000 });
@@ -121,6 +128,17 @@ ok(text.includes("Nothing else is known to be running."), "the empty list says w
 ok(!text.includes(NOTHING), `"${NOTHING}" is not said`);
 ok((await chip.innerText()).trim() === "$0.00/hr + ?", "the header does not claim $0");
 await shot("silent-nothing-known");
+const seenOn = (what) => notes.first().getByText(what).waitFor({ timeout: 30000 })
+  .then(() => true, () => false);
+await notes.first().getByRole("button", { name: "Sign in to Google" }).click();
+ok(await seenOn("Finish signing in on Google") && pages === 1,
+   "one click opens Google's page, and says where to go on");
+Object.assign(login, { state: "failed", problem: "Nobody signed in within 10 minutes." });
+ok(await seenOn("Nobody signed in within 10 minutes."), "a page that nobody used is said");
+await notes.first().getByRole("button", { name: "Sign in to Google" }).click();
+await seenOn("Finish signing in on Google");
+Object.assign(login, { state: "done", problem: null, needed: false });
+ok(await seenOn("You are signed in to Google."), "and so is a login that worked");
 
 // 4. Everybody answered: now it may be said.
 answer = { instances: [], clouds_not_answering: [], turned_off: [] };

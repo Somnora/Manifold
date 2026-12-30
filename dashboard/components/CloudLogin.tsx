@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { ask } from "@/components/Ask";
 import { CommandLine } from "@/components/ConnectAgentPanel";
+import { GoogleSignIn } from "@/components/GoogleSignIn";
 import { api, ApiError, type CloudSaved } from "@/lib/api";
 import { cloudName } from "@/lib/format";
 
@@ -168,7 +169,12 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
         </a>{" "}
         on this computer. Sign in once:
       </p>
-      <CommandLine label="Terminal" command="gcloud auth application-default login" />
+      <GoogleSignIn
+        always
+        otherwise={
+          <CommandLine label="Terminal" command="gcloud auth application-default login" />
+        }
+      />
       <p className="text-xs text-zinc-500">
         Then name the project that pays. A new project may use no GPUs at all until
         Google raises its quota; the launch form shows it.

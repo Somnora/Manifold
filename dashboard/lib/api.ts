@@ -383,6 +383,15 @@ export type Volume = {
   fstype?: string | null;
 };
 
+// Signing in to Google from here. `needed` is Google's last word on it, null
+// while it has not answered; `why_not` says why it cannot be done here.
+export type GoogleLogin = {
+  state: "idle" | "waiting" | "done" | "failed";
+  problem: string | null;
+  needed: boolean | null;
+  why_not: string | null;
+};
+
 // A cloud that did not say what it is running. Its boxes in the list are the
 // ones it listed last, and on_record are launches there that may be running
 // as well. Neither may be read as "nothing is running".
@@ -1637,6 +1646,10 @@ export const api = {
       max_lifetime_max_seconds: number;
       boot_timeout_seconds: number;
     }>("/settings/status"),
+
+  googleLogin: () => request<GoogleLogin>("/google-login"),
+
+  signInToGoogle: () => request<GoogleLogin>("/google-login", { method: "POST" }),
 
   // The first start of a packaged program can take a minute or more.
   startDemo: () =>

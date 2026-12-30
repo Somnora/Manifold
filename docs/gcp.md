@@ -7,7 +7,10 @@ jobs, and the same teardown safety as Lambda. Same door, second cloud.
 
 Manifold never takes a Google key. It uses the sign-in of Google's own
 [`gcloud` program](https://cloud.google.com/sdk/docs/install) (Application
-Default Credentials), on the computer that Manifold runs on:
+Default Credentials), on the computer that Manifold runs on. With `gcloud`
+installed, press **Sign in to Google** under Settings, **Google Cloud
+Configuration**. It runs the second of these commands for you, which is the one
+that Manifold needs:
 
 ```bash
 gcloud auth login                          # the CLI itself
@@ -16,8 +19,8 @@ gcloud auth application-default login      # ADC - what Manifold's SDK uses
 
 Both open a browser OAuth into your Google account. Tokens live under
 `~/.config/gcloud/`, are revocable from your account page, and expire on
-Google's schedule - when they do, Manifold's error says exactly the
-command above instead of a traceback. A computer without a browser can use a
+Google's schedule, often after a few weeks. Manifold says so then and shows the
+same button beside the message; it needs no restart afterwards. A computer without a browser can use a
 service account's JSON file instead.
 
 Then tell Manifold which project pays: in the guide of the first start, or

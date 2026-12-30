@@ -24764,3 +24764,31 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - **Not done:** an agent's call stands there twice, as the call (`run_command`)
   and as what it did (`instance_command`). Only their order says that they belong
   together, and the log does not guess (Phase 100).
+
+## 2026-12-29 - Phase 476: signing in to Google with one click
+
+- **Seen:** Google's login runs out every few weeks. In one real evening it was
+  the answer to 17 questions in the log, and with Google as the chosen cloud the
+  launch form showed nothing but an error. The way out was a command in small
+  print, for a terminal that somebody with the Mac app may never have opened.
+- **What:** a button "Sign in to Google" beside that error on the Fleet page and
+  in the launch form, and in the form that sets Google up. It starts Google's
+  own `gcloud auth application-default login`, which opens the page in the
+  browser and writes the login itself. Manifold never sees it, as before. The
+  next question to Google reads it, without a restart.
+- Whether somebody has to sign in is what Google last answered
+  (`login_needed`), not a guess from the words of an error.
+- **Only at the computer Manifold runs on, and only for an admin:** the page
+  opens there. In mock mode, with a credentials file, or without gcloud there is
+  no button, and the command stays where it was.
+- **Two wrong sentences on the way:** a credentials file whose key was deleted
+  was called an expired login, with a command that changes nothing then. And an
+  outage of Google's login service was called one too.
+- gcloud waits for ever for a page that somebody closed. It is ended after ten
+  minutes, with Manifold, and when the page is opened again.
+- **Tried** with the real gcloud (590) with the bare settings of an app opened
+  from Finder, an empty settings folder and a stand-in for the browser: the page
+  was asked for after 1.3 seconds, and nothing was left running. Not tried: a
+  whole sign-in with a real account.
+- **Not chosen:** installing gcloud, or a sign-in of Manifold's own. That needs
+  an app registered with Google, and Manifold would hold the login.

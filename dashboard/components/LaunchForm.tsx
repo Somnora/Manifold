@@ -22,6 +22,7 @@ import { cloudName, formatMoney } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { AddThisKey } from "@/components/AddThisKey";
+import { GoogleSignIn } from "@/components/GoogleSignIn";
 import { HardwareGuide } from "@/components/HardwareGuide";
 
 // Guided order of operations, mirroring Lambda's own console:
@@ -644,6 +645,11 @@ export function LaunchForm({
         {cloudSwitch}
         <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
           <p>{loadError}</p>
+          {provider === "gcp" && (
+            <div className="mt-2">
+              <GoogleSignIn onDone={loadAgain} />
+            </div>
+          )}
           <button
             type="button"
             className="mt-2 rounded border border-red-300 px-3 py-1 text-xs font-medium hover:bg-red-100 disabled:opacity-50"

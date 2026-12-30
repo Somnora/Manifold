@@ -389,6 +389,8 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("PATCH", "/gateway/aliases"): "admin",
     ("POST", "/settings/lambda-key"): "admin",
     ("POST", "/demo"): "admin",
+    ("GET", "/google-login"): "viewer",
+    ("POST", "/google-login"): "admin",
     ("DELETE", "/demo"): "admin",
     ("POST", "/settings/gcp-config"): "admin",
     # A Shadeform key has full access to the account it belongs to.
