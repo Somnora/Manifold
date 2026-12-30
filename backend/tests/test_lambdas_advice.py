@@ -5,7 +5,8 @@ import httpx
 import pytest
 
 from app.db import Database
-from app.lambda_api import LambdaAPIError, MockLambdaClient, RealLambdaClient
+from app.lambda_api import (LambdaAPIError, MockLambdaClient, RealLambdaClient,
+                            UnconfiguredLambdaClient)
 from app.orchestrator import Orchestrator, nothing_came_of
 from tests.conftest import make_settings, mock_connect_fn
 from tests.test_lambda_silent import Lambda, app_client
@@ -43,6 +44,31 @@ async def test_a_launch_that_lambda_refuses_says_what_to_do(tmp_path):
                               f"(global/account-inactive)")
     assert nothing_came_of(ended) is None
     await real.close()
+
+
+@pytest.mark.parametrize("answer, status, said", [
+    (inactive(), 400, f"Lambda knows this key, but refuses its account: Your account is "
+                      f"inactive. {ADVICE} Nothing was saved."),
+    (httpx.Response(401, json={"error": {"code": "global/invalid-api-key",
+                                         "message": "API key was invalid."}}),
+     400, "Lambda rejected this key: API key was invalid."),
+    (httpx.Response(500, json={"error": {"code": "global/internal-error",
+                                         "message": "An unexpected error occurred."}}),
+     502, "The key could not be checked, so it was not saved. Lambda answered: An unexpected"),
+])
+def test_only_a_key_that_lambda_does_not_know_is_called_rejected(tmp_path, answer, status, said):
+    """Phase 555. Somebody with a new account made one key after the other."""
+    with app_client(tmp_path, UnconfiguredLambdaClient(),
+                    lambda_client_factory=lambda key: Lambda(answer).client()) as client:
+        told = client.post("/settings/lambda-key", json={"api_key": "a-key"})
+    assert told.status_code == status and told.json()["detail"].startswith(said)
+    assert not (tmp_path / ".env").exists()
+
+
+def test_what_runs_there_is_not_known_and_why(tmp_path):
+    with app_client(tmp_path, Lambda(inactive()).client()) as client:
+        silent = client.get("/instances").json()["clouds_not_answering"]
+    assert [cloud["problem"] for cloud in silent] == [f"Your account is inactive. {ADVICE}"]
 
 
 def test_the_pages_are_told_as_well(tmp_path):

@@ -26162,3 +26162,18 @@ Correcting it without a word: the job would run with something else than was ask
 
 **Why:** The server ended with it, after its image was downloaded on a paid machine.
 Read in vLLM 0.36.0 and SGLang 1.0.1: neither has one parser under two spellings.
+
+## 2026-12-30 - Phase 555: only an unknown key is called rejected
+
+**Decided:** When a key is saved, only Lambda's 401 is "Lambda rejected this key". A
+403 says that the key is known and what is wrong with the account, with Lambda's
+advice; anything else says that the key could not be checked. At Shadeform the same:
+too many requests say nothing about the key. In all of these cases nothing is saved.
+
+**Alternatives:** Saving the key of an inactive account: every page would then show
+the refusal in place of the way to set the cloud up, and one more click later does it.
+
+**Why:** A new account without a payment method is the first thing that goes wrong for
+somebody new. "Rejected this key" sends them to make another key, which ends the same.
+Seen by walking through the first launch with a stand-in for Lambda that says so. The
+notice above the machines and a waiting job now give the advice too (Phase 551).

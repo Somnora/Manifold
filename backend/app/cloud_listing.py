@@ -72,7 +72,7 @@ class CloudAnswer:
     @property
     def problem(self) -> str:
         """The error in words. A timeout of httpx has no text of its own."""
-        said = str(getattr(self.error, "message", "") or self.error).strip()
+        said = str(getattr(self.error, "said", "") or self.error).strip()
         return (said or type(self.error).__name__)[:300]
 
 

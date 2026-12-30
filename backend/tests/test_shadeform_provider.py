@@ -1486,13 +1486,12 @@ def test_a_valid_key_is_saved_applied_and_never_shown(tmp_path, caplog):
 
 
 def test_a_rejected_key_is_not_saved_and_not_echoed(tmp_path):
-    def rejecting(api_key):
-        mock = MockShadeformProvider()
-        mock.unavailable = ("Shadeform refused the API key (HTTP 401) "
-                            "while listing instances.")
-        return mock
+    class Rejecting(MockShadeformProvider):
+        async def list_instances(self, *, fresh=False):
+            raise ProviderAuthRefused("Shadeform refused the API key (HTTP 401) "
+                                      "while listing instances.")
 
-    app = settings_app(tmp_path, rejecting)
+    app = settings_app(tmp_path, lambda key: Rejecting())
     with TestClient(app) as client:
         resp = client.post("/settings/shadeform-key", json={"api_key": KEY})
         assert resp.status_code == 400
@@ -1520,6 +1519,19 @@ def test_a_key_shadeform_refuses_is_a_400_not_an_outage(tmp_path):
         assert KEY not in resp.text
         env = tmp_path / ".env"
         assert not env.exists() or KEY not in env.read_text()
+
+
+def test_too_many_requests_say_nothing_about_the_key(tmp_path):
+    """Phase 555. It was "Shadeform did not accept this key"."""
+    app = settings_app(tmp_path, lambda key: RealShadeformProvider(
+        key, transport=httpx.MockTransport(lambda request: httpx.Response(429)),
+        sleep=no_sleep))
+    with TestClient(app) as client:
+        resp = client.post("/settings/shadeform-key", json={"api_key": KEY})
+        assert (resp.status_code, resp.json()["detail"]) == (502, (
+            "The key could not be checked, so it was not saved. Shadeform takes only "
+            "so many requests a minute from one account."))
+        assert not (tmp_path / ".env").exists()
 
 
 def test_an_unreachable_shadeform_is_a_502_not_a_bad_key(tmp_path):

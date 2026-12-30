@@ -105,7 +105,7 @@ class NothingSent(ConnectionError):
 def _what_it_said(exc: Exception) -> str:
     """A cloud's own words. Any other error's text may quote a request."""
     if isinstance(exc, LambdaAPIError):
-        return exc.message
+        return exc.said
     return str(exc) if isinstance(exc, ProviderError) else type(exc).__name__
 
 

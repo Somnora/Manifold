@@ -2347,9 +2347,15 @@ def create_app(
             types = await candidate.list_instance_types()
         except LambdaAPIError as exc:
             await candidate.close()
-            raise HTTPException(
-                400, f"Lambda rejected this key: {exc.said}"
-            )
+            # Only 401 is about the key (Phase 555).
+            if exc.status == 401:
+                raise HTTPException(400, f"Lambda rejected this key: {exc.said}")
+            if exc.status == 403:
+                raise HTTPException(
+                    400, f"Lambda knows this key, but refuses its account: {exc.said} "
+                         f"Nothing was saved. Save the key here again once that is settled.")
+            raise HTTPException(502, f"The key could not be checked, so it was not "
+                                     f"saved. Lambda answered: {exc.said}")
         except ProviderUnreachable as exc:
             await candidate.close()
             raise HTTPException(502, f"The key could not be checked, so it "
@@ -2437,8 +2443,9 @@ def create_app(
                 502, f"Could not reach Shadeform to validate the key "
                      f"({type(exc).__name__}); nothing was saved.")
         except ProviderError as exc:
-            raise HTTPException(
-                400, f"Shadeform did not accept this key: {exc}")
+            # Too many requests, for example: nothing about the key.
+            raise HTTPException(502, f"The key could not be checked, so it was not "
+                                     f"saved. {str(exc).rstrip('.')}.")
 
         account = "the Shadeform account of the key before this one"
         left = [] if mock else orchestrator.machines_left(
