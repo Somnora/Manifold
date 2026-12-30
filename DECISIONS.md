@@ -25641,3 +25641,27 @@ there all the time, and then every empty shell would ask. Reading the machine's 
 nothing there says which terminal is ours. Asking always: a question that comes every time is
 answered without reading it.
 
+## 2026-12-30 - Phase 521: every field has a name
+
+**What was wrong:** Twenty fields had only a placeholder, or nothing: the keys for the clouds
+and for storage, the goal of an Autopilot run, the message to an agent, the choice of a disk. A
+placeholder is gone with the first letter that is typed, and a screen reader may never say it.
+The comparison of models and its run records still had headings such as "Pass@1", "Med Turns",
+"Sel" and "TAMPERED".
+
+**Decided:** Every field has a `<label>` or an `aria-label`, and `readable.mjs` looks for one
+without on every page and in every window that it opens. The comparison says what its columns
+count, in plain headings with a sentence for each one under the mouse. A record whose checksum
+does not fit "does not match": that is what was found, and not who did it.
+
+**Found on the way:**
+- Two settings changed quickly one after the other: the answer to one can come from before the
+  other, and it took that one back on the page although it was saved. Only the last answer
+  counts now, because it knows all of them.
+- A name that starts a GPU machine was deleted without a question, with its machine, region and
+  limits. It asks now. Saving a name that is there already says first what it stands for.
+
+**Alternatives:** Holding every switch until the answer is there: it would feel broken on a slow
+computer. A visible label above each key field as well: the line above it says already what goes
+in.
+

@@ -1,5 +1,5 @@
-// Can everything on the pages be read, in words that somebody new knows, and is the
-// spend chart as wide as its card?
+// Can everything on the pages be read, in words that somebody new knows, has every
+// field a name, and is the spend chart as wide as its card?
 //
 // Same setup as harness-workbench.mjs (a mock backend that serves the static
 // export, zero spend):
@@ -57,6 +57,12 @@ const plain = async (what) => {
   const ours = what.endsWith("audit") ? [] : said
     .match(/[^\n]*\b(brains?|shootouts?|capsules?|cockpit|filebases?|swarm|principals?|harness|model hub|instances?(?!:)|loopback|fixture|buckets|serving plans?|waiting_approval)\b(?!\.md)[^\n]*/gi) ?? [];
   if (ours.length) ok(false, `${what} has words of ours:\n        ${ours.join("\n        ")}`);
+  // A placeholder is gone with the first letter, and a screen reader may never say it.
+  const nameless = await page.evaluate(() =>
+    [...document.querySelectorAll("input, select, textarea")]
+      .filter((e) => e.checkVisibility() && !e.labels?.length && !e.getAttribute("aria-label"))
+      .map((e) => e.outerHTML.slice(0, 160)));
+  if (nameless.length) ok(false, `${what} has fields without a name:\n        ${nameless.join("\n        ")}`);
 };
 
 for (const [name, path, asksFor, ...opened] of [

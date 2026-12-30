@@ -535,9 +535,14 @@ ok(await standsFor.inputValue() === "org/served" && await offers.count() === 0 &
 await standsFor.fill("org/served, api:test");
 ok(await mayCost.count() === 1, "a paid API asks whether it may cost money");
 await standsFor.fill("org/served");
-await page.getByPlaceholder("coder", { exact: true }).fill("e2e-mine");
+const its = page.getByPlaceholder("coder", { exact: true });
+await its.fill("e2e-mine");
 await page.getByRole("button", { name: "Save name" }).click();
 await page.getByText('Saved the name "e2e-mine".').waitFor({ timeout: 8000 });
+await its.fill("e2e-mine");
+await page.getByText("This name stands for org/served now.").waitFor({ timeout: 8000 });
+ok(true, "a name that is there already says what it stands for");
+await its.fill("");
 const saved = (await (await fetch(`${BASE}/gateway/aliases`)).json()).aliases["e2e-mine"];
 ok(String(saved?.targets) === "org/served" && saved.allow_paid === false, `and it is saved (${JSON.stringify(saved)})`);
 await fetch(`${BASE}/gateway/aliases`, { method: "PATCH", headers: { "content-type": "application/json" },

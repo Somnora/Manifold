@@ -244,6 +244,7 @@ export default function AutopilotPage() {
             <textarea
               className="w-full rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
               rows={3}
+              aria-label="Goal"
               placeholder='e.g. "Run the gpu-smoke job on this machine and report whether the GPU is healthy, then stop."'
               value={goal}
               onChange={(e) => setGoal(e.target.value)}

@@ -488,6 +488,40 @@ async function notSaved() {
   await page.close();
 }
 
+// Two changes one after the other: the answer to one said nothing of the other.
+async function twoChoices() {
+  const page = await newPage();
+  await visit(page, `${BASE}/settings?tab=limits`, "/preferences");
+  const first = page.getByLabel(/^starts a GPU machine/);
+  const second = page.getByLabel(/^runs a job/);
+  await first.waitFor();
+  const before = [await first.isChecked(), await second.isChecked()];
+  let saves = 0;
+  let open;
+  const opened = new Promise((resolve) => (open = resolve));
+  await page.route((url) => url.pathname === "/preferences", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    if (++saves === 1) await opened;
+    return route.continue();
+  });
+  await first.click();
+  await until(() => saves === 1);
+  const answered = page.waitForResponse((r) => r.request().method() === "PUT");
+  await second.click();
+  await answered;
+  await page.waitForTimeout(300);
+  const shown = async () => [await first.isChecked(), await second.isChecked()].join();
+  const both = before.map((was) => !was).join();
+  ok(await shown() === both, "a second choice does not take the first one back");
+  open();
+  await until(() => page.getByText("saved", { exact: true }).count());
+  await page.waitForTimeout(300);
+  ok(await shown() === both, "and both stay when both are saved");
+  for (const box of [first, second]) await box.click();
+  await until(() => saves === 4);
+  await page.close();
+}
+
 // "Nothing yet" stood there when nobody had answered.
 async function bell() {
   const page = await newPage();
@@ -665,7 +699,7 @@ async function auditTrail() {
   await page.close();
 }
 
-const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
+const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, twoChoices, bell, graph];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

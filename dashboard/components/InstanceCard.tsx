@@ -256,6 +256,7 @@ export function InstanceCard({
               >
                 <input
                   autoFocus
+                  aria-label="Name of the machine"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   maxLength={64}
@@ -979,6 +980,13 @@ function DetachedCommandsModal({
   );
 }
 
+const RUN_WORDS: Record<string, string> = {
+  exited: "ended",
+  vanished: "ended, nobody knows how",
+  unreachable: "the machine cannot be reached",
+  unknown: "the machine's answer made no sense",
+};
+
 function DetachedCommandTail({
   instanceId,
   handle,
@@ -1006,7 +1014,7 @@ function DetachedCommandTail({
     <div className="mt-2 space-y-1.5 border-t border-zinc-200 pt-2">
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
         <Badge
-          label={data.state}
+          label={RUN_WORDS[data.state] ?? data.state}
           tone={
             data.state === "running"
               ? "green"

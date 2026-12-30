@@ -69,6 +69,7 @@ export function TokenGate() {
           <input
             type="password"
             className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+            aria-label="API token"
             placeholder="paste the API token"
             value={value}
             onChange={(e) => setValue(e.target.value)}

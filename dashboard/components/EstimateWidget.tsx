@@ -76,6 +76,7 @@ export function EstimateWidget({
           the estimate line still show the full text. */}
       {!controlled && (
         <select
+          aria-label="Machine to estimate for"
           className="mt-1.5 block w-full min-w-0 max-w-full rounded border border-indigo-200 bg-white px-1.5 py-0.5 text-xs"
           value={gpu}
           onChange={(e) => setPickedGpu(e.target.value)}

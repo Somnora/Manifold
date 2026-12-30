@@ -169,10 +169,10 @@ await check({
   const form = page.getByRole("dialog");
   await form.getByLabel("Name of the comparison").fill("sum");
   await form.getByLabel("Folder on this computer").fill(repo);
-  await form.getByLabel(/^Inline Task Goal/).fill("Correct the sum in calc.py");
-  await form.getByLabel(/^Check Command/).fill(`grep "${FIX}" calc.py`);
-  await form.getByLabel("Model of candidate A").fill(`local:e2e/${MODEL}`);
-  await form.getByLabel("Model of candidate B").fill(`local:e2e/${DEAD}`);
+  await form.getByLabel(/^Task/).fill("Correct the sum in calc.py");
+  await form.getByLabel(/^Command that checks/).fill(`grep "${FIX}" calc.py`);
+  await form.getByLabel("Model A", { exact: true }).fill(`local:e2e/${MODEL}`);
+  await form.getByLabel("Model B", { exact: true }).fill(`local:e2e/${DEAD}`);
   await shot("6-comparison-form");
   await form.getByRole("button", { name: "Start comparison" }).click();
   await form.waitFor({ state: "detached" });
@@ -194,10 +194,10 @@ await check({
   await page.getByRole("button", { name: /^Run records \(/ }).click();
   const solved = page.locator("tr", { hasText: "Correct the sum in calc.py" })
     .filter({ hasText: `local:e2e/${MODEL}` });
-  await solved.getByText("PASSED", { exact: true }).waitFor();
-  await solved.getByRole("button", { name: "Inspect" }).click();
+  await solved.getByText("passed", { exact: true }).waitFor();
+  await solved.getByRole("button", { name: "Open" }).click();
   const capsule = page.getByRole("dialog");
-  await capsule.getByText(/^Trajectory \(\d+ turns\)$/).waitFor();
+  await capsule.getByText(/^Every step \(\d+\)$/).waitFor();
   await capsule.getByText(`+    ${FIX}`).first().waitFor();
   ok(true, "an opened capsule shows the turns and the patch");
   await shot("8-capsule");

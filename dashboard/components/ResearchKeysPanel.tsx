@@ -140,6 +140,7 @@ export function ResearchKeysPanel() {
         <div className="flex gap-2">
           <input
             className="w-44 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+            aria-label="Name of the key"
             placeholder="name (congress_gov)"
             value={name}
             readOnly={busy}
@@ -152,6 +153,7 @@ export function ResearchKeysPanel() {
           <input
             type="password"
             className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+            aria-label="Key"
             placeholder="paste the key value"
             value={value}
             readOnly={busy}
@@ -163,6 +165,7 @@ export function ResearchKeysPanel() {
         <div className="flex gap-2">
           <input
             className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
+            aria-label="What the key is for"
             placeholder="note: what is this key for? (optional)"
             value={note}
             readOnly={busy}

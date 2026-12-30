@@ -1034,6 +1034,7 @@ export default function WorkbenchPage() {
                       <textarea
                         ref={composerRef}
                         rows={1}
+                        aria-label="Message to the agent"
                         value={composer}
                         onChange={(e) => {
                           const text = e.target.value;

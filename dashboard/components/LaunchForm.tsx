@@ -999,6 +999,7 @@ export function LaunchForm({
               {attachableFilesystems.length > 0 &&
               extraFilesystems.length < MAX_EXTRA_FILESYSTEMS ? (
                 <select
+                  aria-label="Another filesystem"
                   className="rounded border border-zinc-300 bg-white px-2 py-1 text-[11px] text-zinc-600"
                   value=""
                   onChange={(e) => {

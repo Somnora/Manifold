@@ -4,7 +4,9 @@ import { Suspense, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { api, ApiError, type AutowakeAlias } from "@/lib/api";
 import { SETTINGS_TABS, type SettingsTab } from "@/lib/settingsTabs";
+import { cloudName } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
+import { ask } from "@/components/Ask";
 import { Badge } from "@/components/Badge";
 import { CloudKeyForm, GoogleForm } from "@/components/CloudLogin";
 import { ConnectAgentPanel } from "@/components/ConnectAgentPanel";
@@ -135,7 +137,7 @@ function SettingsTabs() {
               badTone="zinc"
             />
             <StatusItem
-              label="Keys for the Storage page"
+              label="S3 storage keys"
               ok={status.s3_configured}
               okLabel="configured"
               badLabel="not set"
@@ -400,6 +402,13 @@ function CloudCard({
   );
 }
 
+// What the machine behind such a name does.
+const WAKE_WORDS: Record<string, string> = {
+  sleeping: "no machine",
+  waking: "starting its machine",
+  awake: "running",
+};
+
 function GatewayAliasesCard() {
   const {
     data: cfg,
@@ -505,6 +514,12 @@ function GatewayAliasesCard() {
   }
 
   async function removeAutowake(name: string) {
+    const yes = await ask({
+      title: `Delete the name "${name}"?`,
+      text: "Its machine, region and time limits are forgotten with it. A program that asks for this name is told that there is no such model.",
+      action: "Delete it",
+    });
+    if (!yes) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -638,6 +653,12 @@ function GatewayAliasesCard() {
           Several models, with commas between them, are tried in this order: the next one
           answers when the one before it cannot.
         </p>
+        {cfg?.aliases[aliasName.trim()] && (
+          <p className="text-xs text-amber-700">
+            This name stands for {cfg.aliases[aliasName.trim()].targets.join(", ")} now.
+            Saving replaces that.
+          </p>
+        )}
         {targets.some((t) => t.startsWith("api:")) && (
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600">
             <input
@@ -709,12 +730,12 @@ function GatewayAliasesCard() {
                     <span className="mx-1.5 text-zinc-400">→</span>
                     <span className="font-mono text-zinc-600">{a.model_id}</span>
                     <span className="ml-2 text-zinc-400">
-                      ({a.provider}/{a.instance_type} · {a.region})
+                      ({[cloudName(a.provider), a.instance_type, a.region].filter(Boolean).join(", ")})
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge
-                      label={a.state}
+                      label={WAKE_WORDS[a.state] ?? a.state}
                       tone={
                         a.state === "awake"
                           ? "green"
@@ -801,7 +822,7 @@ function ExternalMcpServersCard() {
           disabled={probing}
           className="rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
         >
-          {probing ? "Probing..." : "Connect & refresh"}
+          {probing ? "Connecting..." : "Connect & refresh"}
         </button>
       </div>
       <p className="mt-1 text-xs text-zinc-500">
@@ -820,7 +841,7 @@ function ExternalMcpServersCard() {
       )}
       {view?.config_error && (
         <p className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
-          Config error: {view.config_error}
+          The file could not be read: {view.config_error}
         </p>
       )}
 
@@ -947,6 +968,7 @@ function S3KeysForm({ onSaved }: { onSaved: () => void }) {
         <input
           type="text"
           className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+          aria-label="Access key ID"
           placeholder="access key id"
           value={accessKey}
           readOnly={busy}
@@ -957,6 +979,7 @@ function S3KeysForm({ onSaved }: { onSaved: () => void }) {
           <input
             type="password"
             className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+            aria-label="Secret access key"
             placeholder="secret access key"
             value={secretKey}
             readOnly={busy}

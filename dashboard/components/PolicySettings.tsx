@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   api,
   ApiError,
@@ -136,6 +136,8 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
   const defaults = loaded?.guardrail_defaults;
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  // How many changes were sent and not answered yet.
+  const sent = useRef(0);
 
   // Optimistic: flip the switch immediately, then persist. A settings toggle
   // that lags behind the click feels broken even when it is working.
@@ -156,8 +158,10 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
     };
     setPrefs(optimistic);
     setError("");
+    sent.current += 1;
+    let now: Preferences;
     try {
-      setPrefs(await api.updatePreferences(patch));
+      now = await api.updatePreferences(patch);
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
     } catch (err) {
@@ -165,8 +169,12 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
       // Nobody can say what is saved when that is not answered either: then what
       // was there before stands, and not a limit that was never saved.
       const fresh = await api.preferences().catch(() => null);
-      setPrefs(fresh?.preferences ?? prefs);
+      now = fresh?.preferences ?? prefs;
     }
+    // An answer can come from before a change that was made after it was asked
+    // for, and took that one back on the page. The last one knows them all.
+    sent.current -= 1;
+    if (sent.current === 0) setPrefs(now);
   }
 
   if (!prefs) {

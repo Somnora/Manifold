@@ -24,7 +24,10 @@ export function TimeSelect({
   none,
   className,
   autoFocus,
+  name,
 }: {
+  // Of the field, where no <label> says it.
+  name?: string;
   value: string;
   onChange: (value: string) => void;
   times: number[];
@@ -38,6 +41,7 @@ export function TimeSelect({
     : [...times, set].sort((a, b) => a - b);
   return (
     <select
+      aria-label={name}
       autoFocus={autoFocus}
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -93,6 +97,7 @@ export function ChangeTime({
     >
       <TimeSelect
         autoFocus
+        name={`Change ${what}`}
         value={open}
         onChange={setOpen}
         times={times}

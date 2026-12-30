@@ -190,6 +190,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 px-3 py-2">
         <div className="flex items-center gap-2 text-xs">
           <select
+            aria-label="Disk"
             className="rounded border border-zinc-300 bg-white px-1.5 py-1"
             value={rootName}
             onChange={(e) => {

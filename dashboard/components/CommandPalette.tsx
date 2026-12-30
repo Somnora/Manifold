@@ -257,6 +257,7 @@ export function CommandPaletteButton() {
                   setSelected(0);
                 }}
                 onKeyDown={onInputKeyDown}
+                aria-label="Command or page"
                 placeholder="Type a command or page (deploy, workbench, approvals, settings...)"
                 className="flex-1 bg-transparent text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
               />

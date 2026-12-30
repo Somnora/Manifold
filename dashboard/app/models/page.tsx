@@ -1084,6 +1084,7 @@ function DeployModelWizard({
                             <td className="px-2.5 py-1.5">
                               <input
                                 type="radio"
+                                aria-label={`Use ${c.description || c.instance_type || c.instance_id}`}
                                 checked={active}
                                 onChange={() => pickCandidate(c)}
                               />

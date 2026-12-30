@@ -53,6 +53,18 @@ function CheckVerdict({ run, checked }: { run: EvalRunRow; checked: boolean }) {
   return <span className="text-zinc-500">{checked ? "no verdict" : "no check"}</span>;
 }
 
+// The columns of a comparison, and what each one counts.
+const FIGURES = [
+  ["Pass rate", "Runs whose check passed only after the model worked, of those with a verdict"],
+  ["Solved", "Solved tasks, of all tasks"],
+  ["Valid calls", "Tool calls that could be carried out as the model wrote them"],
+  ["Turns", "Turns of a typical run (the median)"],
+  ["Tokens/s", "How fast the model wrote, on average"],
+  ["From cache", "Part of the prompts that the server did not have to read again"],
+  ["Cost", "What all runs cost together. Empty when the price of one is not known"],
+  ["Per solved", "Cost for each solved task"],
+];
+
 // What happened in each run: the scorecard's figures say who won, not why a
 // candidate has no figure at all.
 function ShootoutRuns({ ev }: { ev: HarnessEval }) {
@@ -148,7 +160,7 @@ function CapsuleWindow({
         <div className="space-y-4 overflow-y-auto p-5 text-xs">
           {!verified.integrity_ok && (
             <p className="rounded border border-red-300 bg-red-50 px-3 py-2 font-medium text-red-800">
-              {verified.integrity_error || "SHA-256 verification failed."}
+              {verified.integrity_error || "This record does not match its checksum."}
             </p>
           )}
           <div>
@@ -159,18 +171,18 @@ function CapsuleWindow({
           </div>
           {err && (
             <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-red-800">
-              The trajectory and the patch could not be loaded: {err}
+              Its steps and changes could not be loaded: {err}
             </p>
           )}
           {!whole && !err && (
             <p className="text-zinc-500">
-              Loading {listed.trajectory_turns} turns
-              {listed.final_git_patch_chars ? " and the patch" : ""}...
+              Loading {listed.trajectory_turns} steps
+              {listed.final_git_patch_chars ? " and the changes" : ""}...
             </p>
           )}
           {whole?.final_git_patch && (
             <div>
-              <p className="font-semibold text-zinc-700">Final Git Patch</p>
+              <p className="font-semibold text-zinc-700">What it changed in the files</p>
               <pre className="mt-1 max-h-60 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
                 {whole.final_git_patch}
               </pre>
@@ -179,7 +191,7 @@ function CapsuleWindow({
           {whole && (
             <div>
               <p className="font-semibold text-zinc-700">
-                Trajectory ({whole.trajectory.length} turns)
+                Every step ({whole.trajectory.length})
               </p>
               <pre className="mt-1 max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] text-zinc-700">
                 {JSON.stringify(whole.trajectory, null, 2)}
@@ -366,32 +378,17 @@ export function ShootoutCapsulesPanel() {
                 <table className="w-full text-xs">
                   <thead className="bg-zinc-50 text-left uppercase tracking-wide text-zinc-500">
                     <tr>
-                      <th className="px-3 py-2 font-medium">Candidate</th>
-                      <th className="px-3 py-2 font-medium">Model / LoRA</th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Pass@1
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Verified
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Tool Valid
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Med Turns
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Tok/s
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Cache Hit
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        Cost
-                      </th>
-                      <th className="px-3 py-2 text-right font-medium">
-                        $/Solved
-                      </th>
+                      <th className="px-3 py-2 font-medium">Name</th>
+                      <th className="px-3 py-2 font-medium">Model</th>
+                      {FIGURES.map(([name, means]) => (
+                        <th
+                          key={name}
+                          title={means}
+                          className="px-3 py-2 text-right font-medium"
+                        >
+                          {name}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100 font-mono">
@@ -468,15 +465,15 @@ export function ShootoutCapsulesPanel() {
               <table className="w-full text-xs">
                 <thead className="bg-zinc-50 text-left uppercase tracking-wide text-zinc-500">
                   <tr>
-                    <th className="px-3 py-2">Sel</th>
+                    <th className="px-3 py-2">Choose</th>
                     <th className="px-3 py-2">Record</th>
                     <th className="px-3 py-2">Goal</th>
                     <th className="px-3 py-2">Model</th>
-                    <th className="px-3 py-2">Verify</th>
-                    <th className="px-3 py-2">Integrity</th>
+                    <th className="px-3 py-2">Check</th>
+                    <th className="px-3 py-2">Checksum</th>
                     <th className="px-3 py-2 text-right">Turns</th>
-                    <th className="px-3 py-2 text-right">Cache</th>
-                    <th className="px-3 py-2 text-right">Actions</th>
+                    <th className="px-3 py-2 text-right">From cache</th>
+                    <th className="px-3 py-2" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
@@ -512,11 +509,11 @@ export function ShootoutCapsulesPanel() {
                                 : undefined
                             }
                           >
-                            {c.metrics?.baseline_passed ? "PASSED BEFORE TOO" : "PASSED"}
+                            {c.metrics?.baseline_passed ? "passed before too" : "passed"}
                           </span>
                         ) : c.verification_passed === false ? (
                           <span className="rounded bg-red-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-800">
-                            FAILED
+                            failed
                           </span>
                         ) : (
                           <span
@@ -530,11 +527,11 @@ export function ShootoutCapsulesPanel() {
                       <td className="px-3 py-2">
                         {c.integrity_ok ? (
                           <span className="rounded bg-teal-50 px-1.5 py-0.5 font-mono text-[10px] text-teal-800">
-                            SHA-256 OK
+                            matches
                           </span>
                         ) : (
                           <span className="rounded bg-red-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-800">
-                            TAMPERED
+                            does not match
                           </span>
                         )}
                       </td>
@@ -550,7 +547,7 @@ export function ShootoutCapsulesPanel() {
                           onClick={() => setInspectCap(c)}
                           className="rounded border border-zinc-200 px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-100"
                         >
-                          Inspect
+                          Open
                         </button>
                       </td>
                     </tr>
@@ -718,14 +715,14 @@ function NewShootoutModal({
 
         {selectedCaps.length > 0 && (
           <p className="rounded bg-teal-50 px-2.5 py-1.5 text-xs text-teal-800">
-            Replaying {selectedCaps.length} selected run record(s) + any inline
-            task below.
+            Does the tasks of the {selectedCaps.length} chosen run record(s) again, and
+            the one below if you write one.
           </p>
         )}
 
         <label className="block space-y-1 text-xs">
           <span className="font-medium text-zinc-700">
-            Inline Task Goal {selectedCaps.length > 0 ? "(optional)" : ""}
+            Task {selectedCaps.length > 0 ? "(optional)" : ""}
           </span>
           <textarea
             rows={2}
@@ -739,8 +736,8 @@ function NewShootoutModal({
 
         <label className="block space-y-1 text-xs">
           <span className="font-medium text-zinc-700">
-            Check Command (run in each copy: once before the model works, once
-            after)
+            Command that checks the result (it runs in each copy, once before the
+            model works and once after)
           </span>
           <input
             value={verifyCmd}
@@ -759,12 +756,12 @@ function NewShootoutModal({
                 className="space-y-1.5 rounded border border-zinc-200 bg-zinc-50 p-2.5"
               >
                 <p className="font-semibold text-zinc-700">
-                  Candidate {"AB"[i]}
+                  Model {"AB"[i]}
                 </p>
                 <input
                   required
-                  placeholder="Label"
-                  aria-label={`Label of candidate ${"AB"[i]}`}
+                  placeholder="Name in the table"
+                  aria-label={`Name of model ${"AB"[i]} in the table`}
                   value={c.label}
                   onChange={(e) => change({ label: e.target.value })}
                   className="w-full rounded border border-zinc-300 bg-white px-2 py-1"
@@ -772,15 +769,15 @@ function NewShootoutModal({
                 <input
                   required
                   list="shootout-models"
-                  placeholder="Model or alias"
-                  aria-label={`Model of candidate ${"AB"[i]}`}
+                  placeholder="Model, or your name for it"
+                  aria-label={`Model ${"AB"[i]}`}
                   value={c.model_ref}
                   onChange={(e) => change({ model_ref: e.target.value })}
                   className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
                 />
                 <input
                   placeholder="LoRA adapter (optional)"
-                  aria-label={`LoRA adapter of candidate ${"AB"[i]}`}
+                  aria-label={`LoRA adapter of model ${"AB"[i]}`}
                   value={c.lora_name}
                   onChange={(e) => change({ lora_name: e.target.value })}
                   className="w-full rounded border border-zinc-300 bg-white px-2 py-1 font-mono"
@@ -815,7 +812,7 @@ function NewShootoutModal({
             disabled={busy}
             className="rounded bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
           >
-            {busy ? "Launching..." : "Start comparison"}
+            {busy ? "Starting..." : "Start comparison"}
           </button>
         </div>
       </form>
@@ -921,12 +918,10 @@ function ExportDatasetModal({
                   }
                   className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
                 >
-                  <option value="openai_messages">OpenAI Messages (SFT)</option>
-                  <option value="dpo_pairs">
-                    DPO Pairs (chosen vs rejected)
-                  </option>
+                  <option value="openai_messages">Conversations (OpenAI messages)</option>
+                  <option value="dpo_pairs">Pairs of a good and a bad answer (DPO)</option>
                   <option value="sharegpt_tools">
-                    ShareGPT Tools (for trainers elsewhere)
+                    ShareGPT with tools, for trainers elsewhere
                   </option>
                 </select>
               </label>
@@ -1029,16 +1024,16 @@ function ExportDatasetModal({
           <div className="mt-4 space-y-3 text-xs">
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
               <p className="font-semibold">
-                Exported {result.stats.exported_rows} row(s) ({result.bytes}{" "}
-                bytes), {result.redactions} secret redaction(s) applied
+                {result.stats.exported_rows} row(s) written ({result.bytes}{" "}
+                bytes), {result.redactions} secret(s) taken out
               </p>
               <p className="mt-1 font-mono text-[11px]">{result.path}</p>
             </div>
             <div>
               {result.recipe.stages.length > 0 && (
                 <p className="font-semibold text-zinc-700">
-                  Advisory Distillation Pipeline ({result.recipe.stages.length}{" "}
-                  stages, review before enqueuing)
+                  How to train with it: {result.recipe.stages.length} jobs, for you to
+                  look at first
                 </p>
               )}
               <p className="mt-1 text-zinc-600">{result.recipe.note}</p>

@@ -96,6 +96,7 @@ export function CloudKeyForm({
         <input
           type="password"
           className="min-w-0 flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+          aria-label={`API key of ${cloudName(cloud)}`}
           placeholder={KEYS[cloud].hint}
           value={key}
           readOnly={busy}
@@ -186,6 +187,7 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
         <input
           type="text"
           className={box}
+          aria-label="Project ID"
           placeholder="Project ID (e.g. manifold-ai)"
           value={projectId}
           readOnly={busy}
@@ -208,6 +210,7 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
           <input
             type="text"
             className={box}
+            aria-label="Default zone"
             placeholder="Default zone (e.g. us-central1-a)"
             value={zone}
             readOnly={busy}
@@ -217,6 +220,7 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
           <input
             type="text"
             className={box}
+            aria-label="Path of the service account's JSON file"
             placeholder="Path of its JSON file"
             value={credentialsPath}
             readOnly={busy}

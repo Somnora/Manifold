@@ -435,6 +435,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         </button>
         <input
           className="flex-1 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
+          aria-label="Message"
           placeholder={`Message ${model.model_id}...`}
           value={input}
           onChange={(e) => setInput(e.target.value)}
