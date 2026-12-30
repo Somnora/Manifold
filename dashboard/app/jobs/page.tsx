@@ -790,7 +790,7 @@ export default function JobsPage() {
             </Link>
           </div>
           <OwnItLocallyPanel
-            connected={connected}
+            instances={instances}
             onStarted={() => router.push("/models")}
           />
         </div>

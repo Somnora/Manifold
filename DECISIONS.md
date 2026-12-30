@@ -25510,3 +25510,19 @@ the person launch without one.
 **Alternatives:** Waiting for good when the filesystems cannot be loaded. The model runs
 without one, it is only downloaded again the next time.
 
+## 2026-12-30 - Phase 515: a model that was chosen or proposed stays
+
+**Found:** Autopilot's form took the first model of the list when the chosen one was gone.
+The list holds the models on machines first and the paid APIs behind them, so when a machine
+ended while somebody wrote a goal, "Start run" went to a paid API. New sessions and
+comparisons proposed the first model of a list that is asked for every eight seconds, so the
+name in the field could change after it had been looked at. The panel for bringing a model to
+this computer did the same with the machine.
+
+**Decided:** What was chosen stays, named as "not available now", and nothing starts until
+another one is chosen or it is back. What is proposed stays once it is proposed
+(`lib/useProposal.ts`). Machines are chosen with `MachineSelect` there, too.
+
+**Alternatives:** Falling back to another free model. Which one would be right depends on
+the goal, and the person is there to say it.
+

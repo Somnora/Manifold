@@ -18,6 +18,7 @@ import { ModalPortal } from "@/components/ModalPortal";
 import { statusWords } from "@/lib/sessionStatus";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { useSessionModels } from "@/lib/sessionModels";
+import { useProposal } from "@/lib/useProposal";
 import { formatDate, formatMoney } from "@/lib/format";
 import { modelName, nameFromLink } from "@/lib/modelName";
 
@@ -611,10 +612,12 @@ function NewShootoutModal({
   // What is running is proposed, until something is typed.
   const { models } = useSessionModels();
   const served = (models ?? []).filter((m) => !m.alias);
+  const first = useProposal(served[0]?.name);
+  const second = useProposal(served.find((m) => m.name !== first)?.name);
   const [typed, setTyped] = useState<Partial<Candidate>[]>([{}, {}]);
   const candidates = typed.map((t, i): Candidate => ({
     label: `candidate-${"ab"[i]}`,
-    model_ref: served[i]?.name ?? "",
+    model_ref: [first, second][i],
     lora_name: "",
     ...t,
   }));

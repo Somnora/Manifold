@@ -37,6 +37,7 @@ import {
 import { formatDate, formatMoney } from "@/lib/format";
 import { NoModelYet } from "@/components/NoModelYet";
 import { useSessionModels } from "@/lib/sessionModels";
+import { useProposal } from "@/lib/useProposal";
 import { LIMITS_COVER, SessionLimits } from "@/components/SessionLimits";
 import { savedWhen, whatWentBack } from "@/lib/checkpoints";
 import { describeStop, statusWords } from "@/lib/sessionStatus";
@@ -1390,7 +1391,8 @@ function NewSessionModal({
   const [title, setTitle] = useState("");
   // What is running is proposed, until something is typed.
   const [typedModel, setModel] = useState<string | null>(null);
-  const model = typedModel ?? (initialModel || choices?.[0]?.name || saved.model || "");
+  const proposal = useProposal(choices?.[0]?.name);
+  const model = typedModel ?? (initialModel || proposal || saved.model || "");
   const [workspaceKind, setWorkspaceKind] = useState<
     "none" | "local" | "remote_gpu"
   >(saved.workspaceKind || "none");

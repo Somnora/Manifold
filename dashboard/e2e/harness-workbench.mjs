@@ -290,6 +290,17 @@ await brain.waitFor();
 await page.waitForFunction(() => document.querySelector("select")?.value === "cli:codex", undefined,
   { timeout: 5000 }).catch(() => {});
 ok(await brain.inputValue() === "cli:codex", "and Autopilot opens with the one that was chosen");
+// It stops being there. The first of the others took its place without a word (Phase 515).
+await page.getByPlaceholder(/^e\.g\. "Run the gpu-smoke job/).fill("Look at the machine");
+const startRun = page.getByRole("button", { name: "Start run" });
+const enabled = await startRun.isEnabled();
+const codex = brains.splice(brains.findIndex((b) => b.ref === "cli:codex"), 1);
+await page.getByText("is not available now. Choose another model").waitFor({ timeout: 15000 });
+ok(enabled && await brain.inputValue() === "cli:codex" && await startRun.isDisabled(),
+   "a model that is gone is named, and no other one is started instead");
+await brain.selectOption({ index: 1 });
+ok(await startRun.isEnabled(), "another one can be chosen");
+brains.push(...codex);
 await page.unroute(`${BASE}/brains`, onlyThese);
 await page.goto(`${BASE}/models`, { waitUntil: "networkidle" });
 

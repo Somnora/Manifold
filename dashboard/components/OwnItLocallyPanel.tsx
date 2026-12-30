@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api, ApiError, type Instance, type LocalModel } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
+import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { StartRunner } from "@/components/StartRunner";
 import { formatBytes } from "@/lib/format";
@@ -13,11 +14,11 @@ import { formatBytes } from "@/lib/format";
 // Hugging Face. From here they run, with llama-server or in Ollama, and turn
 // up as a brain on their own.
 export function OwnItLocallyPanel({
-  connected,
+  instances,
   onModelsPage = false,
   onStarted,
 }: {
-  connected: Instance[];
+  instances: Instance[] | null;
   // There it starts open, with the download from Hugging Face above it.
   onModelsPage?: boolean;
   onStarted: () => void;
@@ -44,7 +45,7 @@ export function OwnItLocallyPanel({
       </div>
       {open && (
         <Library
-          connected={connected}
+          instances={instances}
           onModelsPage={onModelsPage}
           onStarted={onStarted}
         />
@@ -54,11 +55,11 @@ export function OwnItLocallyPanel({
 }
 
 function Library({
-  connected,
+  instances,
   onModelsPage,
   onStarted,
 }: {
-  connected: Instance[];
+  instances: Instance[] | null;
   onModelsPage: boolean;
   onStarted: () => void;
 }) {
@@ -72,12 +73,12 @@ function Library({
   const { data: runners } = usePolling(() => api.localRunners(), 5000);
   const [toRun, setToRun] = useState<string | null>(null);
   const [pullName, setPullName] = useState("");
-  const [from, setFrom] = useState("");
+  const machine = useMachine(instances);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
 
-  const source = connected.find((i) => i.id === from) ?? connected[0];
+  const source = machine.picked ?? machine.connected[0];
   // null: not known yet.
   const llama = runners?.engines.llamacpp ?? null;
   const runs = (name: string) =>
@@ -241,20 +242,13 @@ function Library({
 
       {source ? (
         <div className="flex flex-wrap items-end gap-2">
-          {connected.length > 1 && (
+          {machine.machines.length > 1 && (
             <label className="block text-xs font-medium text-zinc-600">
               Machine
-              <select
-                value={source.id}
-                onChange={(e) => setFrom(e.target.value)}
+              <MachineSelect
+                of={machine}
                 className="mt-1 block rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
-              >
-                {connected.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name || i.id}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
           )}
           <label className="block min-w-0 flex-1 text-xs font-medium text-zinc-600">
@@ -269,7 +263,8 @@ function Library({
           </label>
           <button
             onClick={pull}
-            disabled={busy !== "" || !pullName.trim()}
+            disabled={busy !== "" || !pullName.trim() || machine.lost !== ""}
+            title={machine.lost && `${source.name} is ${machine.lost}.`}
             className="shrink-0 rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
           >
             {busy === "pull" ? "Pulling..." : "Pull"}

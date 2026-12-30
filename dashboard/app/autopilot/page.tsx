@@ -37,7 +37,7 @@ const KIND_TONE: Record<Brain["kind"], string> = {
 // is recorded below and on the Activity page's audit trail; budget and concurrency
 // guards bind the autopilot exactly as they bind you.
 export default function AutopilotPage() {
-  const [pickedBrain, setPickedBrain] = useState("");
+  const [picked, setPicked] = useState<{ ref: string; label: string } | null>(null);
   const [goal, setGoal] = useState("");
   const [maxSteps, setMaxSteps] = useState(20);
   const [tokenCap, setTokenCap] = useState("");
@@ -102,9 +102,11 @@ export default function AutopilotPage() {
   );
   const brains: Brain[] = brainList ?? [];
 
-  const brain = brains.some((b) => b.ref === pickedBrain)
-    ? pickedBrain
-    : (brains[0]?.ref ?? "");
+  // The first is proposed, and stays. When a model stopped, the next one took its place
+  // without a word, and that can be a paid API.
+  if (!picked && brains[0]) setPicked(brains[0]);
+  const brain = picked?.ref ?? "";
+  const brainGone = !!brainList && !!picked && !brains.some((b) => b.ref === brain);
 
   function toggleGate(action: GateableAction, on: boolean) {
     if (!gates) return;
@@ -138,7 +140,7 @@ export default function AutopilotPage() {
   return (
     <div className="space-y-6">
       {/* The Models page sends a visitor here with the one to use. */}
-      <Asked keep={["brain"]} answers={{ brain: setPickedBrain }} />
+      <Asked keep={["brain"]} answers={{ brain: (ref) => setPicked({ ref, label: ref }) }} />
       <PageTitle name="Autopilot">
         Give it a goal, and a model launches GPU machines, runs jobs and reads the
         results by itself until it is done. To work on code and files with an agent, use
@@ -175,8 +177,13 @@ export default function AutopilotPage() {
                 <select
                   className="mt-1 block w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
                   value={brain}
-                  onChange={(e) => setPickedBrain(e.target.value)}
+                  onChange={(e) =>
+                    setPicked(brains.find((b) => b.ref === e.target.value) ?? picked)
+                  }
                 >
+                  {brainGone && (
+                    <option value={brain}>{picked.label} · not available now</option>
+                  )}
                   {brains.map((b) => (
                     <option key={b.ref} value={b.ref}>
                       {b.label}
@@ -222,6 +229,12 @@ export default function AutopilotPage() {
                 />
               </label>
             </div>
+            {brainGone && (
+              <p className="text-xs text-amber-700">
+                {picked.label} is not available now. Choose another model, or wait
+                until it is back.
+              </p>
+            )}
             {brain.startsWith("api:") && (
               <p className="text-xs text-zinc-500">
                 Each step sends the conversation so far to this company&apos;s API and is
@@ -333,7 +346,7 @@ export default function AutopilotPage() {
               </p>
               <button
                 type="submit"
-                disabled={starting || !goal.trim()}
+                disabled={starting || !goal.trim() || brainGone}
                 className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
               >
                 {starting ? "Starting..." : "Start run"}

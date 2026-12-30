@@ -9,7 +9,6 @@ import {
   type ExternalClientConfig,
   type ExternalClientName,
   type GatewaySummaryRow,
-  type Instance,
   type ModelPlanCandidate,
   type ModelPlanRequest,
   type ModelPlanResponse,
@@ -79,10 +78,6 @@ export default function ModelsHubPage() {
   const { data: presets } = usePolling(() => api.modelPresets(), 60_000);
 
   const [actionErr, setActionErr] = useState("");
-
-  const connectedInstances: Instance[] = (instances ?? []).filter(
-    (i) => i.connection_state === "connected",
-  );
 
   const notYet = (servers ?? []).filter((t) => !isListed(t, brains ?? []));
 
@@ -565,7 +560,7 @@ export default function ModelsHubPage() {
         <div className="space-y-4">
           <HubDownload />
           <OwnItLocallyPanel
-            connected={connectedInstances}
+            instances={instances}
             onModelsPage
             onStarted={runnerStarted}
           />
