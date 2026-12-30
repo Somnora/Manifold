@@ -1976,9 +1976,16 @@ class Dispatcher:
         exactly this state.
         """
         seen = self._activity.get(instance_id)
+        status = (launch or {}).get("status")
+        starts = status in ("launching", "retrying", "booting")
+        if seen and seen["state"] == "booting" and launch and not starts:
+            # It was ready before the sweep came round again (Phase 532).
+            return {"state": "unknown", "busy": None,
+                    "reason": "its setup is done, and no idle sweep has judged "
+                              "it since",
+                    "age_seconds": None}
         if seen is None:
-            status = (launch or {}).get("status")
-            if status in ("launching", "retrying", "booting"):
+            if starts:
                 return {"state": "booting", "busy": True,
                         "reason": f"still coming up (launch status "
                                   f"{status!r}); nothing runs on a box that "

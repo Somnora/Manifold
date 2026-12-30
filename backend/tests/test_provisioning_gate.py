@@ -768,6 +768,17 @@ async def test_the_idle_sweep_leaves_a_provisioning_box_alone(harness):
     assert status["busy"] is True
     assert "its setup still runs" in status["reason"]
 
+    # Ready, and the sweep has not come round again: up to a minute long the
+    # machine went on saying that its setup runs, to agents too (Phase 532).
+    harness.db.update_launch(launch_id, status="active")
+    status = harness.dispatcher.activity_status("i-prov", harness.db.get_launch(launch_id))
+    assert (status["state"], status["busy"], status["age_seconds"]) == ("unknown", None, None)
+    assert "its setup is done" in status["reason"]
+    harness.dispatcher.touch_activity("i-prov")
+    await harness.dispatcher._check_idle()
+    assert harness.dispatcher.activity_status(
+        "i-prov", harness.db.get_launch(launch_id))["state"] == "idle_countdown"
+
 
 async def test_two_sweeps_at_once_redial_only_once(tmp_path, db):
     """Two callers drive this gate - the launch tail's fast-path loop and

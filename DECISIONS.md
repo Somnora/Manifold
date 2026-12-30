@@ -25813,3 +25813,16 @@ is the cloud's, and it comes minutes before Docker and the driver are there.
 
 **Why:** On a real launch the same machine stood on the first page twice for
 minutes, once green and "active", once amber and "booting", under two names.
+
+## 2026-12-30 - Phase 532: a machine that is ready does not say "booting"
+
+**Decided:** The idle sweep's word "booting" counts only while the launch is
+not over. Afterwards the machine's activity is "unknown" until the sweep comes
+round again: nobody has looked yet, and that is what it says.
+
+**Alternatives:** Letting the end of a launch start a sweep: it asks every
+machine over SSH, for one word. Saying "idle": nobody has looked.
+
+**Why:** The sweep runs once a minute. Until then the card said "booting" about
+a machine whose first job had already ended, and agents were told that its
+setup still runs.
