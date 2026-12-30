@@ -366,6 +366,25 @@ def describe_swarm(swarm: dict) -> list[str]:
     return lines
 
 
+def describe_ended(machine: str, rescue: dict | None) -> str:
+    """What became of the files of a machine that was ended."""
+    said = f"{machine} has ended. "
+    if not rescue:
+        return said + "Nothing was saved from its disk."
+    if rescue.get("files_found") is None:
+        return said + f"Nobody could look at its disk before that: {rescue.get('check_error')}"
+    places = [p for p in (rescue.get("synced_to"),
+                          rescue.get("local_dir") if rescue.get("downloaded") else None) if p]
+    lost = len(rescue.get("unsaved") or [])
+    if not places:
+        lost += (rescue.get("other_files") or {}).get("count") or 0
+    if places:
+        said += f"The files of its scratch disk are in {' and '.join(places)}. "
+    elif not lost:
+        said += "There were no files to save on its scratch disk."
+    return (said + (f"{lost} file(s) were not saved." if lost else "")).strip()
+
+
 def describe_allows(view: dict) -> list[str]:
     """One line per command this session may run without asking (the
     session view's `command_allows`), or one line saying there are none.
@@ -1630,7 +1649,14 @@ class AgentCLI:
                     if isinstance(i, dict) and i.get("status") == "active"
                 ]
                 if len(active) == 1:
-                    target_iid = active[0].get("id")
+                    # Nobody named it: it can be what serves the model, or somebody's training.
+                    only = active[0]
+                    if self._decide(f"This session has no machine of its own. End "
+                                    f"{only.get('name') or only.get('id')} ({only.get('instance_type')}), "
+                                    "the only one that runs? [y/N]: ") not in ("y", "yes"):
+                        self.ui.line("Nothing was ended.")
+                        return "continue"
+                    target_iid = only.get("id")
                 elif len(active) > 1:
                     self.ui.warn(
                         "Multiple active GPU instances; specify `/teardown <instance_id>`: "
@@ -1647,7 +1673,7 @@ class AgentCLI:
                 params={"force": "false",
                         **{name: "true" for word, name in said.items() if word in words}},
             )
-            self.ui.line(f"Guarded teardown requested for {target_iid}: {json.dumps(res)}")
+            self.ui.line(describe_ended(target_iid, res.get("rescue")))
             return "continue"
 
         if cmd == "/clients":
