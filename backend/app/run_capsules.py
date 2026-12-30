@@ -370,6 +370,10 @@ def _model_lines(model: dict | None) -> list[str]:
     return lines
 
 
+def _yes(value: object) -> str:
+    return "yes" if value else "no"
+
+
 def capsule_markdown(capsule: dict) -> str:
     """Human-portable export. Unknown facts stay explicitly unknown."""
     snapshot = capsule["snapshot"]
@@ -377,14 +381,14 @@ def capsule_markdown(capsule: dict) -> str:
     env = snapshot["environment"]
     result = capsule.get("result")
     lines = [
-        f"# Manifold Run Capsule {capsule['id']}",
+        f"# Run record {capsule['id']}",
         "",
         f"- Task: `{capsule['task_id']}`",
         f"- Created: {capsule['created_at']}",
-        f"- Parent capsule: `{capsule['parent_capsule_id']}`"
-        if capsule.get("parent_capsule_id") else "- Parent capsule: none",
-        f"- Capsule SHA-256: `{capsule['capsule_sha256']}`",
-        f"- Integrity verified: {str(bool(capsule['integrity_verified'])).lower()}",
+        f"- Repeats the run: `{capsule['parent_capsule_id']}`"
+        if capsule.get("parent_capsule_id") else "- Repeats no other run",
+        f"- SHA-256 of this record: `{capsule['capsule_sha256']}`",
+        f"- Unchanged since it was written: {_yes(capsule['integrity_verified'])}",
         f"- Template: `{template['name']}`",
         f"- Rendered template SHA-256: `{template['rendered_sha256']}`",
         f"- Image: `{template['image_ref']}`",
@@ -399,7 +403,7 @@ def capsule_markdown(capsule: dict) -> str:
         *_model_lines(snapshot.get("model")),
         *_group_lines(snapshot.get("group")),
         "",
-        "## Normalized parameters",
+        "## Settings",
         "",
         "````json",
         json.dumps(snapshot["parameters"], indent=2, sort_keys=True,
@@ -426,10 +430,10 @@ def capsule_markdown(capsule: dict) -> str:
         # task_present is False once the task row is gone. A run with no
         # result AND no task can never settle, so "not yet" would be false.
         lines.extend(["", "## Result", "", (
-            "The task was removed before a result was recorded. It will "
-            "never settle; what happened to it is unknown."
+            "The job was removed before its result was written down. What "
+            "happened to it is not known, and will not be."
             if capsule.get("task_present") is False else
-            "Run not settled; no immutable result exists yet.")])
+            "The run has not ended, so there is no result yet.")])
         return "\n".join(lines) + "\n"
 
     lines.extend([
@@ -439,7 +443,7 @@ def capsule_markdown(capsule: dict) -> str:
         f"- Status: `{result['status']}`",
         f"- Started: {result['started_at'] or 'not observed'}",
         f"- Finished: {result['finished_at'] or 'not observed'}",
-        f"- Instance: `{result['instance_id']}`" if result.get("instance_id") else "- Instance: none",
+        f"- Machine: `{result['instance_id']}`" if result.get("instance_id") else "- Machine: none",
         f"- Runtime: {result['runtime_seconds']} seconds"
         if result.get("runtime_seconds") is not None else "- Runtime: unknown",
         f"- Cost: ${result['actual_cost_cents'] / 100:.2f}"
@@ -448,7 +452,7 @@ def capsule_markdown(capsule: dict) -> str:
         if result.get("resolved_image_digest") else "- Resolved image digest: not observed",
         f"- Logs SHA-256: `{result['logs_sha256']}`",
         f"- Result SHA-256: `{capsule['result_sha256']}`",
-        f"- Result integrity verified: {str(bool(capsule['result_integrity_verified'])).lower()}",
+        f"- Unchanged since it was written: {_yes(capsule['result_integrity_verified'])}",
     ])
     if result.get("error"):
         lines.extend(["", "### Error", "", result["error"]])

@@ -97,8 +97,8 @@ def test_replay_links_parent_and_exports_both_formats(client):
     exported_md = client.get(
         f"/run-capsules/{capsule_id}/export?format=markdown")
     assert exported_md.status_code == 200
-    assert f"# Manifold Run Capsule {capsule_id}" in exported_md.text
-    assert "Normalized parameters" in exported_md.text
+    assert f"# Run record {capsule_id}" in exported_md.text
+    assert "## Settings" in exported_md.text
 
 
 def test_legacy_tasks_remain_legacy(db):

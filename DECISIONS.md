@@ -25315,3 +25315,16 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   have taken packages away from scripts in subfolders that rely on the one in `scripts/`.
 - The script still runs in `/data`, not in its own folder: existing scripts name their files
   from there. The parameter's description and the guide say so now.
+
+## 2026-12-30 - Phase 505: the exports of a record are for people
+
+- The Markdown export of an agent session **cut each step at 2,000 characters without a
+  word**, so a long answer looked complete. It says now how many characters are missing and
+  that the JSON has them. Leaving the cut out was the other choice; one file that a tool read
+  would then fill the page.
+- A tool's output stood there as Markdown: a `# comment` became a heading, and a fence in it
+  ended the block around it. It is a block of code now, with a fence longer than any in it.
+- Both exports use the words of the pages: record, settings, machine, "unchanged since it was
+  written: yes" for the check of the SHA-256. The JSON keeps its names: programs read it.
+- The guide of the agent harness and the panel of connected machines follow: "this computer",
+  and "WireGuard, connected" instead of "mesh: wireguard mesh:ready".

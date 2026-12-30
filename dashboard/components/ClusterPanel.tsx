@@ -25,6 +25,12 @@ import { Terminal, Server, Cpu, Database, Network, Power, RefreshCw, Layers, Spa
 import { useTerminalDock } from "@/components/TerminalDock";
 
 const NO_TYPES: Record<string, InstanceTypeInfo> = {};
+const MESH: Record<string, string> = { wireguard: "WireGuard", tailscale: "Tailscale" };
+const NETWORK: Record<string, string> = {
+  ready: "connected",
+  configuring: "being connected",
+  degraded: "not all connected",
+};
 
 export function ClusterPanel() {
   const { data: clusters, error, refresh } = usePolling(api.clusters, 5000);
@@ -388,7 +394,7 @@ export function ClusterPanel() {
                     <button
                       onClick={() => setServeTarget(c)}
                       className="flex items-center gap-1.5 rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-100 transition-colors"
-                      title="Serve one model across every node of this mesh-ready cluster"
+                      title="Serve one model with all of these machines together"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       Serve Model
@@ -778,13 +784,13 @@ function ClusterMeshDetail({
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h4 className="text-[11px] font-semibold text-zinc-500 uppercase tracking-widest">
-          Workspace nodes &amp; mesh
+          Machines and the network between them
         </h4>
         {mesh && (
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
             {mesh.mesh_mode && (
               <span className="rounded bg-zinc-100 px-2 py-0.5 text-zinc-700">
-                mesh: {mesh.mesh_mode}
+                {MESH[mesh.mesh_mode] ?? mesh.mesh_mode}
               </span>
             )}
             {mesh.mesh_state && (
@@ -797,7 +803,7 @@ function ClusterMeshDetail({
                       : "bg-amber-100 text-amber-800"
                 }`}
               >
-                {mesh.mesh_state}
+                {NETWORK[mesh.mesh_state] ?? mesh.mesh_state}
               </span>
             )}
             {mesh.mesh_cidr && (
@@ -813,7 +819,7 @@ function ClusterMeshDetail({
                       : "bg-zinc-100 text-zinc-500"
                 }`}
               >
-                firewall: {mesh.firewall_ok === true ? "ok" : mesh.firewall_ok === false ? "failed" : "—"}
+                firewall: {mesh.firewall_ok === true ? "checked" : mesh.firewall_ok === false ? "failed" : "not checked yet"}
               </span>
             )}
           </div>
@@ -822,7 +828,7 @@ function ClusterMeshDetail({
 
       {meshError && (
         <p className="mb-3 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
-          Mesh status unavailable: {meshError}
+          The state of the network between them could not be read: {meshError}
         </p>
       )}
       {mesh?.mesh_error && (
@@ -883,7 +889,7 @@ function ClusterMeshDetail({
                         </span>
                         {mNode?.mesh_state && (
                           <span className="text-[9px] px-1.5 py-0.5 rounded-sm bg-sky-50 text-sky-700">
-                            mesh:{mNode.mesh_state}
+                            {NETWORK[mNode.mesh_state] ?? mNode.mesh_state}
                           </span>
                         )}
                       </div>
@@ -905,9 +911,9 @@ function ClusterMeshDetail({
                     {mNode?.mesh_ip && (
                       <span
                         className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-sky-800"
-                        title="Private encrypted mesh IP"
+                        title="Its address in the encrypted network between these machines"
                       >
-                        mesh {mNode.mesh_ip}
+                        {mNode.mesh_ip}
                       </span>
                     )}
                     <div className="bg-zinc-100 px-2 py-1 rounded border border-zinc-200">

@@ -14,9 +14,9 @@ works in one of three places:
   idle auto-termination does not reap it: the instance's activity reads
   `harness_running`, and the idle window restarts once the session stops.
   The max-lifetime ceiling still applies;
-- **a folder on this machine** (`local`): admin only, and off until you
+- **a folder on this computer** (`local`): admin only, and off until you
   allow a folder (below). Its commands run in a Docker container or directly
-  on this machine, as you pick.
+  on this computer, as you pick.
 
 Sessions are stored in Manifold's database. They survive a backend restart,
 stream everything they do, stop at an approval gate before anything risky,
@@ -54,7 +54,7 @@ The other fields, all optional:
 | `workspace_kind` | `none` (default), `remote_gpu` or `local` |
 | `workspace_root` | the folder. Local: a folder you allowed, or one under it ("Local workspaces" below). Remote: under `/workspace/ephemeral` (the default) or `/lambda/nfs/`, and a persistent filesystem there must be mounted |
 | `instance_id` | required for `remote_gpu`; the instance must be connected |
-| `sandbox` | local only: where commands run, `docker`, `host` or `auto` (default: what `harness.local_sandbox` says). What cannot be had is refused (409) with the reason ("How commands run on this machine" below) |
+| `sandbox` | local only: where commands run, `docker`, `host` or `auto` (default: what `harness.local_sandbox` says). What cannot be had is refused (409) with the reason ("How commands run on this computer" below) |
 | `sandbox_image` | local only: the Docker image for them, such as `node:22`. Naming one asks for Docker (default `harness.sandbox_image`, `python:3.12-slim`) |
 | `message` | the first message; the run starts at once when it is given (while a rollback of the same workspace, or a merge into it, is in progress, when that ends) |
 | `max_output_tokens` | per reply (default `harness.max_output_tokens`, 16384) |
@@ -304,7 +304,7 @@ Who can do what:
   list leaves it out, and its cards are hidden from Approvals. Its control
   routes (messages, interrupt, resume, limits, fork, rollback, command-allows)
   answer 403 to a non-admin, which does confirm that the id exists.
-  This is a rule of the harness routes, not a wall around this machine.
+  This is a rule of the harness routes, not a wall around this computer.
   Whoever is at it has the dashboard's own terminal, which opens nowhere
   else; and an operator can use the command-line models installed on it,
   which can read files as the backend's user. docs/team-mode.md says how to
@@ -367,7 +367,7 @@ once. The guards are asked again when it launches.
 
 Two gates hold whatever `gated_classes` says:
 
-- a command on this machine (`local` workspace, host sandbox) that is not
+- a command on this computer (`local` workspace, host sandbox) that is not
   plainly read-only, and
 - an external MCP tool its server's `auto_approve` does not list.
 
@@ -493,7 +493,7 @@ apart from ordinary ones is best effort (`x=rm; $x -rf /` is only seen as
 mutating).
 
 Deciding a card needs the admin role when it belongs to a `local` session
-(approving it runs the command on this machine), or when it is an MCP call
+(approving it runs the command on this computer), or when it is an MCP call
 to a server whose config does not say `"operators": true`. Autopilot's
 cards are unchanged.
 
@@ -546,21 +546,21 @@ Refused whatever either list says:
   is: the target of a symlink that leads outside the data folder, or, for
   the MCP servers file, an absolute path placed inside the folder;
 - everything when the backend has no API token (an open backend has no
-  auth, so a web page could reach it and drive commands on this machine),
+  auth, so a web page could reach it and drive commands on this computer),
   in mock mode, and on Windows;
 - a folder that is itself a git directory, or lies inside one (a bare
   repository or mirror, a worktree kept inside a bare repository, anything
-  under `.git`), on this machine and on a GPU box. For a git directory
+  under `.git`), on this computer and on a GPU box. For a git directory
   itself, open a work tree of the repository instead; for a folder inside
   one, use a work tree kept outside that git directory (`git worktree add`
   with a path outside it).
 
-### How commands run on this machine
+### How commands run on this computer
 
 Whoever starts a local session picks one of two places, and the session
 keeps it for its life. Its helpers and its forks run in the same place.
 
-| | In a Docker container (`docker`) | Directly on this machine (`host`) |
+| | In a Docker container (`docker`) | Directly on this computer (`host`) |
 |---|---|---|
 | Sees | only the workspace folder | what you see |
 | Network | none | yours |
@@ -577,7 +577,7 @@ the session is refused with the reason, never started in the other place.
 **The image** must already hold what the project needs, because nothing can
 be installed without a network: `node:22` for a Node project, or an image
 you built with the project's packages. The default, `python:3.12-slim`, has
-Python and little else (no git, no pytest, no Node). An image this machine
+Python and little else (no git, no pytest, no Node). An image this computer
 does not have is downloaded once, before the first command, outside that
 command's time limit. The image needs `bash`, `sh` and `timeout` (every
 Debian or Ubuntu based image has them; Alpine images need `bash` added).
@@ -596,11 +596,11 @@ decides. It is also the limit on what can be picked:
 where it cannot, what `auto` would give and the default image.
 
 **Without Docker (today's default on a Mac without Docker installed)**,
-commands run directly on this machine, in the workspace folder, with an
+commands run directly on this computer, in the workspace folder, with an
 environment that keeps only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`
 and `TMPDIR` (Manifold's own secrets are never passed on). Commands run in a
 pinned UTF-8 locale (`C.UTF-8` or `en_US.UTF-8`, `C` when neither exists),
-never the backend's `LANG` or `LC_ALL`, on this machine, on a GPU box and in
+never the backend's `LANG` or `LC_ALL`, on this computer, on a GPU box and in
 Docker: under some legacy locales bash splits a command differently from
 how Manifold read it. On a GPU box and in Docker the command runs in a
 login shell, so the box's (or image's) profile runs first. In Docker,
@@ -708,10 +708,10 @@ judged as usual and the rest ask. The file tools refuse such
 a path with "could not be resolved". Docker follows the same rules: a path
 with a glob or expansion character, or one that resolves outside the
 workspace, asks there too, even the container's own files
-(`cat /etc/os-release`, `ls ..`). Manifold resolves paths on this machine,
+(`cat /etc/os-release`, `ls ..`). Manifold resolves paths on this computer,
 and the container's kernel and image can lead a path that is outside here
 back into the workspace (`/proc/self/cwd/..`, an image symlink like
-`/var/run`), so the card says "as this machine resolves it". A path through
+`/var/run`), so the card says "as this computer resolves it". A path through
 `/proc` or `/dev` (`/proc/self/cwd`, `/dev/fd/3`) asks everywhere: those
 names mean the folders of whichever process opens them. That includes a
 path that reaches them through a symlink: a link in the workspace whose
@@ -758,7 +758,7 @@ process had already exited and what the command did is not known, with
 `ok` null; if the stop found
 nothing yet to stop, it says whether the command stopped is unknown. A command that had already
 ended when the interrupt arrived keeps its exit code in the result (not its
-output), on this machine wherever the interrupt lands after the command's
+output), on this computer wherever the interrupt lands after the command's
 own exit. A stop that finds a detached process still holding the output
 says so instead of claiming everything stopped. In Docker the container's
 end stops everything. Use `manifold_ops` for long-running servers.
@@ -844,7 +844,7 @@ container's end could not be confirmed (its CLI died or failed and
 container's own time limit must have ended it (the command's timeout plus
 20 seconds). When Docker never made the container (it stopped, or the image
 is gone), the result says that nothing was run and gives Docker's reason,
-and the next command can start at once. A command, in Docker or on this machine, is also refused when
+and the next command can start at once. A command, in Docker or on this computer, is also refused when
 its workspace folder is gone or a folder on its path was replaced by a
 symlink. If one cannot be mounted (a comma in its path, a folder it cannot
 read, more than 300,000 folders or 20 seconds to check), the command is
@@ -880,14 +880,14 @@ command the shell reports it could not find (exit 127 with bash's
 such file or directory") gets a result that starts
 with "'<program>' is not available in sandbox image" and keeps the
 command's output after it; any other exit 127 is reported as an ordinary
-exit 127. Manifold's own git and file operations still run on this machine.
+exit 127. Manifold's own git and file operations still run on this computer.
 Every push runs these promises against a real Docker on Linux
 (`tests/test_harness_docker_real.py`, the `docker` job); Docker Desktop on a
 Mac is not tested.
 
 The model's own git commands in `run_shell` are never treated as
 read-only, because a repository's config can make git run programs: on
-this machine without Docker they ask whatever `gated_classes` says, and in
+this computer without Docker they ask whatever `gated_classes` says, and in
 Docker or on a GPU instance they ask while `shell_mutating` is gated (the
 default). One you allowed for the session runs whatever the repository's
 config and hooks say by then. The model
@@ -1136,7 +1136,7 @@ Each run is a session on its own copy of the folder.
 - **A LoRA adapter is really asked.** A candidate's `lora_name` is the model
   the gateway is asked for; when nothing serves it, the run fails and says so.
 - **Cost** is the time each run took on the instance that served it, at that
-  instance's price. It is 0 for a model on this machine, and `null`, never 0,
+  instance's price. It is 0 for a model on this computer, and `null`, never 0,
   when no price is known: an API, or an instance whose price is unknown. With
   `budget_usd_cap` such a candidate is refused at the start, because the cap
   could not be kept. When the cap is reached the current run is stopped and
@@ -1547,7 +1547,7 @@ their turns, and `get_run_capsule` reads one.
   procps `pgrep -s` nor `python3` reports every stop as unconfirmed.
 - `jq` stays read-only, so a `jq` program that never ends or allocates
   without limit (`[range(1e10)]`) runs unasked until the timeout. Docker
-  caps it at 4 GB; on this machine nothing caps its memory.
+  caps it at 4 GB; on this computer nothing caps its memory.
 - Sessions created before the repository pin was stored (earlier builds
   of this phase) find their repository again after a restart.
 - A rollback cut short by a killed backend (not a graceful stop) leaves no

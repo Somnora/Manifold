@@ -142,7 +142,7 @@ _CAUSES = {
 # In Docker, "outside" is only how THIS machine resolves the path; the
 # container resolves it with its own kernel and image, so the card says so
 # rather than claim where it leads there.
-_DOCKER_OUTSIDE = "as this machine resolves it; the container may resolve it differently"
+_DOCKER_OUTSIDE = "as this computer resolves it; the container may resolve it differently"
 
 
 def _operand_reason(sandbox: str, arg: str, verdict: str) -> str:

@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 // Where a new local session runs its commands (Phase 129): the part of the
-// Workbench's new-session form shown for a folder on this machine.
+// Workbench's new-session form shown for a folder on this computer.
 //
 // The backend says what can be picked here and what it would pick itself.
 // The fields are ordinary form fields, read by the form when it is
@@ -13,7 +13,7 @@ import { usePolling } from "@/lib/usePolling";
 
 export type SandboxId = "docker" | "host";
 
-// Checked against docs/agent-harness.md, "How commands run on this machine".
+// Checked against docs/agent-harness.md, "How commands run on this computer".
 const OPTIONS: { id: SandboxId; label: string; meaning: string }[] = [
   {
     id: "docker",

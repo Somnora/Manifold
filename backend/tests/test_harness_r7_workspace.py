@@ -150,7 +150,7 @@ async def test_docker_reasons_are_the_hosts(tmp_path):
     assert host.risk.reasons == ["reads outside the workspace: ../outside.txt"]
     docker = await _shell(LOCAL_REGISTRY, docker_ctx, "cat ../outside.txt")
     assert docker.risk.reasons == [
-        "reads outside the workspace: ../outside.txt (as this machine resolves "
+        "reads outside the workspace: ../outside.txt (as this computer resolves "
         "it; the container may resolve it differently)"]
 
 

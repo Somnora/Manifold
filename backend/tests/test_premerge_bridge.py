@@ -407,7 +407,7 @@ async def test_a_refused_export_carries_the_backends_own_reason(bridge):
     assert bad_format == {"error": "format must be json or markdown"}
     # The success path still returns the text.
     exported = await mcp_server.export_run_capsule(capsule_id, "markdown")
-    assert f"# Manifold Run Capsule {capsule_id}" in exported["content"]
+    assert f"# Run record {capsule_id}" in exported["content"]
 
 
 # =============================================================================

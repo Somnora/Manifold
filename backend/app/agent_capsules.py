@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -522,28 +523,43 @@ def seal_session_capsule(
     return attach_integrity(saved)
 
 
+# So much of one step stands in the Markdown export. The JSON has all of it.
+STEP_CHARS = 2000
+
+
+def _fenced(text: str, language: str = "") -> str:
+    """As a block of code, whatever fences the text itself has."""
+    longest = max((len(run) for run in re.findall(r"`{3,}", text)), default=2)
+    fence = "`" * (longest + 1)
+    return f"{fence}{language}\n{text}\n{fence}"
+
+
 def export_capsule_markdown(capsule: dict[str, Any]) -> str:
     """Render a portable Markdown report of an Agent Run Capsule."""
     verified = attach_integrity(capsule)
-    ok_label = "VERIFIED" if verified["integrity_ok"] else f"TAMPERED ({verified.get('integrity_error')})"
+    unchanged = "yes" if verified["integrity_ok"] else f"NO ({verified.get('integrity_error')})"
     ver = verified.get("verification_passed")
     m = verified.get("metrics") or {}
-    ver_label = ("PASSED" if ver is True else "FAILED" if ver is False
-                 else "NOT KNOWN" if verified.get("verification_command") else "NOT RUN")
+    ver_label = ("passed" if ver is True else "failed" if ver is False
+                 else "not known" if verified.get("verification_command") else "none was run")
+
+    def _known(v: Any) -> str:
+        return f"`{v}`" if v else "not known"
 
     def _fmt(v: Any) -> str:
-        return "—" if v is None else str(v)
+        return "not known" if v is None else str(v)
 
     lines = [
-        f"# Agent Run Capsule `{verified['id']}`",
+        f"# Record of an agent session `{verified['id']}`",
         "",
-        f"- **Integrity (SHA-256):** `{verified['capsule_sha256']}` — **{ok_label}**",
-        f"- **Schema version:** `{verified['schema_version']}`",
+        f"- **SHA-256 of this record:** `{verified['capsule_sha256']}`",
+        f"- **Unchanged since it was written:** {unchanged}",
+        f"- **Version of its format:** `{verified['schema_version']}`",
         f"- **Created at:** `{verified['created_at']}` (by `{verified.get('created_by') or 'unknown'}`)",
-        f"- **Session ID:** `{verified['session_id']}`",
-        f"- **Model:** `{verified['model_ref']}` (resolved: `{verified.get('resolved_model') or '—'}`)",
-        f"- **Workspace:** `{verified.get('workspace_kind')}` (git commit: `{verified.get('workspace_git_commit') or '—'}`)",
-        f"- **Verification:** **{ver_label}**"
+        f"- **Session:** `{verified['session_id']}`",
+        f"- **Model:** `{verified['model_ref']}` (it answered as: {_known(verified.get('resolved_model'))})",
+        f"- **Folder:** `{verified.get('workspace_kind')}` (git commit: {_known(verified.get('workspace_git_commit'))})",
+        f"- **Check at the end:** **{ver_label}**"
         + (f" (`{verified['verification_command']}`)" if verified.get("verification_command") else "")
         + (f": {m['verification_note']}" if m.get("verification_note") else ""),
         "",
@@ -551,47 +567,49 @@ def export_capsule_markdown(capsule: dict[str, Any]) -> str:
         "",
         verified.get("goal_prompt") or "_(empty)_",
         "",
-        "## Metrics",
+        "## Numbers",
         "",
-        "| Metric | Value |",
+        "| What | Value |",
         "|---|---|",
-        f"| Assistant turns | {_fmt(m.get('turns'))} |",
-        f"| Prompt tokens | {_fmt(m.get('prompt_tokens'))} |",
-        f"| Cached tokens | {_fmt(m.get('cached_tokens'))} |",
-        f"| Completion tokens | {_fmt(m.get('completion_tokens'))} |",
-        f"| Cache hit ratio | {_fmt(m.get('cache_hit_ratio'))} |",
-        f"| Avg TTFT (ms) | {_fmt(m.get('avg_ttft_ms'))} |",
-        f"| Avg tok/s | {_fmt(m.get('avg_tok_per_sec'))} |",
+        f"| Replies of the model | {_fmt(m.get('turns'))} |",
+        f"| Tokens read | {_fmt(m.get('prompt_tokens'))} |",
+        f"| Of them from the cache | {_fmt(m.get('cached_tokens'))} |",
+        f"| Tokens written | {_fmt(m.get('completion_tokens'))} |",
+        f"| Share from the cache | {_fmt(m.get('cache_hit_ratio'))} |",
+        f"| Average wait for the first token (ms) | {_fmt(m.get('avg_ttft_ms'))} |",
+        f"| Average tokens per second | {_fmt(m.get('avg_tok_per_sec'))} |",
         f"| Tool calls (failed) | {_fmt(m.get('tool_calls_total'))} ({_fmt(m.get('tool_calls_failed'))}) |",
-        f"| Tool error rate | {_fmt(m.get('tool_call_error_rate'))} |",
-        f"| Wall time (s) | {_fmt(m.get('wall_seconds'))} |",
+        f"| Share of tool calls that failed | {_fmt(m.get('tool_call_error_rate'))} |",
+        f"| Time (s) | {_fmt(m.get('wall_seconds'))} |",
         f"| Estimated cost (USD) | {_fmt(m.get('estimated_cost_usd'))} |",
         "",
-        f"## Trajectory ({len(verified.get('trajectory') or [])} turns)",
+        f"## What happened ({len(verified.get('trajectory') or [])} turns)",
         "",
     ]
     for t in verified.get("trajectory") or []:
         role = t.get("role", "?")
         step = t.get("step_index", "?")
         if role == "tool":
-            lines.append(f"### Step {step} — tool `{t.get('tool_name')}`")
+            lines.append(f"### Step {step}: tool `{t.get('tool_name')}`")
         else:
-            lines.append(f"### Step {step} — {role}")
+            lines.append(f"### Step {step}: {role}")
         if t.get("content"):
-            lines.append(str(t["content"])[:2000])
+            text = str(t["content"])
+            shown = text[:STEP_CHARS]
+            lines.append(_fenced(shown) if role == "tool" else shown)
+            if len(text) > STEP_CHARS:
+                lines.extend(["", f"_({len(text) - STEP_CHARS:,} more characters are in the "
+                                  f"JSON export)_"])
         if t.get("tool_calls"):
-            lines.append("```json")
-            lines.append(json.dumps(t["tool_calls"], indent=2))
-            lines.append("```")
+            lines.append(_fenced(json.dumps(t["tool_calls"], indent=2, ensure_ascii=False),
+                                 "json"))
         lines.append("")
 
     if verified.get("final_git_patch"):
         lines.extend([
-            "## Final Git Patch",
+            "## What it changed",
             "",
-            "```diff",
-            verified["final_git_patch"],
-            "```",
+            _fenced(verified["final_git_patch"], "diff"),
             "",
         ])
     return "\n".join(lines)

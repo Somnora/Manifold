@@ -1003,8 +1003,8 @@ function CapsulePanel({
             <p>{result ? result.status : removed ? "removed" : "pending"}</p>
             {removed && (
               <p className="mt-1 text-zinc-500">
-                The job was removed before a result was recorded. It will
-                never settle, and what happened to it is unknown.
+                The job was removed before its result was written down. What
+                happened to it is not known, and will not be.
               </p>
             )}
             {/* The result's own hash check, beside the submission's. null =

@@ -122,7 +122,7 @@ async def test_run_capsules_are_first_class_mcp_tools(mcp_wired):
     fetched = await mcp_server.get_run_capsule(capsule_id)
     assert fetched["capsule"]["snapshot"]["code_revision"] == "git:mcp-test"
     exported = await mcp_server.export_run_capsule(capsule_id, "markdown")
-    assert f"# Manifold Run Capsule {capsule_id}" in exported["content"]
+    assert f"# Run record {capsule_id}" in exported["content"]
     replayed = await mcp_server.replay_run_capsule(capsule_id)
     assert replayed["capsule"]["parent_capsule_id"] == capsule_id
 

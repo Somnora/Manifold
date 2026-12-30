@@ -140,8 +140,8 @@ def test_agent_capsule_auto_seal_explicit_seal_export_and_tamper_detection(
 
         exp_md = client.get(f"/agent-capsules/{cap2['id']}/export", params={"format": "markdown"})
         assert exp_md.status_code == 200
-        assert "VERIFIED" in exp_md.text
-        assert "PASSED" in exp_md.text
+        assert "**Unchanged since it was written:** yes" in exp_md.text
+        assert "**Check at the end:** **passed**" in exp_md.text
         assert cap2["capsule_sha256"] in exp_md.text
 
         # 3) Tamper directly in SQLite -> SHA-256 verification detects it immediately!

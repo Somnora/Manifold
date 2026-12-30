@@ -687,7 +687,7 @@ async def test_docker_classes(docker):
     outside = await prepare_shell(docker.ctx, "cat /etc/os-release ../x")
     assert outside.approval_class == "shell_mutating" and outside.risk.level == "mutating"
     assert outside.risk.reasons[0] == (
-        "reads outside the workspace: /etc/os-release (as this machine resolves "
+        "reads outside the workspace: /etc/os-release (as this computer resolves "
         "it; the container may resolve it differently)")
     # The git directory IS mounted (read-only): reading it is refused.
     for command in ("cat .git/config", "cat .g*/config", "grep -r token ."):

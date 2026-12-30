@@ -370,7 +370,7 @@ def test_removing_a_queued_job_settles_its_capsule(client):
     assert capsule["result_integrity_verified"] is True
     md = export_md(client, task["capsule_id"])
     assert "removed from the queue before it ran" in md
-    assert "Run not settled" not in md
+    assert "The run has not ended" not in md
 
 
 def test_a_capsule_with_no_task_and_no_result_is_never_pending(client):
@@ -389,8 +389,8 @@ def test_a_capsule_with_no_task_and_no_result_is_never_pending(client):
     assert listed["status"] == "removed"
     assert capsule_of(client, task["capsule_id"])["task_present"] is False
     md = export_md(client, task["capsule_id"])
-    assert "removed before a result was recorded" in md
-    assert "no immutable result exists yet" not in md
+    assert "removed before its result was written down" in md
+    assert "there is no result yet" not in md
 
 
 def test_a_capsule_whose_job_is_still_queued_reads_as_queued(client):
@@ -402,7 +402,7 @@ def test_a_capsule_whose_job_is_still_queued_reads_as_queued(client):
                   if c["id"] == task["capsule_id"])
     assert listed["status"] == "queued" and listed["task_present"] is True
     assert capsule_of(client, task["capsule_id"])["task_present"] is True
-    assert "Run not settled" in export_md(client, task["capsule_id"])
+    assert "The run has not ended" in export_md(client, task["capsule_id"])
 
 
 # =============================================================================
