@@ -1257,6 +1257,9 @@ class Orchestrator:
         self._ending: set[str] = set()
         # Booting machines that their cloud does not list, since when.
         self._not_listed_since: dict[str, float] = {}
+        # When its cloud first gave the address of a machine that boots, and when
+        # it called it active; for the line about its boot time.
+        self._cloud_said: dict[str, dict[str, str]] = {}
         # The rescue and the ending that run now, by instance, so that there
         # is one of each (_once); and what ending an instance answered last.
         self._rescues: dict[str, asyncio.Task] = {}
@@ -6828,6 +6831,11 @@ class Orchestrator:
                 )
                 return None
             self._not_listed_since.pop(instance_id, None)
+            said = self._cloud_said.setdefault(instance_id, {})
+            if instance.ip:
+                said.setdefault("address", utcnow())
+            if instance.status == "active":
+                said.setdefault("active", utcnow())
             if instance.status == "active" and instance.ip:
                 return instance
             if instance.status in BOOT_ABORT_STATUSES:
@@ -7178,6 +7186,7 @@ class Orchestrator:
                                  connected_at: str, conn) -> None:
         """Say in the audit log where the boot time went. The launch is active
         already: whatever goes wrong here, it only means no such line."""
+        said = self._cloud_said.pop(instance_id, {})
         try:
             _code, out, _err = await conn.run(BOOT_TIMES_PROBE, timeout=10.0)
         except (ConnectionError, OSError):
@@ -7187,8 +7196,10 @@ class Orchestrator:
         until_connected = _interval_seconds(since, connected_at)
         if until_answer is None or until_connected is None:
             return
-        text = describe_boot(out, until_answer=until_answer,
-                             until_connected=until_connected)
+        text = describe_boot(
+            out, until_answer=until_answer, until_connected=until_connected,
+            until_address=_interval_seconds(since, said.get("address")),
+            until_active=_interval_seconds(since, said.get("active")))
         if text is not None:
             self.db.record_audit("backend", "boot_times", f"{instance_id}: {text}")
 

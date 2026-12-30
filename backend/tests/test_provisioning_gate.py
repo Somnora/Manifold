@@ -25,6 +25,7 @@ we were asking.
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -807,6 +808,40 @@ async def test_a_launch_does_not_need_to_know_its_boot_times(tmp_path, db, said)
     await gate.sweep()
     assert gate.launch()["status"] == "active"
     assert "boot_times" not in [r["action"] for r in db.list_audit(limit=50)]
+
+
+async def test_and_what_its_cloud_said_of_it_meanwhile(tmp_path, db):
+    """Connecting before "active" would win a minute, if the cloud gives the
+    address before it (Phase 147 left that open)."""
+    gate = Gate(tmp_path, db, Box(init_done=True, boot_times=BOOTED))
+    gate.instance.status, gate.instance.ip = "booting", None
+    began = datetime.now(timezone.utc) - timedelta(minutes=12)
+    db.update_launch(gate.launch_id, launched_at=began.isoformat())
+    told = []
+
+    async def as_time_goes_by(instance_id):
+        told.append(len(told))
+        if len(told) == 2:
+            gate.instance.ip = "203.0.113.9"
+        if len(told) == 3:
+            gate.instance.status = "active"
+        return gate.instance
+
+    gate.client.get_instance = as_time_goes_by
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("app.orchestrator.utcnow", lambda: (
+            began + timedelta(minutes=9 if len(told) < 3 else 11)).isoformat())
+        found = await gate.orch._wait_until_active(
+            SimpleNamespace(launch_id=gate.launch_id), gate.instance_id)
+    assert found.ip == "203.0.113.9"
+    await gate.connect()
+    await gate.sweep()
+    await gate.sweep()
+    [row] = [r for r in db.list_audit(limit=50) if r["action"] == "boot_times"]
+    assert row["detail"].endswith(
+        "claude 24 s); its cloud gave its address after 9.0 min; "
+        "its cloud called it active after 11.0 min")
+    assert not gate.orch._cloud_said
 
 
 def test_boot_times_that_make_no_sense_are_not_told():

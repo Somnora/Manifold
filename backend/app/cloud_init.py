@@ -248,14 +248,17 @@ def describe_step(answer: str) -> str:
     return f"{at or 'its first step'} ({last})" if last else at
 
 
-def describe_boot(answer: str, *, until_answer: float,
-                  until_connected: float) -> str | None:
+def describe_boot(answer: str, *, until_answer: float, until_connected: float,
+                  until_address: float | None = None,
+                  until_active: float | None = None) -> str | None:
     """Where the time from the launch to a ready machine went, from the answer
     to BOOT_TIMES_PROBE. None when it does not say, or makes no sense.
 
-    Both arguments are seconds since the launch: when the answer came, and
-    when the first SSH connection was there. The machine's clock is only
-    compared with itself."""
+    The others are seconds since the launch: when the answer came, when the
+    first SSH connection was there, when the cloud first gave the machine's
+    address and when it called it active (None: that was not seen, for example
+    because Manifold was started later). The machine's clock is only compared
+    with itself."""
     steps: list[tuple[int, str]] = []
     try:
         for line in answer.strip().splitlines():
@@ -280,8 +283,13 @@ def describe_boot(answer: str, *, until_answer: float,
              f"({parts})" if last_step == "end" else
              f"Manifold's setup began after {after(started)} min and did not get "
              f"past: {last_step}")
+    cloud = "".join(
+        f"; its cloud {what} after {seconds / 60:.1f} min"
+        for what, seconds in (("gave its address", until_address),
+                              ("called it active", until_active))
+        if seconds is not None)
     return (f"first connection {until_connected / 60:.1f} min after the launch. "
-            f"The machine started after {after(now - uptime)} min; {setup}")
+            f"The machine started after {after(now - uptime)} min; {setup}{cloud}")
 
 
 # The account the script sets up when the caller names none: the user

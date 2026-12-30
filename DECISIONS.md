@@ -24729,3 +24729,17 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   there the places on the machine run out.
 - **Not chosen:** keeping it for as long as the connection lasts. It takes one of
   the ten places, and whoever is turned away waits 15 seconds at most.
+
+## 2026-12-29 - Phase 474: when the cloud said so
+
+- **Known since the first real `boot_times` line** (0.3.5, 4x A6000): of 15.1
+  minutes to the first connection, Lambda needed 12.6 before the machine started,
+  and Manifold's setup took 0.3. So a shorter boot script would win nothing. But
+  the machine was ready more than a minute before Lambda called it active, which
+  is what Manifold waits for.
+- **What:** the line also says when the cloud first gave the machine's address
+  and when it called it active. Phase 147 left open whether Lambda gives the
+  address of a machine that still boots. The next launches answer it.
+- **Not done yet:** connecting before "active". Without an address there is
+  nothing to connect to, and Phase 147 names the danger: a host key that
+  cloud-init replaces after our first connection would lock Manifold out.
