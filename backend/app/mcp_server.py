@@ -2287,6 +2287,60 @@ def _raise(exc: OSError) -> None:
     raise exc
 
 
+def _is_a_piece(path: str) -> bool:
+    """Is this file one piece of a larger one, as `split` makes them (big.aa,
+    big.ab, ... or big.00, big.01, ...)? Only when they lie side by side and
+    this one is not larger than the first."""
+    stem = path[:-2]
+    first, second = (("aa", "ab") if path[-2:].isalpha() else ("00", "01"))
+    try:
+        size = os.path.getsize(stem + first)
+        return (os.path.getsize(path) <= size > 0
+                and os.path.getsize(stem + second) <= size)
+    except OSError:
+        return False
+
+
+class _OneByOne:
+    """What to say to an agent that moves the files of one folder one at a time
+    (Phase 478): in one real session 89 of its 105 transfers were that, and 18
+    uploads were pieces of files that it had split first. Each thing is said
+    once for a folder."""
+
+    WITHIN_SECONDS = 600.0
+    FROM_THE_NTH = 3
+
+    def __init__(self):
+        self.seen: dict[tuple, dict[str, float]] = {}
+        self.said: set[tuple] = set()
+
+    def hint(self, tool: str, target: str, path: str) -> str | None:
+        folder, name = os.path.split(path.rstrip("/"))
+        key = (tool, target, folder)
+        if tool == "upload_file" and _is_a_piece(path):
+            if (*key, "pieces") in self.said:
+                return None
+            self.said.add((*key, "pieces"))
+            return (f"{name} looks like one piece of a file that was split. Send "
+                    f"the whole file instead: one call takes a file of any size, "
+                    f"compares it, and goes on where it stopped after a break.")
+        now = time.monotonic()
+        lately = {other: at for other, at in self.seen.get(key, {}).items()
+                  if now - at < self.WITHIN_SECONDS}
+        self.seen[key] = lately | {name: now}
+        if len(self.seen[key]) < self.FROM_THE_NTH or key in self.said:
+            return None
+        self.said.add(key)
+        how = ("give it as local_path, or a folder that holds only what is to be "
+               "sent" if tool == "upload_file" else
+               "give it as remote_path, and only what is new or different comes")
+        return (f"These are {len(self.seen[key])} files of {folder or 'one folder'}, "
+                f"one at a time. A whole folder is ONE call: {how}.")
+
+
+_one_by_one = _OneByOne()
+
+
 def _source(local_path: str) -> "_File | _Folder":
     if os.path.isdir(local_path):
         return _Folder(local_path)
@@ -2547,6 +2601,10 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
         return upload.progress()
     result = upload.task.result()
     await _audit("upload_file", args, note, _upload_audit(result))
+    if "error" not in result and not isinstance(source, _Folder) and (
+            hint := _one_by_one.hint("upload_file", target,
+                                     os.path.abspath(local_path))):
+        result = {**result, "hint": hint}
     return result
 
 
@@ -3071,6 +3129,9 @@ async def download_file(remote_path: str, local_path: str,
     await _audit("download_file", args, note,
                  f"rejected: {result['error']}" if "error" in result else
                  f"ok: {result['bytes']} bytes -> {result['local_path']}")
+    if "error" not in result and not isinstance(download, _FolderDownload) and (
+            hint := _one_by_one.hint("download_file", target, remote_path)):
+        result = {**result, "hint": hint}
     return result
 
 

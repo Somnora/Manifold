@@ -24816,3 +24816,24 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   in memory and gone after a restart.
 - **Not chosen:** waiting for a line in a log. It needs one more argument in a
   tool list that is nearly full, and `after` already brings only what is new.
+
+## 2026-12-29 - Phase 478: a folder in one call
+
+- **Seen** in the same real session as Phase 477: of 105 files that the agent
+  moved, 89 were three or more of the same folder, one call each, and 18 uploads
+  were pieces of files that it had split first. Both tools take a whole folder,
+  and a file of any size, in one call. Their descriptions say so, and
+  `upload_file` even says "do not split a file".
+- **What:** the third file of one folder within ten minutes brings a `hint` with
+  its answer: a folder is one call, and how. The first piece of a split file is
+  named at once. Each is said once for a folder.
+- **A piece** is a file whose name ends in aa, ab, ... or 00, 01, ... with the
+  first two of that row beside it, none larger than the first. A name alone is
+  not enough: `wiki.ab` can be a language.
+- For an upload the hint also names "a folder that holds only what is to be
+  sent". Three files of a home folder are no reason to send all of it.
+- One script that is sent again after each change is one file, not three.
+- The MCP bridge counts, not the backend: it alone knows the folder on this
+  computer, and one bridge is one agent's session.
+- **Not chosen:** a list of files as an argument. The tool list is nearly full,
+  and a folder does it.
