@@ -98,6 +98,7 @@ from app.providers.base import (
     ProviderCapacityError,
     ProviderCreateUnconfirmed,
     ProviderError,
+    ProviderTurnedAway,
     ProviderUnavailable,
     ProviderUnreachable,
 )
@@ -908,6 +909,9 @@ class RealShadeformProvider(ShadeformProvider):
                 f"Shadeform refused the API key (HTTP {status}) while "
                 f"{what}. Create a new key at {API_KEY_URL} and save it "
                 f"under Settings -> Shadeform API key.")
+        if status == 429:       # not in its description; any API can do it
+            raise ProviderTurnedAway(
+                "Shadeform takes only so many requests a minute from one account")
         if status >= 500:
             raise ProviderUnreachable(
                 f"Shadeform failed while {what} (HTTP {status}: "

@@ -42,6 +42,7 @@ from app.providers.base import (
     ProviderAuthRefused,
     ProviderCapacityError,
     ProviderError,
+    ProviderTurnedAway,
     ProviderUnavailable,
     ProviderUnreachable,
 )
@@ -926,6 +927,22 @@ async def test_plain_text_launch_errors_are_quoted(status, body):
     assert not isinstance(err.value, (ProviderCapacityError,
                                       ProviderUnavailable))
     assert body in str(err.value) and str(status) in str(err.value)
+
+
+@pytest.mark.asyncio
+async def test_too_many_requests_send_a_launch_again_only_when_nothing_was_started():
+    """Phase 552. Turned away at the create: nothing was started, and the launch
+    waits for its turn. Turned away while a create without a clear answer is
+    looked for: a machine may be there, and a second launch would pay twice."""
+    busy = httpx.Response(429, text="slow down")
+    fake = FakeShadeform(launch_routes(**{"POST /instances/create": busy}))
+    with pytest.raises(ProviderTurnedAway, match="^Shadeform takes only so many requests"):
+        await provider(fake).launch_instance(OSLO, A4000, ["k"], [], user_data=SCRIPT)
+    fake = FakeShadeform(launch_routes(**{
+        "POST /instances/create": httpx.Response(500, text="internal"),
+        "GET /instances": busy}))
+    with pytest.raises(ProviderCreateUnconfirmed):
+        await provider(fake).launch_instance(OSLO, A4000, ["k"], [], user_data=SCRIPT)
 
 
 @pytest.mark.asyncio

@@ -26109,8 +26109,7 @@ sent", and a queued job or a watch launched again after that, without an end.
 
 **Alternatives:** Making `ProviderAuthRefused` no `ProviderUnreachable`: whoever
 lists machines relies on it. Wording the organization's rule in `_run`: that one
-serves the lists as well, where any plain `ProviderError` would say that the cloud
-runs nothing of ours.
+serves the lists as well, which no such rule forbids.
 
 **Not tried:** any of this against the real Google. The texts are from its
 documentation and from reports of others.
@@ -26127,3 +26126,13 @@ already written for the person, and they change with its rules.
 
 **Why:** The first refusal that a new account meets is "Your account is inactive".
 That a payment method is missing stood in the part that nobody saw.
+
+## 2026-12-30 - Phase 552: a launch that Shadeform turns away waits for its turn
+
+**Decided:** HTTP 429 at Shadeform is a `ProviderTurnedAway` (Phase 550), so the
+launch is sent again. Only when the create itself, or something before it, was turned
+away: a create without a clear answer stays `ProviderCreateUnconfirmed`, also when
+the look for its machine is turned away. A test holds that for both clouds, because
+a launch that is sent twice is paid twice.
+
+**Not tried:** Shadeform's description names no 429; what it really does is not known.

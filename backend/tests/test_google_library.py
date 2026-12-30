@@ -308,7 +308,8 @@ async def test_a_launch_whose_answer_is_lost_may_have_a_machine(cloud, google_sa
     assert [what for what, _ in google_says.asked] == ["POST instances"]
 
 
-@pytest.mark.parametrize("wait", [order("RUNNING"), BROKE, no(401, "Reauthentication is needed")])
+@pytest.mark.parametrize("wait", [order("RUNNING"), BROKE, no(401, "Reauthentication is needed"),
+                                  no(403, "Rate Limit Exceeded")])
 async def test_a_launch_that_google_took_goes_on(cloud, google_says, wait):
     """It took longer than we wait, or the connection broke meanwhile. That was
     "GCE launch failed", and the machine ran and cost money."""
