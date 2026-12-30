@@ -25890,3 +25890,21 @@ above a button to sign in, which the person had just done. Google answers a
 wrong ID and a missing right with 404 and 403 in the words of its error
 reference (docs.cloud.google.com/compute/docs/reference/rest/v1/errors); the
 words for billing are known from other APIs only, so they are matched loosely.
+
+## 2026-12-30 - Phase 537: the launch form for Google in plain words, with a volume button
+
+**Decided:** The quota note begins with its answer ("Your project's quota has
+room for this") and names a quota as Google's console does. A data volume can
+be made in the launch form when the chosen zone has none, as a filesystem can
+for Lambda. Its size is chosen there, and what it costs a month stands beside
+the button. `GET /volumes` gives the price of one GiB for that.
+
+**Alternatives:** A link to the Storage page: the form and its choices are gone
+when somebody comes back. A question before the disk is made: the price beside
+the button says the same, and nothing is lost by a click that was a mistake. A
+default without a size field: for Lambda an empty filesystem costs nothing, for
+Google the whole size costs money at once.
+
+**Why:** The form said "NVIDIA_T4_GPUS in us-central1: 0 of 1 in use as of this
+check, and 0 of 1 against the global cap", and that most jobs need a filesystem
+which cannot be attached later, without a word where to get one.

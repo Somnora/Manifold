@@ -39,8 +39,8 @@ get used.
 
 ## The quota reality, up front
 
-Fresh GCP projects hold **zero GPU quota** - every metric
-(`NVIDIA_L4_GPUS`, `NVIDIA_T4_GPUS`, `GPUS_ALL_REGIONS`...) starts at 0,
+Fresh GCP projects hold **zero GPU quota** - every quota ("NVIDIA L4 GPUs",
+"NVIDIA T4 GPUs", "GPUs (all regions)" and so on in Google's console) starts at 0,
 and a launch against zero quota fails no matter what any tool does. This
 is the single most common reason a first GCP GPU launch fails, so
 Manifold shows your quota on the launch form BEFORE the click, and the
@@ -71,8 +71,8 @@ the same path a Lambda filesystem lands on, so jobs, `{persistent}` template
 mounts, `sync_outputs`, the Files browser and relative paths all work
 identically.
 
-Create one on the Storage page (name, zone, size), then pick it as the
-volume on the launch form, in the Models page's deploy wizard, or on the Jobs
+Create one on the Storage page (name, zone, size), or in the launch form for
+the zone that is chosen there. Then pick it as the volume on the launch form, in the Models page's deploy wizard, or on the Jobs
 page for a job with a machine of its own; the zone follows it. Agents can read the list with the MCP tool
 `list_volumes` and pass a name as `launch_gpu`'s `filesystem`; creating and
 deleting is deliberately a human action.

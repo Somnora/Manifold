@@ -36,9 +36,8 @@ PRICES_RECORDED = "2026-12-28"
 PRICE_BASIS_REGION = "us-central1"
 
 PRICE_BASIS = (
-    f"Google's on-demand list price as recorded {PRICES_RECORDED}, not a "
-    f"live meter. Your bill is Google's; spot and sustained-use discounts "
-    f"move it."
+    f"Google's list price of {PRICES_RECORDED}, not a live rate. What you "
+    f"pay stands on Google's bill, and a discount can make it less."
 )
 
 # The GCE accelerator-type ids the live availability check keys on.

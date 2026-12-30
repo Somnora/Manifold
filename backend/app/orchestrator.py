@@ -2759,6 +2759,7 @@ class Orchestrator:
             "volumes": [self._volume_payload(d, rows.get(d["name"]))
                         for d in disks],
             "price_basis": vol.PRICE_BASIS,
+            "list_price_usd_per_gb_month": vol.PRICE_USD_PER_GB_MONTH,
         }
 
     async def storage_for_launch(self, provider: str) -> dict:

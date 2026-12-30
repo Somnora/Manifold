@@ -1370,7 +1370,11 @@ export const api = {
   // bills for its provisioned size whether attached or not, so a list built
   // from local state would let one bill invisibly forever.
   volumes: () =>
-    request<{ volumes: Volume[]; price_basis: string }>("/volumes"),
+    request<{
+      volumes: Volume[];
+      price_basis: string;
+      list_price_usd_per_gb_month: number;
+    }>("/volumes"),
 
   createVolume: (name: string, zone: string, sizeGb: number) =>
     request<Volume>("/volumes", {

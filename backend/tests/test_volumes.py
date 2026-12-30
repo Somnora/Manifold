@@ -1310,6 +1310,7 @@ def test_volumes_are_listed_from_the_cloud_with_sqlite_as_the_overlay(
         assert demo["mount_point"] == "/lambda/nfs/manifold-vol-demo"
         assert demo["list_price_usd_per_month"] == 20.0
         assert "list price" in body["price_basis"]
+        assert body["list_price_usd_per_gb_month"] * 200 == 20.0
         foreign = next(v for v in body["volumes"]
                        if v["name"] == "somebody-elses-disk")
         assert foreign["known_to_manifold"] is False

@@ -937,6 +937,51 @@ async function regionalPrice() {
   await page.close();
 }
 
+// A data volume is made where the machine is launched: most jobs need one, and
+// none can be attached later. It costs money, so its price stands there.
+async function volumeOnTheSpot() {
+  const page = await newPage();
+  await page.route(`${BASE}/volumes`, (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill({ json: { price_basis: "", list_price_usd_per_gb_month: 0.1, volumes: [] } });
+    made.push(route.request().postDataJSON());
+    if (made.length === 1) return route.fulfill({ status: 409, json: { detail: "Google said no." } });
+    const { name, zone, size_gb } = made.at(-1);
+    return route.fulfill({ status: 201, json: { name, zone, size_gb, status: "READY", attached_to: [],
+      mount_point: `/lambda/nfs/${name}`, list_price_usd_per_month: 5, known_to_manifold: true } });
+  });
+  const made = [];
+  const launched = [];
+  await page.route(`${BASE}/instances`, (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    launched.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "Not today." } });
+  });
+  await openForm(page);
+  await page.getByRole("button", { name: "Google Cloud", exact: true }).click();
+  const form = page.locator("form", { has: page.getByRole("button", { name: "Google Cloud", exact: true }) });
+  const region = form.locator("select").nth(1);
+  await until(async () => (await region.inputValue()).startsWith("us-central1"));
+  const zone = await region.inputValue();
+  const size = form.getByLabel("Size of the data volume in GiB");
+  await size.fill("50");
+  ok(await until(async () => await form.getByText("It costs about $5.00 a month").count() === 1),
+     "what a new data volume costs stands beside its button");
+  await size.press("Enter");
+  await form.getByText("Google said no.").waitFor();
+  ok(made.length === 1 && launched.length === 0, "Enter in its size makes the volume and launches nothing");
+  await form.getByRole("button", { name: `Create a data volume in ${zone}` }).click();
+  const storage = form.locator("select").nth(2);
+  ok(await until(async () => (await storage.inputValue()) === `manifold-${zone}`) &&
+     await region.isDisabled() && await size.count() === 0 &&
+     JSON.stringify(made.at(-1)) === JSON.stringify({ name: `manifold-${zone}`, zone, size_gb: 50 }),
+     `and it is chosen for the machine (${await storage.inputValue()})`);
+  ok(await form.getByText("Your project’s quota has room for this.").count() === 1 &&
+     await form.getByText("GPUS_ALL_REGIONS").count() === 0,
+     "the quota is named as Google's console names it");
+  await page.close();
+}
+
 // A preset fills in the parsers of its model. With those of another one the
 // answers of a server can be empty, so they go when another model is typed.
 async function presetOfAModel() {
@@ -1010,7 +1055,7 @@ async function launchedTwice() {
   await page.close();
 }
 
-const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, jobWithoutAFilesystem, launchForm, launchChoices, regionalPrice, stopTheServer, chosenAndGone, limitsOfAMachine, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, jobWithoutAFilesystem, launchForm, launchChoices, regionalPrice, volumeOnTheSpot, stopTheServer, chosenAndGone, limitsOfAMachine, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

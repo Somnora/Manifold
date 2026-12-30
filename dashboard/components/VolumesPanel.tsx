@@ -25,7 +25,7 @@ const DEFAULT_SIZE_GB = 200;
 // collapsed into a single "ready" - "attached to a box" and "Manifold has
 // no record of it" lead to completely different next actions.
 function volumeState(v: Volume): string {
-  if (v.attached_to.length > 0) return `attached to ${v.attached_to[0]}`;
+  if (v.attached_to.length > 0) return `in use by ${v.attached_to[0]}`;
   if (!v.known_to_manifold) return "not made by Manifold, cannot be used here";
   if (!v.formatted_at) return "new, formatted at its first launch";
   return `ready (${v.fstype ?? "formatted"})`;
@@ -64,8 +64,8 @@ export function VolumesPanel() {
       const v = await api.createVolume(newName.trim(), newZone, size);
       setNewName("");
       setNote(
-        `Created ${v.name}: ${v.size_gb} GiB in ${v.zone}. It is billing from ` +
-          `now, and it is formatted the first time a launch attaches it.`,
+        `Created ${v.name}: ${v.size_gb} GiB in ${v.zone}. It costs money from ` +
+          `now on. Manifold formats it when the first machine uses it.`,
       );
       refresh();
     } catch (err) {
@@ -119,8 +119,8 @@ export function VolumesPanel() {
             <tr>
               <th className="px-3 py-2 font-medium">Name</th>
               <th className="px-3 py-2 font-medium">Zone</th>
-              <th className="px-3 py-2 font-medium">Provisioned</th>
-              <th className="px-3 py-2 font-medium">List price</th>
+              <th className="px-3 py-2 font-medium">Size</th>
+              <th className="px-3 py-2 font-medium">Costs</th>
               <th className="px-3 py-2 font-medium">State</th>
               <th className="px-3 py-2" />
             </tr>
@@ -138,7 +138,7 @@ export function VolumesPanel() {
                   {v.size_gb} GiB
                 </td>
                 <td className="px-3 py-2 whitespace-nowrap text-zinc-600">
-                  ${v.list_price_usd_per_month.toFixed(2)}/mo
+                  about ${v.list_price_usd_per_month.toFixed(2)} a month
                 </td>
                 <td className="px-3 py-2 text-zinc-600">
                   {volumeState(v)}
@@ -158,7 +158,7 @@ export function VolumesPanel() {
                     disabled={v.attached_to.length > 0}
                     title={
                       v.attached_to.length > 0
-                        ? "Attached to a machine; terminate it first"
+                        ? "A machine uses it. End the machine first."
                         : `Delete ${v.name} and everything on it`
                     }
                     className="rounded border border-red-200 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50 disabled:opacity-40"
@@ -269,9 +269,8 @@ export function VolumesPanel() {
           {creating ? "Creating..." : "Create"}
         </button>
         <p className="pb-1.5 text-xs text-zinc-500">
-          Lowercase letters, digits and dashes; 2-63 characters. Google bills
-          the whole size from the moment you create it.
-          {priceBasis ? ` ${priceBasis}` : ""}
+          For the name: lowercase letters, digits and dashes, 2 to 63
+          characters.{priceBasis ? ` ${priceBasis}` : ""}
         </p>
       </form>
 

@@ -27,6 +27,7 @@ import { GoogleSignIn } from "@/components/GoogleSignIn";
 import { WithLinks } from "@/components/WithLinks";
 import { useSetUp } from "@/lib/useClouds";
 import { HardwareGuide } from "@/components/HardwareGuide";
+import { NewVolumeHere } from "@/components/NewVolumeHere";
 import {
   ACTIVE_TIMES,
   IDLE_TIMES,
@@ -131,14 +132,20 @@ function readQuotaGate(
   return { state: "healthy", regional, globalRow };
 }
 
-// Google's own numbers, labelled as the snapshot they are - never rounded,
-// never restated as a percentage, never turned into a verdict.
+// What Google's console calls a quota: its list says "NVIDIA T4 GPUs" and
+// "GPUs (all regions)", where the API says NVIDIA_T4_GPUS and GPUS_ALL_REGIONS.
+function quotaName(metric: string): string {
+  if (metric === GLOBAL_GPU_METRIC) return "GPUs (all regions)";
+  return metric.replaceAll("_", " ").replace(/ GPUS$/, " GPUs");
+}
+
+// Google's own numbers: never rounded, never a percentage, never a verdict.
 function quotaSnapshot(row: GcpQuotaRow): string {
   const where = row.scope === "global" ? "" : ` in ${row.scope}`;
   // A limit of zero is the fresh-project case: "0 of 0 in use" is true but
   // says the wrong thing about why there is no room.
-  if (row.limit <= 0) return `${row.metric}${where} is 0 as of this check`;
-  return `${row.metric}${where} is ${row.usage} of ${row.limit} in use as of this check`;
+  if (row.limit <= 0) return `${quotaName(row.metric)}${where}: none allowed yet`;
+  return `${quotaName(row.metric)}${where}: ${row.usage} of ${row.limit} in use`;
 }
 
 const QUOTA_AMBER =
@@ -195,8 +202,9 @@ function GcpQuotaNote({
   if (gate.state === "no-metric") {
     return (
       <p className={QUOTA_NEUTRAL}>
-        Manifold does not know which GPU quota gates {typeName}, so it cannot
-        say what this project holds for it. {consoleLink("See your quotas")}.
+        Manifold does not know which of Google&rsquo;s quotas counts for{" "}
+        {typeName}, so it cannot say whether there is room for it.{" "}
+        {consoleLink("See your quotas")}.
       </p>
     );
   }
@@ -205,7 +213,7 @@ function GcpQuotaNote({
     return (
       <p className={QUOTA_NEUTRAL}>
         Google&rsquo;s quota answer did not include{" "}
-        {gate.missing.join(" or ")}, so Manifold cannot say whether there is
+        {gate.missing.map(quotaName).join(" or ")}, so Manifold cannot say whether there is
         room for {typeName}. The number is missing, not zero.{" "}
         {consoleLink("See your quotas")}.
       </p>
@@ -228,9 +236,9 @@ function GcpQuotaNote({
   if (gate.state === "blocked" && gate.global) {
     return (
       <p className={QUOTA_AMBER}>
-        Your project&rsquo;s global GPU cap: {quotaSnapshot(gate.row)}, and{" "}
-        {typeName} needs {need}. That cap counts every region at once, so
-        another region does not get around it.{usageIsYours(gate.row)}{" "}
+        Your project&rsquo;s quota has no room for this. {quotaSnapshot(gate.row)},
+        and {typeName} needs {need}. This quota counts all regions together, so
+        another region does not help.{usageIsYours(gate.row)}{" "}
         {consoleLink("Request an increase")}.{answerTime}
       </p>
     );
@@ -239,8 +247,9 @@ function GcpQuotaNote({
   if (gate.state === "blocked") {
     return (
       <p className={QUOTA_AMBER}>
-        {quotaSnapshot(gate.row)}, and {typeName} needs {need}. GPU quota is
-        per region, so another region has its own.{usageIsYours(gate.row)}{" "}
+        Your project&rsquo;s quota has no room for this. {quotaSnapshot(gate.row)},
+        and {typeName} needs {need}. Each region has a quota of its own, so
+        another one can have room.{usageIsYours(gate.row)}{" "}
         {consoleLink("Request an increase")}.{answerTime}
       </p>
     );
@@ -248,10 +257,8 @@ function GcpQuotaNote({
 
   return (
     <p className={QUOTA_NEUTRAL}>
-      {gate.regional.metric} in {gate.regional.scope}: {gate.regional.usage} of{" "}
-      {gate.regional.limit} in use as of this check, and {gate.globalRow.usage}{" "}
-      of {gate.globalRow.limit} against the global cap. Room for the {need}{" "}
-      {typeName} needs. Google may still have none free in this
+      Your project&rsquo;s quota has room for this. {quotaSnapshot(gate.regional)},{" "}
+      {quotaSnapshot(gate.globalRow)}. Google may still have none free in this
       zone. {consoleLink("Request an increase")}.
     </p>
   );
@@ -329,12 +336,18 @@ export function LaunchForm({
   // the picker says "could not ask Google", never "you have none". A request of
   // its own, so that a slow or unconfigured project cannot take the form down.
   const { data: volumeAnswer, error: volumesError } = usePolling(
-    async () => (provider === "gcp" ? (await api.volumes()).volumes : NO_VOLUMES),
+    async () => (provider === "gcp" ? await api.volumes() : null),
     ONCE,
     provider === "gcp" ? "gcp" : "",
   );
   const volumesFailed = volumeAnswer === null && volumesError !== "";
-  const volumes = volumeAnswer ?? NO_VOLUMES;
+  // One that was just made here counts before Google's list has it.
+  const [madeVolumes, setMadeVolumes] = useState<Volume[]>([]);
+  const volumes = useMemo(() => {
+    const listed = volumeAnswer?.volumes ?? NO_VOLUMES;
+    const names = listed.map((v) => v.name);
+    return [...listed, ...madeVolumes.filter((v) => !names.includes(v.name))];
+  }, [volumeAnswer, madeVolumes]);
   // What Google said about one region. A failed read (quota: null) is its OWN
   // state, never silent and never zero: "nobody could ask Google" and "Google
   // said none" are different answers and the form must tell them apart.
@@ -718,9 +731,6 @@ export function LaunchForm({
                 {selectedType?.price_basis_region}.
               </>
             ) : null}
-            {" "}What is on a data volume stays: it is the folder
-            /lambda/nfs/&lt;name&gt; on the machine. Without one, everything on
-            the machine is deleted when it ends.
           </p>
           {volumesFailed ? (
             <p className={QUOTA_NEUTRAL}>
@@ -1090,22 +1100,21 @@ export function LaunchForm({
             </span>
           ) : volumeZoneHasNoCapacity ? (
             <span className="text-amber-700">
-              {selectedVolume!.name} lives in {selectedVolume!.zone}, and{" "}
-              {instanceType} is not available there. A volume can only attach
-              in its own zone, so pick a GPU this zone has, or launch without
-              the volume - Manifold will not quietly move the zone and leave
-              your data behind.
+              {selectedVolume!.name} is in {selectedVolume!.zone}, where{" "}
+              {instanceType} is not offered. A volume can only be used in its own
+              zone: choose a GPU that this zone has, or launch without the
+              volume.
             </span>
           ) : loaded && scratchOnly ? (
             <span className="text-amber-700">
-              Without a filesystem, everything on the machine is deleted when it
-              ends. Copy your files before that, or turn on
+              Without a {isGcp ? "data volume" : "filesystem"}, everything on the
+              machine is deleted when it ends. Copy your files before that, or turn on
               &ldquo;Download to this computer&rdquo; under Settings,
               &ldquo;When a machine shuts down&rdquo;, and Manifold saves them by
               itself. Models can
               be served on it, but trainings, scripts and most other jobs keep
-              their files on a filesystem and do not run there. One cannot be
-              attached later
+              their files on a {isGcp ? "data volume" : "filesystem"} and do not run
+              there. One cannot be attached later
               {provider === LAMBDA_PROVIDER || isGcp
                 ? "."
                 : `; ${cloudName("lambda")} and ${cloudName("gcp")} machines can have one.`}
@@ -1125,6 +1134,21 @@ export function LaunchForm({
                     </button>
                     It costs nothing until files are on it.
                   </span>
+                )}
+              {isGcp &&
+                region &&
+                volumeAnswer !== null &&
+                volumes.every((v) => v.zone !== region) && (
+                  <NewVolumeHere
+                    key={region}
+                    zone={region}
+                    taken={volumes.map((v) => v.name)}
+                    pricePerGb={volumeAnswer.list_price_usd_per_gb_month}
+                    onMade={(made) => {
+                      setMadeVolumes((all) => [...all, made]);
+                      setStoragePick({ of: provider, name: made.name });
+                    }}
+                  />
                 )}
               {fsNote && (
                 <span className="mt-1 block text-red-700">{fsNote}</span>

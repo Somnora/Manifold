@@ -69,10 +69,9 @@ MAX_SIZE_GB = 4096
 PRICE_RECORDED = "2026-08-19"
 PRICE_USD_PER_GB_MONTH = 0.10
 PRICE_BASIS = (
-    f"Google's on-demand list price for a pd-balanced disk in us-central1 "
-    f"as recorded {PRICE_RECORDED} (${PRICE_USD_PER_GB_MONTH:.2f} per "
-    f"GiB-month), not a live meter. A disk bills for its provisioned size "
-    f"whether a machine is attached or not."
+    f"Google's list price for such a disk (pd-balanced) in us-central1 was "
+    f"${PRICE_USD_PER_GB_MONTH:.2f} per GiB and month on {PRICE_RECORDED}. "
+    f"All of its size costs money, also while no machine uses it."
 )
 
 # The exit code a mount guard uses to say "the destination is NOT a mount".
