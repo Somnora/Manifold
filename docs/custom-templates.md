@@ -81,6 +81,10 @@ form on the Jobs page shows a list to choose from. Without them a wrong value is
 only found by your script, on a machine that you pay for. With `or_repo: true`
 beside its `choices` a parameter also takes any HuggingFace repo (`owner/name`).
 
+A parameter called `model_id` takes the name of a model (`Qwen/Qwen3-8B`) or a
+folder. In the form a pasted link becomes that name; over the API a link is
+refused, and the refusal says the name to write.
+
 `min_vram_gib` is compared when a machine is launched only for this job: one
 with less GPU memory is refused before it costs anything. The memory of all its
 GPUs counts together. On a machine that you launched yourself the job runs

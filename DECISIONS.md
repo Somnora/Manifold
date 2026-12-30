@@ -25426,3 +25426,30 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   for, and keep what an agent needs from `list_templates` (paths, the form of a name, the route
   of a cluster job). A template of your own keeps its text.
 - The README says "machine" as the pages do. The other guides keep "instance" (Phase 498).
+
+## 2026-12-30 - Phase 511: a link to a model is its name
+
+**Found:** The window that deploys a model asks for "its name on Hugging Face". Whoever has
+the model's page open copies the link. With one, all twelve machines of the plan said
+"cannot tell", the launch button worked, and vLLM would have ended at its start on a machine
+that was already paid for. The Jobs page knew links, for one of the four jobs that run a
+model.
+
+**Decided:**
+- On the pages a link becomes the name while it is pasted, so that the person sees what is
+  sent: in the deploy window, for a cluster, for a model on this computer, and in every
+  field of a job that takes a model's name.
+- The backend refuses a link and says the name to write. It sits with the other rules for a
+  parameter's value, so the API, agents, Autopilot and the names that wake a model get it
+  too, and nothing was launched or queued by then.
+- Which parameters: `model_id` in every template, `or_repo`, and three of the bundled ones
+  by name. A template of your own may well want a link in a parameter called `model`
+  (`git clone {{model}}`).
+- A link to another branch, to one file or to a dataset stays as it is on the page, and the
+  backend says what is wrong with it. Taking the branch away quietly would load another
+  model than the one that was meant.
+
+**Alternatives:** Turning the link into the name in the backend as well. The job's row keeps
+what was sent, and a dozen readers take the model's name from there (which model a server
+gives, the run record, the gateway): each of them would have to know links.
+

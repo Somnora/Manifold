@@ -66,6 +66,7 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable, Mapping, Sequence
 
 from .db import LIVE_LAUNCH_STATUSES
+from .hub_links import not_a_name
 from .gateway_router import (
     ALIAS_NAME_RE,
     Endpoint,
@@ -212,6 +213,8 @@ def validate_alias(raw, *, providers: Sequence[str],
                 f"'{key}' must be a non-empty string of at most {limit} "
                 f"characters")
         out[key] = value.strip()
+    if link := not_a_name(out["model_id"]):
+        raise AutowakeConfigError(f"'model_id' {link}")
     if out["model_id"] == name:
         raise AutowakeConfigError(
             "the alias name and model_id are the same; an alias must be a "

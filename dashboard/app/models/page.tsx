@@ -33,6 +33,7 @@ import { RUNS_ON } from "@/lib/runsOn";
 import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { cloudName, formatMoney } from "@/lib/format";
+import { modelName, nameFromLink } from "@/lib/modelName";
 import { requestName, servesRequests } from "@/lib/approvalCard";
 
 type HubTab = "models" | "local" | "evals";
@@ -669,13 +670,13 @@ function DeployModelWizard({
   const [enableLora, setEnableLora] = useState(false);
   // The model whose own code may run. A yes is for that model, not for the next.
   const [codeAllowedFor, setCodeAllowedFor] = useState("");
-  const allowCode = codeAllowedFor !== "" && codeAllowedFor === modelId.trim();
+  const allowCode = codeAllowedFor !== "" && codeAllowedFor === modelName(modelId);
   const [purpose, setPurpose] = useState<string | null>(null);  // null: not typed
   // A plan belongs to what it was asked for, and the launch sends the same.
   // It used to stay when the form was changed: 7B and $1.29 were on the page
   // while another model was sent.
   const asked: ModelPlanRequest = {
-    model_id: modelId.trim(),
+    model_id: modelName(modelId),
     workload,
     target_context: targetCtx,
     engine_preference: enginePref,
@@ -846,12 +847,12 @@ function DeployModelWizard({
         <div className="space-y-4 overflow-y-auto p-5 text-xs">
           <div className="space-y-1.5">
             <label htmlFor="deploy-model" className="font-medium text-zinc-700">
-              Model: its name on Hugging Face, or its folder on your storage
+              Model: its name or link on Hugging Face, or its folder on your storage
             </label>
             <input
               id="deploy-model"
               value={modelId}
-              onChange={(e) => setModelId(e.target.value)}
+              onChange={(e) => setModelId(nameFromLink(e.target.value))}
               placeholder="Qwen/Qwen3-32B"
               className="w-full rounded border border-zinc-300 px-3 py-2 font-mono text-sm"
             />

@@ -165,6 +165,7 @@ from .templates import (AUTOPILOT_AUTHOR, gpu_memory_needed, load_templates, mod
                         parse_template)
 from .run_capsules import (UNSTORABLE_TEXT, as_artifacts, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
+from .hub_links import not_a_name
 from .hf_lookup import (empty_metadata, least_download_gb, local_metadata,
                         split_model_ref)
 from . import placement
@@ -7924,6 +7925,8 @@ def create_app(
         /data/models (the read-only mount every serving template has): a
         422 here rather than a refusal on the box. Callers that spend
         (deploy) must therefore call this BEFORE they launch anything."""
+        if link := not_a_name(model_ref):
+            raise HTTPException(422, f"model_id {link}")
         repo, _quant = split_model_ref(model_ref)
         if repo.startswith("/"):
             if (not repo.startswith("/data/models/")

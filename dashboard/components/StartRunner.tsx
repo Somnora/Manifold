@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { modelName, nameFromLink } from "@/lib/modelName";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 
@@ -74,7 +75,7 @@ export function StartRunner({
     try {
       await api.startLocalRunner({
         engine,
-        model: model.trim(),
+        model: modelName(model),
         ctx_size: ctxSize,
         parallel: 1,
       });
@@ -179,7 +180,7 @@ export function StartRunner({
                 : "bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
             }
             value={model}
-            onChange={(e) => setModel(e.target.value)}
+            onChange={(e) => setModel(nameFromLink(e.target.value))}
             className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
           />
         </label>

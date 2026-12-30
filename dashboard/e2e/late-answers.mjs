@@ -391,6 +391,12 @@ async function jobPreview() {
   ok(await until(async () => (await page.getByText("That model name is not allowed.").count()) === 1
      && !(await shows("org/new"))),
      "values that cannot be previewed get the reason, not the old preview");
+  await model.fill("https://hf.co/org/copied");
+  ok(await model.inputValue() === "org/copied" && await until(() => shows("org/copied")),
+     "a pasted link becomes the name in a job's form");
+  const file = "https://huggingface.co/org/some-GGUF/blob/main/some-Q4_K_M.gguf";
+  await model.fill(file);
+  ok(await model.inputValue() === file, "and one to a single file is left for the backend to answer");
   await page.close();
 }
 
@@ -545,7 +551,9 @@ async function codeFromTheRepo() {
      "without a policy that permits it nobody is asked for a yes");
 
   permitted = true;
-  await model.fill("org/own-code");
+  // As somebody copies it from the model's page: the name is what is sent below.
+  await model.fill("https://huggingface.co/org/own-code/tree/main?library=vllm");
+  ok(await model.inputValue() === "org/own-code", "a pasted link becomes the model's name");
   ok(await notice.count() === 0, "what was said about one model is not said about the next");
   await preview.click();
   await plan.waitFor();

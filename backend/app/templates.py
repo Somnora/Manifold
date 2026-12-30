@@ -66,6 +66,7 @@ from pathlib import Path
 import yaml
 
 from . import engine_options
+from .hub_links import not_a_name
 from .strict_yaml import as_written, read_yaml, shown, yes_or_no
 
 logger = logging.getLogger("manifold.templates")
@@ -211,7 +212,7 @@ class TemplateParameter:
         """What to say about a value that it does not take, else None."""
         if self.choices and value not in self.choices:
             if self.or_repo and "/" in str(value):
-                return None
+                return not_a_name(value)
             names = ", ".join(str(choice) or '""' for choice in self.choices)
             repo = " or a HuggingFace repo (owner/name)" if self.or_repo else ""
             return f"takes one of {names}{repo}, not {shown(value)}"
@@ -378,6 +379,7 @@ class JobTemplate:
                        if p.arg_allowlist else {}),
                     **p.limits(),
                     **self.names_file(p.name),
+                    **({"names_model": True} if names_model(self, p) else {}),
                 }
                 for p in self.parameters
             ],
@@ -1144,6 +1146,16 @@ PLAIN_VALUE_HINT = "letters, digits and _ @ % + = : , . / -"
 # The parameter that names the model to serve, in every engine template.
 # The remote-code gate (orchestrator.guard_remote_code) reads the same name.
 MODEL_ID_PARAMETER = "model_id"
+# Others that take a model's name, in the bundled templates. One of your own may
+# well want a link in a parameter called `model`.
+_MODEL_NAMES = {("vllm-serve", "speculative_model"), ("llamacpp-serve", "model"),
+                ("lora-merge", "base_model")}
+
+
+def names_model(template: JobTemplate, parameter: TemplateParameter) -> bool:
+    """Whether the parameter takes the name of a model on Hugging Face."""
+    return (parameter.or_repo or parameter.name == MODEL_ID_PARAMETER
+            or (template.name, parameter.name) in _MODEL_NAMES)
 
 
 def quoted_placeholders(command: str) -> set[str]:
@@ -1227,6 +1239,7 @@ def parameter_value_problems(template: JobTemplate,
        argument instead (gpu-smoke shows the shape).
     5. A value that vLLM or SGLang would end with (engine_options.py).
     6. One that the parameter does not take: its `choices`, `min` and `max`.
+    7. A link where a model's name belongs (hub_links.py, Phase 511).
     """
     problems = [f"parameter '{p.name}' {said}" for p in template.parameters
                 if p.name in values and (said := p.refuses(values[p.name]))]
@@ -1236,6 +1249,9 @@ def parameter_value_problems(template: JobTemplate,
         if p.type != "string":
             continue
         value = str(values.get(p.name) or "")
+        # `refuses` has said it for one with choices.
+        if names_model(template, p) and not p.choices and (link := not_a_name(value)):
+            problems.append(f"parameter '{p.name}' {link}")
         if flag_params and not p.arg_allowlist:
             flag = next((piece for piece in value.replace(",", " ").split()
                          if piece.startswith("-")), None)

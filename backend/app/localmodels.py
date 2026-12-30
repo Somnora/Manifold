@@ -33,12 +33,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncContextManager, AsyncIterator, Callable
-from urllib.parse import unquote, urlsplit
 
 import httpx
 
 from .connections import CommandTimeout
 from .disk import disk_is_full, hash_file, keep_room
+from .hub_links import hub_path
 from .uploads import UploadRefused, sha256_there
 
 logger = logging.getLogger("manifold.localmodels")
@@ -142,15 +142,10 @@ def validate_hf_repo(repo: str) -> str:
 def hub_address(text: str) -> tuple[str, str | None]:
     """(repo, file) from `owner/repo` or from a link copied on the Hub. The
     file is None unless the link is one to a file."""
-    value = (text or "").strip()
-    try:
-        link = urlsplit(value if "://" in value else f"https://{value}")
-    except ValueError:          # "https://[": no address at all
-        return validate_hf_repo(value), None
-    if link.hostname not in ("huggingface.co", "www.huggingface.co", "hf.co"):
-        return validate_hf_repo(value), None
-    owner, repo, kind, branch, *path = (unquote(link.path).strip("/").split("/")
-                                        + [""] * 4)
+    parts = hub_path(text)
+    if parts is None:
+        return validate_hf_repo(text), None
+    owner, repo, kind, branch, *path = parts + [""] * 4
     repo = validate_hf_repo(f"{owner}/{repo}")
     if kind not in ("blob", "resolve"):
         return repo, None

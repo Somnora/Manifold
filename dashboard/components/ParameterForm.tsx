@@ -5,6 +5,7 @@ import { api, type Template, type TemplateParameter } from "@/lib/api";
 import { BringAlong, MoreFiles } from "@/components/BringAlong";
 import { placed, type Along, type Picked } from "@/lib/jobFiles";
 import { fieldTitle } from "@/lib/jobGoals";
+import { modelName, nameFromLink } from "@/lib/modelName";
 
 // What was typed, or the template's default.
 function valueOf(p: TemplateParameter, values: Record<string, string>): string {
@@ -152,7 +153,7 @@ export function ParameterForm({
     e.preventDefault();
     const payload: Record<string, unknown> = {};
     for (const p of template.parameters) {
-      const raw = currentValue(p);
+      const raw = p.names_model ? modelName(currentValue(p)) : currentValue(p);
       if (raw === "") continue; // let backend apply defaults / flag missing
       payload[p.name] = raw;    // backend coerces types from the schema
     }
@@ -244,7 +245,8 @@ export function ParameterForm({
             required={p.required}
             onFocus={() => setFocusedField(p.name)}
             onBlur={() => setFocusedField(null)}
-            onChange={(e) => change(p.name, e.target.value)}
+            onChange={(e) =>
+              change(p.name, p.names_model ? nameFromLink(e.target.value) : e.target.value)}
           />
           {p.choices && (
             <datalist id={`${p.name}-choices`}>

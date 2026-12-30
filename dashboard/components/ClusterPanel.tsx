@@ -15,6 +15,7 @@ import {
 } from "@/lib/api";
 import { endAnyway } from "@/lib/endAnyway";
 import { formatBytes } from "@/lib/format";
+import { modelName, nameFromLink } from "@/lib/modelName";
 import { ask } from "@/components/Ask";
 import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
@@ -961,14 +962,14 @@ function ServeOnClusterModal({
     try {
       const ctx = Number(targetContext);
       const res = await api.serveOnCluster(cluster.id, {
-        model_id: modelId.trim(),
+        model_id: modelName(modelId),
         purpose: purpose.trim(),
         engine_preference: engine,
         ...(Number.isFinite(ctx) && ctx >= 1024 ? { target_context: ctx } : {}),
       });
       const groupId = typeof res.group_id === "string" ? res.group_id : "";
       onQueued(
-        `Queued ${modelId.trim()} across ${cluster.node_count} nodes of ${cluster.name || cluster.id}${groupId ? ` (group ${groupId})` : ""}.`,
+        `Queued ${modelName(modelId)} across ${cluster.node_count} nodes of ${cluster.name || cluster.id}${groupId ? ` (group ${groupId})` : ""}.`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -1002,12 +1003,12 @@ function ServeOnClusterModal({
         <form onSubmit={submit} className="mt-4 space-y-3 text-sm">
           <div>
             <label className="block text-xs font-medium text-zinc-600">
-              HuggingFace Model ID
+              Model: its name or link on Hugging Face
             </label>
             <input
               type="text"
               value={modelId}
-              onChange={(e) => setModelId(e.target.value)}
+              onChange={(e) => setModelId(nameFromLink(e.target.value))}
               required
               className="mt-1 w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs"
               placeholder="e.g. deepseek-ai/DeepSeek-R1 or Qwen/Qwen2.5-72B-Instruct"

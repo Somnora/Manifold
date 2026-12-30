@@ -39,15 +39,7 @@ import { useTerminalDock } from "@/components/TerminalDock";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 import { forget, keepFiles, type Along, type Picked } from "@/lib/jobFiles";
 import { chosenFor, fieldTitle, jobsByGoal, jobTitle, whereItRan, wroteTo } from "@/lib/jobGoals";
-
-// Accept a pasted HuggingFace URL or a bare id, and trim stray whitespace /
-// trailing punctuation (a trailing ";" once caused a serve failure).
-function normalizeModelId(raw: string): string {
-  let v = raw.trim();
-  const m = v.match(/huggingface\.co\/([^/\s]+\/[^/\s?#]+)/i);
-  if (m) v = m[1];
-  return v.replace(/[;,\s/]+$/g, "");
-}
+import { modelName } from "@/lib/modelName";
 
 // A job is still "active" while its auto-managed lifecycle is in flight, even
 // after the container itself has exited (it is still syncing/terminating).
@@ -247,7 +239,7 @@ export default function JobsPage() {
     let cancelled = false;
     const timer = setTimeout(() => {
       api
-        .modelFit(normalizeModelId(fitModel), fitInstanceType, fitProvider)
+        .modelFit(modelName(fitModel), fitInstanceType, fitProvider)
         .catch(() => null)
         .then((answer) => !cancelled && setFit({ of: fitQuestion, answer }));
     }, 500);
@@ -266,9 +258,6 @@ export default function JobsPage() {
     setError("");
     setNotice("");
     try {
-      if (isVllm && typeof values.model_id === "string") {
-        values = { ...values, model_id: normalizeModelId(values.model_id) };
-      }
       const autoConfig =
         auto.enabled && auto.gpu_type && auto.region && auto.filesystem
           ? {

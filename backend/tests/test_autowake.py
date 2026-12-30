@@ -186,6 +186,7 @@ def test_every_launch_field_must_be_pinned(field):
     ({"options": {"allow_remote_code": True}}, "unknown option"),
     ({"options": []}, "options"),
     ({"surprise": 1}, "unknown field"),
+    ({"model_id": f"https://huggingface.co/{MODEL}"}, f"a link.*Write {MODEL}"),
 ])
 def test_bad_aliases_are_refused_with_the_reason(change, says):
     with pytest.raises(AutowakeConfigError, match=says):

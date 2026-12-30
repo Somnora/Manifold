@@ -671,6 +671,7 @@ export type TemplateParameter = {
   min?: number;
   max?: number;
   names_file?: NamesFile;
+  names_model?: boolean;        // the name of a model on Hugging Face
 };
 
 export type Template = {
