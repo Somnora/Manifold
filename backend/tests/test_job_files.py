@@ -324,6 +324,58 @@ async def test_no_room_on_this_computer(api, monkeypatch):
     assert "has no room to keep the file until its job starts" in answer.json()["detail"]
 
 
+# -- a run that is repeated (Phase 496) -----------------------------------------------
+
+
+async def again(api, task: dict, status="succeeded") -> dict:
+    answer = await api.post(f"/run-capsules/{task['capsule_id']}/replay")
+    assert answer.status_code < 300, answer.text
+    return await ended(api, answer.json()["task"]["id"], status)
+
+
+async def test_a_repeated_run_has_the_same_script(box, api):         # noqa: F811
+    task = await run(api, await bring(api, b"the first", "scripts/a.py"))
+    api.app.state.dispatcher._clear_job_files()
+    snapshot = (await api.get(f"/run-capsules/{task['capsule_id']}")
+                ).json()["capsule"]["snapshot"]
+    assert snapshot["files"] == [
+        {"path": "scripts/a.py", "sha256": sha256(b"the first"), "bytes": 9}]
+    assert "copy_results" not in snapshot
+    second = await again(api, task)
+    assert "scripts/a.py is on manifold-data already" in log(api, second)
+    api.app.state.dispatcher._clear_job_files()         # which has no id to go by
+    assert len(api.app.state.started) == 2
+
+    # Another job brought another script of that name.
+    await run(api, await bring(api, b"the other", "scripts/a.py"))
+    third = await again(api, second, "failed")
+    assert third["error"] == (
+        "The job did not run: it is a run that is repeated, and scripts/a.py, which came "
+        "with it then, is not on manifold-data any more or has changed. Queue it from "
+        "the form, with the file.")
+    box.path(f"{VOLUME}/scripts/a.py").unlink()
+    await again(api, task, "failed")
+    assert len(api.app.state.started) == 3
+
+
+async def test_a_repeated_run_and_its_folder(box, api):              # noqa: F811
+    """What is in a folder cannot be compared, and the log says so."""
+    task = await run(api, await bring(api, archive(x=b"x"), "inbox/talks", folder=True))
+    second = await again(api, task)
+    assert "the folder inbox/talks came with the run that is repeated. It is used as " \
+           "it is on manifold-data now" in log(api, second)
+    box.path(f"{VOLUME}/inbox/talks").rename(box.path(f"{VOLUME}/inbox/elsewhere"))
+    third = await again(api, task, "failed")
+    assert "the folder inbox/talks that came with it then is not on manifold-data" in third["error"]
+
+
+async def test_a_run_without_files_has_none_in_its_record(box, api):  # noqa: F811
+    task = await run(api)
+    capsule = (await api.get(f"/run-capsules/{task['capsule_id']}")).json()["capsule"]
+    assert not {"files", "copy_results"} & set(capsule["snapshot"])
+    assert (await again(api, task)).get("files") is None
+
+
 # -- the demo ----------------------------------------------------------------------
 
 

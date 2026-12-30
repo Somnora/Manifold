@@ -119,7 +119,8 @@ A path that ends with a parameter gives its field in the job form buttons to
 choose a file from your computer, or files and a whole folder. They are sent
 with the job and put there before it starts, also on a machine that Manifold
 launches for it. A file or folder that has the name already is kept as
-`<name>-before-<time>`.
+`<name>-before-<time>`. A run that you repeat from its record starts only when
+the file is still there and unchanged; what is in a folder is not compared.
 
 The way back needs nothing in the template. **Copy its results to this computer**
 in the form copies every file that changed since the job began, in the folders of

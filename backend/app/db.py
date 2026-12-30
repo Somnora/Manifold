@@ -2649,7 +2649,8 @@ class Database:
         for row in self._execute(
                 "SELECT status, files FROM tasks WHERE files IS NOT NULL").fetchall():
             waits = row["status"] in ("queued", "running")
-            (needed if waits else over).update(f["id"] for f in json.loads(row["files"]))
+            (needed if waits else over).update(
+                f["id"] for f in json.loads(row["files"]) if "id" in f)
         return needed, over
 
     def get_task(self, task_id: str) -> dict | None:

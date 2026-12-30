@@ -174,6 +174,8 @@ def build_capsule_snapshot(
     model_source: dict | None = None,
     target_launch_id: str | None = None,
     group: dict | None = None,
+    files: list[dict] | None = None,
+    copy_results: bool = False,
 ) -> dict:
     """The frozen snapshot of a submission.
 
@@ -186,7 +188,10 @@ def build_capsule_snapshot(
     one member of - its id, the cluster, this member's rank and role, and
     every member's task and capsule id - plus the image every member runs
     and its digest ("not captured" when it was not known at submission).
-    Added only when given, for the same reason."""
+    Added only when given, for the same reason.
+
+    files, copy_results (Phase 496): what came with the job and that its
+    results are wanted here, for a replay. Added only when given."""
     rendered = render_template(template, parameters, filesystem)["rendered"]
     rendered_doc = yaml.safe_load(rendered) or {}
     spec = template_spec_yaml(template)
@@ -222,6 +227,11 @@ def build_capsule_snapshot(
         snapshot["model"] = model_source
     if group is not None:
         snapshot["group"] = group
+    if files:
+        snapshot["files"] = [{key: file[key] for key in ("path", "sha256", "bytes", "folder")
+                              if key in file} for file in files]
+    if copy_results:
+        snapshot["copy_results"] = True
     return snapshot
 
 

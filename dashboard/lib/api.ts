@@ -829,6 +829,9 @@ export type RunCapsule = {
     environment: Record<string, unknown>;
     code_revision: string | null;
     input_artifacts: Record<string, unknown>[];
+    // Only when files came with the job, and when its results were wanted here.
+    files?: { path: string; sha256: string; bytes: number; folder?: true }[];
+    copy_results?: true;
     created_by: string | null;
   };
   result: null | {

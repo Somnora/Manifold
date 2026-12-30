@@ -4655,6 +4655,19 @@ class Dispatcher:
         written over: it gets another one, and the job's log names it."""
         path, size = file["path"], file["bytes"]
         place = f"{volumes.mount_path(filesystem)}/{path}"
+        if "id" not in file and file.get("folder"):
+            # It arrived as an archive, which is gone: there is nothing to
+            # compare it with.
+            code, _, _ = await conn.run(f"test -d {shlex.quote(place)}")
+            if code != 0:
+                raise uploads.UploadRefused(
+                    409, f"it is a run that is repeated, and the folder {path} that came "
+                         f"with it then is not on {filesystem} any more. Queue it from the "
+                         f"form, with the folder.")
+            self.queue.append_log(
+                task_id, f"[manifold] the folder {path} came with the run that is repeated. "
+                         f"It is used as it is on {filesystem} now")
+            return
         earlier = earlier_name(place)
         # A folder arrives as an archive, in a folder that is only this job's.
         arrives_in = f"{place}.{task_id}{uploads.PART}"
@@ -4663,6 +4676,11 @@ class Dispatcher:
         if there.get("file_sha256") == file["sha256"]:
             self.queue.append_log(task_id, f"[manifold] {path} is on {filesystem} already")
             return
+        if "id" not in file:
+            raise uploads.UploadRefused(
+                409, f"it is a run that is repeated, and {path}, which came with it then, "
+                     f"is not on {filesystem} any more or has changed. Queue it from the "
+                     f"form, with the file.")
         kept = self.job_files.find(file["id"]) if self.job_files else None
         if kept is None:
             raise uploads.UploadRefused(

@@ -25160,3 +25160,21 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   see it.
 - **Not known is said:** a Linux server without a screen has no button at all. A program
   that goes on running for five seconds counts as opened.
+
+## 2026-12-30 - Phase 496: a run that is repeated has the files that it was sent with
+
+- "Run it again" says that the job runs as it was sent then. For a job that had brought a
+  script (Phase 491) that was not true once another job had brought another script of the
+  same name: the repeat ran the other one, without a word. Nor were its results copied
+  (Phase 492), although the first run's were.
+- **What:** the record keeps what came with the job, with each file's SHA-256, and that
+  its results were wanted here. Before a repeat starts, the file on the filesystem is
+  compared, by the check that saves sending a file twice. If it is gone or has changed,
+  the job does not run and says which file it is.
+- **A folder** arrived as an archive, so there is nothing to compare. Its log says that it
+  is used as it is now.
+- **Dropped:** keeping the files on this computer for later repeats. A dataset can have
+  many GB, and nobody would know what may be deleted. Taking the copy that was moved aside
+  (`<name>-before-<time>`): a repeat would then move files that others use.
+- A file that the job only named, and did not bring, is not in the record. It is used as
+  it is, as before.

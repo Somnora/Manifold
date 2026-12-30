@@ -442,7 +442,7 @@ export default function JobsPage() {
     setError("");
     try {
       const replay = await api.replayRunCapsule(id);
-      setNotice(`Queued replay ${replay.task.id} from ${id}`);
+      setNotice(`Queued ${jobTitle(replay.task.template)} once more (${replay.task.id}).`);
       setCapsule(replay.capsule);
       refresh();
       refreshCapsules();
@@ -1025,6 +1025,19 @@ function CapsulePanel({
           <dd className="break-all font-mono">{JSON.stringify(result?.actual_environment ?? capsule.snapshot.environment)}</dd>
           <dt className="text-zinc-500">Parameters</dt>
           <dd className="break-all font-mono">{JSON.stringify(capsule.snapshot.parameters)}</dd>
+          {capsule.snapshot.files && (
+            <>
+              <dt className="text-zinc-500">Came with it</dt>
+              <dd className="break-all">
+                {capsule.snapshot.files.map((f) => (
+                  <span key={f.path} className="block" title={`SHA-256 ${f.sha256}`}>
+                    <span className="font-mono">{f.path}</span>{" "}
+                    ({f.folder ? "a folder, " : ""}{formatBytes(f.bytes)})
+                  </span>
+                ))}
+              </dd>
+            </>
+          )}
           <dt className="text-zinc-500">Runtime / cost</dt>
           <dd>
             {result?.runtime_seconds == null ? "unknown" : formatDuration(result.runtime_seconds)}
@@ -1068,6 +1081,8 @@ function CapsulePanel({
           {exportError && <p className="w-full text-xs text-red-700">{exportError}</p>}
           <p className="w-full text-[11px] text-zinc-400">
             It runs the same job once more, as it was sent then, and that run gets a record of its own. It does not wait for the jobs that the first one waited for.
+            {capsule.snapshot.files &&
+              " The files that came with it have to be on the filesystem still. If one has changed, it does not start and says so; what is in a folder is not compared."}
           </p>
         </div>
       </div>

@@ -5645,6 +5645,7 @@ def create_app(
             code_revision=req.code_revision,
             input_artifacts=req.input_artifacts + [
                 {key: file[key] for key in ("path", "sha256", "bytes")} for file in files],
+            files=files, copy_results=req.copy_results,
         )
 
         if req.auto_manage:
@@ -5833,10 +5834,16 @@ def create_app(
             # provenance block rides along (absent on every other capsule).
             model_source=snapshot.get("model"),
             target_launch_id=target_launch_id,
+            files=snapshot.get("files"),
+            copy_results=bool(snapshot.get("copy_results")),
         )
         task_id = queue.enqueue(
             template=template.name,
             parameters=parameters,
+            # Without an id: they are not kept here any more, and are compared
+            # with what is on the filesystem before the job starts.
+            files=snapshot.get("files"),
+            copy_results=bool(snapshot.get("copy_results")),
             auto_manage=auto_manage,
             gpu_type=env.get("gpu_type"),
             region=env.get("region"),

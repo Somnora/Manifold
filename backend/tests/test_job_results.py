@@ -321,3 +321,13 @@ async def test_a_server_has_no_end(box):
 async def test_the_form_is_told_where_they_go(box):
     assert (await box.client.get("/templates")).json()["results"] == {
         "folder": str(box.here), "max_gb": 5.0, "max_minutes": 15.0}
+
+
+async def test_a_repeated_run_copies_its_results_too(box):
+    box.writes = {"outputs/model.bin": b"weights"}
+    first = await queue(box)
+    await settled(box, first)
+    answer = await box.client.post(f"/run-capsules/{row(box, first)['capsule_id']}/replay")
+    second = answer.json()["task"]["id"]
+    assert (await settled(box, second))["state"] == "here"
+    assert len(list(box.here.iterdir())) == 2
