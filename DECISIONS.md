@@ -26453,3 +26453,22 @@ said it across 1,500 lines and did not name a model server of one's own.
 
 **Why:** Whether the harness works with models on this computer and on a VM is the
 first thing the owner asked about it, and no page answered it.
+
+## 2026-12-30 - Phase 571: a machine type of another cloud is named as such
+
+**Decided:** A launch that names no cloud goes to the default one. When only other clouds
+have the machine type it asks for, it is refused with their name and the argument that
+settles it (`provider 'lambda'`). `resolve_provider` does it, so a launch, a cluster, a
+job with a machine of its own, a watch, Autopilot and the agent sessions all say the
+same. What each cloud has is what its catalog said when it was last read; a list of
+machines that is handed out now notes it (`note_machine_types`).
+
+**Alternatives:** Sending the launch to the cloud that has the type: the default is a
+setting of the owner about where money goes, and a wrong guess rents a machine. Checking
+the type before the volume's name: with Google's login expired the refusal would then be
+about the login. Asking every cloud for its catalog at each launch: a round trip more,
+and a cloud that does not answer would hold up the others.
+
+**Why:** Seen in the owner's own log. The default here is Google. An agent read Lambda's
+list, launched from it without naming the cloud, and read that its filesystem "is not a
+usable volume name" and has to be in lowercase. Nothing said that it was the wrong cloud.

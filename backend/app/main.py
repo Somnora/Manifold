@@ -3169,6 +3169,9 @@ def create_app(
                 )
                 for spec in specs
             }
+        # Whose types these are, for a launch that then forgets the cloud.
+        db.note_machine_types(
+            resolved, {name: t.description for name, t in types.items()})
         options = launch_options(types, filesystems, provider=resolved)
         options["provider"] = resolved
         if resolved != "lambda" and specs and cloud.filesystem_supported:
@@ -5749,7 +5752,7 @@ def create_app(
         provider = None
         if req.auto_manage:
             try:
-                provider = orchestrator.resolve_provider(req.provider)
+                provider = orchestrator.resolve_provider(req.provider, req.gpu_type)
             except LaunchRejected as exc:
                 raise HTTPException(exc.status_code, exc.detail)
             # Fail fast here; the guarded launch path validates again (and
@@ -6887,7 +6890,7 @@ def create_app(
     @app.post("/watches", status_code=201)
     async def create_watch(req: WatchRequest):
         try:
-            provider = orchestrator.resolve_provider(req.provider)
+            provider = orchestrator.resolve_provider(req.provider, req.instance_type)
         except LaunchRejected as exc:
             raise HTTPException(exc.status_code, exc.detail)
         types = await _provider_types(provider)
@@ -8197,6 +8200,7 @@ def create_app(
         results = await asyncio.gather(*(read(name) for name in names))
         specs, errors = {}, []
         for name, (rows, reason) in zip(names, results):
+            db.note_machine_types(name, {t.name: t.description for t in rows or ()})
             if reason is not None:
                 errors.append({"provider": name, "error": reason})
             else:

@@ -105,7 +105,8 @@ async def queue_for_an_agent(orchestrator, queue, template, parameters: dict,
     `for_session`: the session whose spend limit this machine counts towards.
     `files`: what comes with the job, as its row says it. The type is the one
     that a person said yes to, so no other stands in."""
-    provider = orchestrator.resolve_provider(args.get("provider") or None)
+    provider = orchestrator.resolve_provider(
+        args.get("provider") or None, args.get("instance_type"))
     where = {"gpu_type": args.get("instance_type"), "region": args.get("region"),
              "filesystem": args.get("filesystem")}
     await check(orchestrator, template, coerced, provider=provider,

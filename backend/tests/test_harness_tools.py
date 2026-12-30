@@ -1137,6 +1137,23 @@ async def test_launch_goes_through_request_launch_tagged_with_the_session(ops):
         {"session": SID, "tool": "manifold_ops", "ok": True, "op": "launch_gpu"}]
 
 
+async def test_a_session_is_told_the_cloud_it_forgot(ops, monkeypatch):
+    """Nobody is asked about it, and nothing is launched (Phase 571)."""
+    from app.preferences import PreferenceStore
+    from app.providers.gcp_provider import MockGCPProvider
+    prefs = PreferenceStore(ops.db)
+    prefs.update({"providers": {"default_provider": "gcp"}})
+    monkeypatch.setattr(ops.orchestrator, "prefs", prefs)
+    ops.orchestrator.providers.register("gcp", MockGCPProvider())
+    await op(ops, "list_instance_types", {"provider": "lambda"})
+    refused = await FULL.prepare(tool_call("manifold_ops", {
+        "op": "launch_gpu", "args": A10}), ops.ctx)
+    assert "is a machine type of Lambda AI" in refused.error
+    named = await FULL.prepare(tool_call("manifold_ops", {
+        "op": "launch_gpu", "args": {**A10, "provider": "lambda"}}), ops.ctx)
+    assert named.error is None and named.preview["provider"] == "lambda"
+
+
 async def test_launch_guard_refusals_become_error_text(ops):
     ready = await FULL.prepare(tool_call("manifold_ops", {
         "op": "launch_gpu", "args": A10}), ops.ctx)
@@ -1172,7 +1189,8 @@ async def test_the_cloud_on_the_card_is_the_one(ops, monkeypatch):
     ready = await FULL.prepare(tool_call("manifold_ops", {
         "op": "launch_gpu", "args": A10}), ops.ctx)
     assert ready.preview["provider"] == "lambda"
-    monkeypatch.setattr(ops.orchestrator, "resolve_provider", lambda name: name or "gcp")
+    monkeypatch.setattr(ops.orchestrator, "resolve_provider",
+                        lambda name, machine_type=None: name or "gcp")
     out = await FULL.execute(ready, ops.ctx)
     assert out.ok and asked == ["lambda"]
 

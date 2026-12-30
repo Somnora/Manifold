@@ -12,6 +12,8 @@ which is exactly the unconfigured case one test wants; the others swap the
 mock GCP provider in behind the same registered name.
 """
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -20,6 +22,7 @@ from app.config import Guardrails
 from app.providers.base import ProviderError, ProviderUnavailable
 from app.providers.gcp_provider import MockGCPProvider
 from tests.conftest import launch_calls, wait_for_launch_status
+from tests.test_autopilot import ScriptedBrain, build_app, make_brain_instance, wait_run
 from tests.test_uploads import until
 
 # A target the mock GCP catalog can actually satisfy. Nothing about it is
@@ -105,6 +108,64 @@ def test_flip_routes_an_omitted_provider_to_the_new_cloud(client, mock_client):
     assert len(gcp.instances) == 1
     # ...and Lambda was never called.
     assert mock_client.launch_calls == []
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/instances", {**LAMBDA_TARGET, "filesystem": "Manifold-Data"}),
+    ("/clusters/launch", {**LAMBDA_TARGET, "node_count": 1}),
+    ("/tasks", {"template": "gpu-smoke", "parameters": {}, "auto_manage": True,
+                "gpu_type": "gpu_1x_a10", "region": "us-east-1",
+                "filesystem": "manifold-data"}),
+    ("/watches", {"instance_type": "gpu_1x_a10", "region": "us-east-1"}),
+])
+def test_a_machine_of_another_cloud_is_named_as_such(client, mock_client, path, body):
+    """Phase 571, seen on 2026-12-30: an agent chose from Lambda's list and left
+    the cloud out. With Google as the default it read that its filesystem "is
+    not a usable volume name"."""
+    use_mock_gcp(client)
+    set_default_provider(client, "gcp")
+    assert client.get("/launch-options?provider=lambda").status_code == 200
+
+    refused = client.post(path, json=body)
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["detail"] == (
+        "gpu_1x_a10 is a machine type of Lambda AI. No cloud was named, so this would go "
+        "to Google Cloud, the default cloud. Name the one you mean: provider 'lambda'.")
+    assert mock_client.launch_calls == []
+    # What it says to do works.
+    named = client.post(path, json={**body, "provider": "lambda",
+                                    "filesystem": "manifold-data"})
+    assert named.status_code < 300, named.text
+
+
+@pytest.mark.parametrize("more", [{}, {"template": "gpu-smoke", "parameters": {}, "auto_manage": True}])
+def test_autopilot_is_told_the_cloud_it_forgot(tmp_path, mock_client, mock_storage,
+                                               mock_sidecar, more):
+    action, args = "run_job" if more else "launch_gpu", {**LAMBDA_TARGET, **more}
+    brain = ScriptedBrain([json.dumps({"action": action, "args": args}) for action, args in (
+        ("list_instance_types", {"provider": "lambda"}), (action, args),
+        (action, {**args, "provider": "lambda"}), ("done", {"summary": "ok"}))])
+    app = build_app(tmp_path, mock_client, mock_storage, mock_sidecar, brain,
+                    guardrails=Guardrails(max_concurrent_instances=4, max_hourly_spend_usd=20))
+    with TestClient(app) as client:
+        model = make_brain_instance(client)
+        use_mock_gcp(client)
+        set_default_provider(client, "gcp")
+        client.app.state.orchestrator.db._execute("DELETE FROM machine_types")
+        run_id = client.post("/autopilot/runs", json={
+            "goal": "a GPU", "brain_instance_id": model, "approve_actions": []}).json()["run"]["id"]
+        assert wait_run(client, run_id)["status"] == "succeeded"
+        _, refused, taken, _ = client.get(f"/autopilot/runs/{run_id}").json()["steps"]
+        assert "is a machine type of Lambda AI" in json.dumps(refused["result"])
+        assert "error" not in taken["result"], taken["result"]
+
+
+def test_a_type_that_no_cloud_has_is_still_an_unknown_type(client):
+    use_mock_gcp(client)
+    set_default_provider(client, "gcp")
+    client.get("/launch-options?provider=lambda")
+    refused = client.post("/instances", json={**GCP_TARGET, "instance_type": "gpu_9x_none"})
+    assert refused.status_code == 400 and "Unknown instance type" in refused.text
 
 
 def test_an_explicit_provider_always_beats_the_default(client, mock_client):

@@ -1396,7 +1396,8 @@ class Orchestrator:
 
     # -- public API ------------------------------------------------------------
 
-    def resolve_provider(self, provider: str | None) -> str:
+    def resolve_provider(self, provider: str | None,
+                         machine_type: str | None = None) -> str:
         """Which cloud a launch lands on. None = the account's default.
 
         The Phase 102 toggle lives here rather than in any client, for the
@@ -1411,6 +1412,10 @@ class Orchestrator:
         default, because a provider can be de-registered (or a config file
         hand-edited) after the choice was made, and falling through would
         surface as a 500 from deep inside the registry.
+
+        machine_type (Phase 571): what is to be launched, if anything. A type
+        that only other clouds have is refused with their name, when nobody
+        named one: the default is not what somebody meant who asks for it.
         """
         from_default = provider is None
         if from_default:
@@ -1432,6 +1437,18 @@ class Orchestrator:
                 f"Unknown provider '{provider}'. Registered providers: "
                 f"{known}.",
                 reason_code="provider")
+        if from_default and machine_type:
+            having = [name for name in self.db.clouds_with(machine_type)
+                      if name in registered]
+            if having and provider not in having:
+                raise LaunchRejected(
+                    400,
+                    f"{machine_type} is a machine type of "
+                    f"{' and '.join(map(cloud_name, having))}. No cloud was "
+                    f"named, so this would go to {cloud_name(provider)}, the "
+                    f"default cloud. Name the one you mean: provider "
+                    f"{' or '.join(repr(name) for name in having)}.",
+                    reason_code="provider")
         return provider
 
     async def request_launch(
@@ -1564,7 +1581,7 @@ class Orchestrator:
 
         # Resolved before anything else reads it: every check below, and the
         # row itself, must be about the cloud this launch will really use.
-        provider = self.resolve_provider(provider)
+        provider = self.resolve_provider(provider, instance_type)
 
         # THE PERSISTENT-STORAGE FORK (Phase 112). `filesystem` has never
         # meant "a Lambda filesystem" - it means the name under /lambda/nfs/
@@ -3062,7 +3079,7 @@ class Orchestrator:
         mesh = self._cluster_mesh_mode(node_count, mesh_mode)
         # Resolved before the volume rule below, which depends on it; the
         # admission resolves it again (a resolved name resolves to itself).
-        provider = self.resolve_provider(provider)
+        provider = self.resolve_provider(provider, instance_type)
         if node_count > 1 and provider == "gcp" and filesystem:
             raise LaunchRejected(
                 400,

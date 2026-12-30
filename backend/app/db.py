@@ -3860,6 +3860,12 @@ class Database:
                        DO UPDATE SET description = excluded.description""",
                     (provider, name, description))
 
+    def clouds_with(self, machine_type: str) -> list[str]:
+        """The clouds whose catalog had this type, of every one ever read."""
+        return [r["provider"] for r in self._execute(
+            "SELECT provider FROM machine_types WHERE name = ? ORDER BY provider",
+            (machine_type,)).fetchall()]
+
     def gpu_words(self, provider: str | None, name: str) -> str:
         """A machine type for a person: "1x A10 (24 GB PCIe)", not "gpu_1x_a10".
         The type itself when its cloud's catalog was never read."""

@@ -1428,7 +1428,7 @@ async def test_a_restart_mid_mesh_regenerates_keys_and_rewrites_every_node(
 
 async def test_wireguard_on_shadeform_is_refused_before_anything(tmp_path):
     orch, db, client = make_orch(tmp_path)
-    orch.resolve_provider = lambda provider: "shadeform"
+    orch.resolve_provider = lambda provider, machine_type=None: "shadeform"
     with pytest.raises(LaunchRejected) as exc:
         await orch.launch_cluster(**A10, node_count=2, mesh_mode="wireguard",
                                   provider="shadeform")

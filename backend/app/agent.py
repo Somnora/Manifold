@@ -689,7 +689,8 @@ class Autopilot:
         template, coerced = self._job(args) if action == "run_job" else (None, {})
         if action != "launch_gpu" and not args.get("auto_manage"):
             return args
-        provider = self.orchestrator.resolve_provider(args.get("provider") or None)
+        provider = self.orchestrator.resolve_provider(
+            args.get("provider") or None, args.get("instance_type"))
         if template is not None:
             rate = await own_machine.check(
                 self.orchestrator, template, coerced, provider=provider,
@@ -796,6 +797,8 @@ class Autopilot:
             args.get("provider") or None)
         specs = await self.orchestrator.providers.get_provider(
             provider).list_instance_types()
+        self.orchestrator.db.note_machine_types(
+            provider, {t.name: t.description for t in specs})
 
         def where(t) -> dict:
             # Capacity is only stated for a cloud whose catalog reports it
@@ -834,7 +837,7 @@ class Autopilot:
             # guarded path, like every launch (Phase 114). Lambda used to be
             # hardcoded, so Autopilot could never launch on GCP.
             provider=self.orchestrator.resolve_provider(
-                args.get("provider") or None),
+                args.get("provider") or None, str(args["instance_type"])),
             created_by=current_principal(),   # the run starter (see _run_loop)
             purpose=args["purpose"],
             # The type that was asked for, and whose price the card named.

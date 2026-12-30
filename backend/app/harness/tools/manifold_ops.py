@@ -519,7 +519,8 @@ async def _where_and_how_much(ctx, op: str, args: dict, template,
     """The cloud and dollars per hour of the machine that `op` rents. Raises
     what the launch would be refused for: nobody is asked then (Phase 328)."""
     orchestrator, principal = ctx.services.orchestrator, ctx.session.get("created_by")
-    provider = orchestrator.resolve_provider(args.get("provider") or None)
+    provider = orchestrator.resolve_provider(
+        args.get("provider") or None, args.get("instance_type"))
     if op == "run_job":
         return provider, await own_machine.check(
             orchestrator, template, coerced, provider=provider,
@@ -558,6 +559,7 @@ async def _list_instance_types(ctx, args, principal):
     orchestrator = ctx.services.orchestrator
     provider = orchestrator.resolve_provider(args.get("provider") or None)
     specs = await orchestrator.providers.get_provider(provider).list_instance_types()
+    orchestrator.db.note_machine_types(provider, {t.name: t.description for t in specs})
 
     def where(spec) -> dict:
         # Only a cloud that reports live capacity gets "regions_with_capacity";
@@ -577,7 +579,8 @@ async def _list_instance_types(ctx, args, principal):
 async def _launch_gpu(ctx, args, principal):
     _refuse_over_spend_limit(ctx)
     orchestrator = ctx.services.orchestrator
-    provider = orchestrator.resolve_provider(args.get("provider") or None)
+    provider = orchestrator.resolve_provider(
+        args.get("provider") or None, args.get("instance_type"))
     purpose = (args.get("purpose") or "agent session")[:PURPOSE_MAX_CHARS]
     # allow_fallback_types=False: the approval card names ONE type and its
     # price, so that type is the only one tried (the Phase 117 rule for a

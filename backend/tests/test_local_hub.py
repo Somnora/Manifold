@@ -285,7 +285,7 @@ def test_only_the_type_on_the_card_is_launched(tmp_path):
         run = start_gated_run(client)
         # Another default cloud meanwhile changes nothing: the card named one.
         pending = wait_pending(client)
-        app.state.orchestrator.resolve_provider = lambda name: name or "gcp"
+        app.state.orchestrator.resolve_provider = lambda name, machine_type=None: name or "gcp"
         client.post(f"/autopilot/approvals/{pending['id']}", json={"approve": True})
         wait_run(client, run["id"])
         assert [(a["provider"], a["allow_fallback_types"], a["purpose"])

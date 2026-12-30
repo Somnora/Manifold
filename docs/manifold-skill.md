@@ -206,8 +206,9 @@ human can move this project from one cloud to another without telling you.
 cloud on every row, which is why copying one of its targets always lines
 up. Pass a `provider` only when you mean to override the default for one
 launch, and then take the instance type and region from
-`list_launch_options(provider=...)` for that same cloud: types and regions
-do not carry across providers. If a response carries
+`list_launch_options(provider=...)` for that same cloud and give
+`launch_gpu` the same `provider`: types and regions do not carry across
+providers. If a response carries
 `unavailable_reason`, that cloud is not set up yet - report the sentence
 instead of reading the empty target list as "no capacity".
 
