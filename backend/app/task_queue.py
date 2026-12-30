@@ -69,7 +69,8 @@ class TaskQueue(abc.ABC):
                 for_session: str | None = None,
                 exact_type: bool = False,
                 stop_server: bool = False,
-                files: list[dict] | None = None) -> str:
+                files: list[dict] | None = None,
+                copy_results: bool = False) -> str:
         """Add a task; returns its id.
 
         When auto_manage is set, the dispatcher owns the instance lifecycle
