@@ -29,6 +29,7 @@ checks=(
   storage-files
   first-visit
   readable
+  long-texts
 )
 [ $# -gt 0 ] && checks=("$@")
 

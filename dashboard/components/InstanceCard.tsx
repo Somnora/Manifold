@@ -236,8 +236,8 @@ export function InstanceCard({
       className="rounded-xl border border-zinc-200/80 bg-white/80 backdrop-blur-md p-5 shadow-sm transition-all hover:shadow-md hover:border-zinc-300"
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             {renaming ? (
               <form
                 onSubmit={async (e) => {
@@ -279,11 +279,11 @@ export function InstanceCard({
               </form>
             ) : (
               <>
-                <div className="flex items-center gap-2">
-                  <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 border border-zinc-200 tracking-wider">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 border border-zinc-200 tracking-wider">
                     {cloudName(instance.provider ?? "lambda")}
                   </span>
-                  <h3 className="font-medium">{instance.name || instance.id}</h3>
+                  <h3 className="min-w-0 break-words font-medium">{instance.name || instance.id}</h3>
                 </div>
                 <button
                   onClick={() => {

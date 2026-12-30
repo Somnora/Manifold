@@ -25707,3 +25707,22 @@ same value as there may be saved: whoever changes the zone sends the project alo
 is the usual way to try another account once, and it would stop working. A line in the bell at
 every start when the two differ: whoever exports a key on purpose would be told every day.
 
+## 2026-12-30 - Phase 525: a long name stays on the page
+
+Every page was opened on a sealed copy of the data of a real installation. With two templates that
+its owner had written, the Jobs page was 2,118 pixels wide in a window of 900, the smallest that
+the app allows: the description of a template stood in one line, and the page grew with it. The demo
+has short names and texts, so no check could see that.
+
+`long-texts.mjs` now makes every name and text that the backend sends long on its way to the page,
+and looks at each page and window at 900 and 1280 pixels. It found the machine's card with a long
+name, the two lists on the Storage page and the worklog's folder as well. The pages and windows
+that `readable.mjs` opened are in `support/places.mjs`, and both checks use them.
+
+A column of a grid is as wide as the longest word in it unless its smallest width is 0:
+`grid-cols-1` or `minmax(0,1fr)`. A template's description is shown in full now, on more lines.
+
+**Not done:** Looking for texts that are cut off with three dots and have no hint with the rest.
+In the Workbench's list and title they have one now; a rule for all of them would name many that
+stand in full right beside.
+

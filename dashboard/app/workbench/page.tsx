@@ -635,6 +635,7 @@ export default function WorkbenchPage() {
                           key={s.id}
                           type="button"
                           onClick={() => choose(s.id)}
+                          title={`${s.title}\n${s.model_ref}`}
                           className={`w-full rounded border px-2.5 py-2 text-left text-xs transition-colors ${
                             active
                               ? "border-zinc-900 bg-zinc-900 text-white"
@@ -706,7 +707,7 @@ export default function WorkbenchPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-zinc-50 px-4 py-2.5 text-xs">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="truncate font-semibold text-zinc-900">
+                        <span title={session.title} className="truncate font-semibold text-zinc-900">
                           {session.title}
                         </span>
                         <span className="rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-[10px]">
@@ -723,7 +724,7 @@ export default function WorkbenchPage() {
                           }
                         />
                       </div>
-                      <p className="truncate font-mono text-[10px] text-zinc-500">
+                      <p className="break-words font-mono text-[10px] text-zinc-500">
                         {session.id} · {session.model_ref}
                         {RUNS_COMMANDS[session.sandbox] &&
                           ` · ${RUNS_COMMANDS[session.sandbox]}`}

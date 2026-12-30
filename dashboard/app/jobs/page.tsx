@@ -455,7 +455,8 @@ export default function JobsPage() {
   const history = (tasks ?? []).filter((t) => !isActiveJob(t));
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(360px,460px)_1fr]">
+    // Columns that may be narrower than what stands in them (Phase 525).
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(360px,460px)_minmax(0,1fr)]">
       <div className="lg:col-span-2">
         <PageTitle name="Jobs">
           Work that a GPU machine does for you: run a model, make training data, train.

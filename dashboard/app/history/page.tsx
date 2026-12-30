@@ -83,7 +83,7 @@ function WorklogLedger() {
         <span>
           Kept in{" "}
           {data?.path ? (
-            <span className="font-mono text-zinc-700">{data.path}</span>
+            <span className="break-all font-mono text-zinc-700">{data.path}</span>
           ) : null}
         </span>
         <button

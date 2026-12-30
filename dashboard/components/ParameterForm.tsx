@@ -285,7 +285,7 @@ export function ParameterForm({
        with pre's no-wrap and no scroll affordance. "image:
        vllm/vllm-openai:v0.6.3" is 33. The preview exists to be read before
        money is spent, and it was unreadable at every real window size. */
-    <div className="grid gap-6">
+    <div className="grid grid-cols-1 gap-6">
       <form onSubmit={handleSubmit} className="space-y-4">
         {template.parameters.filter((p) => !folded.includes(p)).map(fieldFor)}
         {folded.length > 0 && (

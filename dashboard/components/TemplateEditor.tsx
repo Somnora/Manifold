@@ -155,7 +155,7 @@ export function TemplateEditor({
               key={t.name}
               className="flex items-center justify-between gap-3 rounded border border-zinc-100 bg-zinc-50 px-2.5 py-1.5 text-sm"
             >
-              <span className="min-w-0 truncate">
+              <span className="min-w-0 break-words">
                 <span className="font-mono font-medium">{t.name}</span>
                 <span className="ml-2 text-xs text-zinc-500">
                   {t.description}

@@ -222,10 +222,10 @@ function Filesystems() {
     <div className="space-y-4">
       {!(fsLoaded === "ok" && filesystems.length === 0) && (
         <div className="flex flex-wrap items-end gap-3">
-          <label className="block text-xs font-medium text-zinc-600">
+          <label className="block min-w-0 max-w-full text-xs font-medium text-zinc-600">
             Filesystem
             <select
-              className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
+              className="mt-1 block max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
               value={selected}
               onChange={(e) => setSelected(e.target.value)}
             >
@@ -440,10 +440,10 @@ function Filesystems() {
             onChange={(e) => setNewName(e.target.value)}
           />
         </label>
-        <label className="block text-xs font-medium text-zinc-600">
+        <label className="block min-w-0 max-w-full text-xs font-medium text-zinc-600">
           Region
           <select
-            className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
+            className="mt-1 block max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
             value={newRegion}
             onChange={(e) => setPickedRegion(e.target.value)}
           >
@@ -491,7 +491,7 @@ function Filesystems() {
                     ? "Attached to a running machine; terminate it first"
                     : `Delete ${fs.name} and everything on it`
                 }
-                className="rounded border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-40"
+                className="max-w-full break-words rounded border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-40"
               >
                 Delete {fs.name}...
               </button>
