@@ -14,6 +14,7 @@ import {
 import { usePolling } from "@/lib/usePolling";
 import { LocalFolderField } from "@/components/LocalFolders";
 import { ModalPortal } from "@/components/ModalPortal";
+import { statusWords } from "@/lib/sessionStatus";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { useSessionModels } from "@/lib/sessionModels";
 import { formatDate, formatMoney } from "@/lib/format";
@@ -67,7 +68,7 @@ function ShootoutRuns({ ev }: { ev: HarnessEval }) {
               {" · "}
               <span className="font-mono text-[11px]">{run.task_id}</span>
               {" · "}
-              {run.status}
+              {statusWords(run.status)}
               {" · check: "}
               <CheckVerdict
                 run={run}
@@ -327,7 +328,7 @@ export function ShootoutCapsulesPanel() {
                             : "bg-zinc-100 text-zinc-700"
                       }`}
                     >
-                      {ev.status}
+                      {statusWords(ev.status)}
                     </span>
                     <span className="font-mono text-[11px] text-zinc-400">
                       {ev.id}

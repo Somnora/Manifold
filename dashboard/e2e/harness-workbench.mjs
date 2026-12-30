@@ -297,12 +297,12 @@ await page.goto(`${BASE}/models`, { waitUntil: "networkidle" });
 await page.getByRole("button", { name: /Deploy Any Model/i }).click();
 const deployHeading = page.getByRole("heading", { name: /Deploy Any Model/i });
 await deployHeading.waitFor({ state: "visible", timeout: 10000 });
-await page.getByRole("button", { name: /Preview Serving Plan/i }).click();
+await page.getByRole("button", { name: "Find machines that fit" }).click();
 const planBox = page.locator('[data-testid="serving-plan-preview"]');
 await planBox.waitFor({ state: "visible", timeout: 20000 });
 const planText = await planBox.innerText();
 ok(
-  planText.trim().length > 10 && /vllm|sglang|llamacpp|auto|fits|tight|no|unknown|Compiled plan/i.test(planText),
+  planText.trim().length > 10 && /run by (vLLM|SGLang|llama\.cpp)/.test(planText) && !/undefined/.test(planText),
   "Deploy Any Model compiled and rendered live serving plan via POST /models/plan",
 );
 await page.keyboard.press("Escape");

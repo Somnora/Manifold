@@ -95,7 +95,7 @@ export function StartRunner({
       >
         <div className="flex items-center justify-between">
           <h3 id="start-runner-title" className="text-sm font-semibold">
-            Start Managed Local Runner (127.0.0.1)
+            Run a model on this computer
           </h3>
           <button
             type="button"
@@ -132,7 +132,7 @@ export function StartRunner({
         )}
         <div className="space-y-1">
           <span className="font-medium text-zinc-500">
-            Downloaded by the server at its first start
+            Downloaded at the first start
           </span>
           <div className="flex flex-wrap gap-1.5">
             {PRESETS.map((p) => {
@@ -155,19 +155,21 @@ export function StartRunner({
           </div>
         </div>
         <label className="block space-y-1">
-          <span className="font-medium text-zinc-700">Engine</span>
+          <span className="font-medium text-zinc-700">Program that runs it</span>
           <select
             value={engine}
             onChange={(e) => setEngine(e.target.value as "mlx" | "llamacpp")}
             className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
           >
-            <option value="llamacpp">llama-server (llama.cpp GGUF / HF)</option>
-            <option value="mlx">Apple Silicon MLX (mlx_lm.server)</option>
+            <option value="llamacpp">llama.cpp, for GGUF files</option>
+            <option value="mlx">MLX, for Macs with Apple Silicon</option>
           </select>
         </label>
         <label className="block space-y-1">
           <span className="font-medium text-zinc-700">
-            Model ({engine === "mlx" ? "HF MLX repo" : "local .gguf or HF spec"})
+            {engine === "mlx"
+              ? "Model: its name on Hugging Face, in MLX format"
+              : "Model: a GGUF file on this computer, or its name on Hugging Face"}
           </span>
           <input
             required
@@ -183,7 +185,9 @@ export function StartRunner({
         </label>
         {engine === "llamacpp" && (
           <label className="block space-y-1">
-            <span className="font-medium text-zinc-700">Context Size</span>
+            <span className="font-medium text-zinc-700">
+              Text it can read at once, in tokens (1,000 are about 750 words)
+            </span>
             <input
               type="number"
               min={512}

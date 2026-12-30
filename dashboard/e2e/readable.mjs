@@ -55,7 +55,7 @@ const plain = async (what) => {
       [...document.querySelectorAll(`[${name}]`)].map((e) => e.getAttribute(name))),
   ].join("\n"));
   const ours = what.endsWith("audit") ? [] : said
-    .match(/[^\n]*\b(brains?|shootouts?|capsules?|cockpit|filebases?|swarm|principals?|harness|model hub|instances?(?!:)|loopback|fixture|buckets)\b(?!\.md)[^\n]*/gi) ?? [];
+    .match(/[^\n]*\b(brains?|shootouts?|capsules?|cockpit|filebases?|swarm|principals?|harness|model hub|instances?(?!:)|loopback|fixture|buckets|serving plans?|waiting_approval)\b(?!\.md)[^\n]*/gi) ?? [];
   if (ours.length) ok(false, `${what} has words of ours:\n        ${ours.join("\n        ")}`);
 };
 
@@ -67,7 +67,19 @@ for (const [name, path, asksFor, ...opened] of [
     ["the disk in the dock", () => press("Browse")],
     ["a new workspace", () => press("+ Launch Workspace")]],
   ["Models", "/models", "/local-runners",
-    ["how an agent connects", () => press("Connect Any Agent")]],
+    ["a model for a GPU", async () => {
+      await press("+ Deploy Any Model");
+      await press("Find machines that fit");
+      await page.getByRole("button", { name: "Launch and run it" }).waitFor();
+    }],
+    ["a model for this computer", async () => {
+      await page.keyboard.press("Escape");
+      await press("+ Run on this computer");
+    }],
+    ["how an agent connects", async () => {
+      await page.keyboard.press("Escape");
+      await press("Connect Any Agent");
+    }]],
   ["Models: this computer", "/models?tab=local", "/local-runners"],
   ["Models: comparisons", "/models?tab=evals", "/harness/evals",
     ["the run records", () => page.getByRole("button", { name: /^Run records \(/ }).click()],

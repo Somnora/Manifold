@@ -55,8 +55,8 @@ async function demo() {
   await open("/models", "/local-runners", 960);
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
   await page.getByRole("button", { name: "Qwen3 8B" }).click();
-  await page.getByRole("button", { name: "Preview Serving Plan" }).click();
-  await page.getByRole("button", { name: "Launch & Serve Model" }).waitFor();
+  await page.getByRole("button", { name: "Find machines that fit" }).click();
+  await page.getByRole("button", { name: "Launch and run it" }).waitFor();
   await settled(page);
   await take("models");
   await open("/jobs", "/templates", 860);

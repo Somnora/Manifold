@@ -314,8 +314,8 @@ function Adapters({
       {server.takes_loras === false && (
         <p className="text-zinc-500">
           It takes no adapters while it runs. A vLLM or SGLang server does when
-          that is switched on at its start: &quot;Enable multi-LoRA adapter
-          hot-loading&quot; under Deploy Any Model, or enable_lora on the Jobs
+          that is switched on at its start: &quot;Let me add LoRA
+          adapters while it runs&quot; under Deploy Any Model, or enable_lora on the Jobs
           page.
         </p>
       )}

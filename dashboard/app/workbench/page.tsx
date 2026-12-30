@@ -36,7 +36,7 @@ import { formatMoney } from "@/lib/format";
 import { NoModelYet } from "@/components/NoModelYet";
 import { useSessionModels } from "@/lib/sessionModels";
 import { LIMITS_COVER, SessionLimits } from "@/components/SessionLimits";
-import { describeStop } from "@/lib/sessionStatus";
+import { describeStop, statusWords } from "@/lib/sessionStatus";
 
 type WorkbenchTab = "cockpit" | "evals";
 
@@ -626,7 +626,7 @@ export default function WorkbenchPage() {
                                       : "bg-zinc-100 text-zinc-600"
                               }`}
                             >
-                              {s.status}
+                              {statusWords(s.status)}
                             </span>
                           </div>
                           <div
@@ -679,7 +679,7 @@ export default function WorkbenchPage() {
                           {session.title}
                         </span>
                         <span className="rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-[10px]">
-                          {session.status}
+                          {statusWords(session.status)}
                         </span>
                         <span
                           className={`h-2 w-2 rounded-full ${
@@ -1006,7 +1006,7 @@ export default function WorkbenchPage() {
                         onKeyDown={onComposerKeyDown}
                         placeholder={
                           session.running
-                            ? "Steer the active agent (queued for next turn)..."
+                            ? "Say something while it works: it reads it before its next step"
                             : "Send a coding task, paste a stack trace, or ask a follow-up..."
                         }
                         className="max-h-40 min-h-[38px] flex-1 resize-none rounded border border-zinc-300 bg-white px-3 py-2 text-sm leading-snug text-zinc-900 placeholder:text-zinc-400 focus:border-teal-500 focus:outline-none"
@@ -1016,11 +1016,11 @@ export default function WorkbenchPage() {
                         disabled={sending || !composer.trim()}
                         className="h-[38px] shrink-0 rounded bg-zinc-900 px-4 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
                       >
-                        {sending ? "..." : session.running ? "Steer" : "Send"}
+                        {sending ? "..." : "Send"}
                       </button>
                     </div>
                     <p className="font-mono text-[10px] text-zinc-400">
-                      Enter to {session.running ? "steer" : "send"} · Shift+Enter for newline
+                      Enter sends it · Shift+Enter begins a new line
                     </p>
                   </form>
                 </>

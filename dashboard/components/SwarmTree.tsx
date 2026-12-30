@@ -10,7 +10,7 @@ import {
   type SwarmTreeResponse,
 } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
-import { describeStop } from "@/lib/sessionStatus";
+import { describeStop, statusWords } from "@/lib/sessionStatus";
 import { ask } from "@/components/Ask";
 
 type Result = {
@@ -254,7 +254,7 @@ function SwarmNodeCard({
             [{node.role}] {node.session_id}
           </button>
           <span className="shrink-0 rounded bg-zinc-200 px-1 py-0.5 font-mono text-[9px]">
-            {node.status}
+            {statusWords(node.status)}
           </span>
         </div>
         {depth > 0 && node.title && (

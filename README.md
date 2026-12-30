@@ -5,7 +5,7 @@ launch, work, and shut down without ever losing a file or leaking a dollar.
 One guarded FastAPI backend owns every action; a dashboard, a desktop app, and
 an MCP server for AI agents are all thin clients of it.
 
-![The Manifold dashboard in the demo: the launch form with purpose and runtime ceilings, and a running instance with its GPU](docs/images/dashboard.png)
+![The first page in the demo: a running machine with its GPU, and the form that launches another](docs/images/dashboard.png)
 
 ## Try it in a minute, no account
 
@@ -57,24 +57,24 @@ the single gateway for every action, and the guards live there, not in any
 client:
 
 - **Spend guards.** Budget cap, concurrency limit, and the cost per hour in
-  the header. Idle instances auto-terminate (default 30 min, keep-alive one
-  click away), and the sweep checks the GPU before it acts: a box at 100%
-  utilization is never "idle", even when the work driving it is invisible
-  to Manifold. Two ceilings bound every launch: max lifetime (absolute, boot
-  included) and max active time (counted from health-check pass, so a slow
-  boot never spends your run budget). All of this needs Manifold open on a
-  computer that is awake. Otherwise nothing is ended: Manifold says so when you
-  quit it with a machine running, and tells you afterwards what that cost. Capacity watches can auto-launch the moment a
-  region frees up. Even filesystem storage, which the provider's
-  API does not price, appears as a labeled estimate at a rate you configure.
+  the header. A machine that is idle for 30 minutes is ended (Keep alive is one
+  click away), and Manifold looks at the GPU before it does that: one at 100%
+  is never "idle", even when Manifold cannot see what works on it. A launch can
+  have two time limits: one from the launch on, and one from when the machine
+  was ready, so that a slow start does not use it up. All of this needs Manifold
+  open on a computer that is awake. Otherwise nothing is ended: Manifold says so
+  when you quit it with a machine running, and tells you afterwards what that
+  cost. When a GPU is sold out, a watch can launch it the moment one is free.
+  Even storage, for which the cloud's API gives no price, appears as an estimate
+  at a rate you set, and is called one.
 - **Termination saves before it destroys.** Shutting down first rescues
   ephemeral files per your data-safety policy, and refuses if something
   could not be saved. There is exactly one explicit "burn it" override.
-- **Nothing listens on the network.** A GPU instance exposes sshd and
+- **Nothing listens on the network.** A GPU machine exposes sshd and
   nothing else (in Tailscale mode, also tailscaled's own port). A node of a
   multi-node cluster also admits its private mesh's UDP port, behind a host
   firewall that is read back and verified before the cluster is ready.
-  Model servers bind to loopback and are reached only through the managed
+  Model servers can be reached only through the managed
   SSH connection. The OpenAI-compatible proxy on your machine is the one
   public face.
 - **Everything is audited.** Every launch, job, command, and agent tool call
@@ -89,7 +89,8 @@ Work is YAML job templates run as supervised containers: `vllm-serve`,
 `sglang-serve`, `whisper-batch`, `axolotl-finetune`, `llm-synthesize`,
 `lora-merge`, `sdxl-generate`, `script-run`, and more. Jobs stream logs,
 survive backend restarts, and can have a GPU only for themselves: rent it,
-run, save the files, terminate. Templates take tuning flags through a
+run, save the files, terminate. A job can bring its files from your computer,
+and copy what it wrote back to it. Templates take tuning flags through a
 per-template allowlist (`extra_args: "--max-num-seqs 8"` on vllm-serve);
 anything outside the list is refused at enqueue with the list in the error.
 For long work that fits no template, `run_detached` starts a command that
@@ -107,15 +108,16 @@ The whole distillation loop is templates end to end: `llm-synthesize`
 templates go beside the bundled ones:
 [docs/custom-templates.md](docs/custom-templates.md).
 
-Persistent filesystems are first-class: browse, upload, download, and create
-new ones in any region from the Storage page.
+What a job writes to a persistent filesystem stays when the machine is gone. On
+the Storage page you browse it, create new ones in any region, and upload and
+download files without a machine, once Lambda's S3 keys are in Settings.
 
 ![The Storage page in the demo: browse the persistent filesystem, create a new one in any region](docs/images/storage.png)
 
 ## Any model, on a GPU or on this computer
 
 On the Models page, name a model from Hugging Face. Manifold works out how much
-memory it needs with its context, picks the engine (vLLM, SGLang or llama.cpp)
+GPU memory it needs, picks the program that runs it (vLLM, SGLang or llama.cpp)
 and its settings, and lists the machines that fit across your clouds. One click
 launches the one you choose, through the same guards, and serves the model.
 
@@ -129,14 +131,14 @@ launches the one you choose, through the same guards, and serves the model.
   the protocols of OpenAI and Anthropic, so Claude Code, Codex, OpenCode, Aider
   and your own scripts can work with a model on your GPU. **Connect Any
   Agent** on the Models page shows the one command for each. The model server
-  itself stays on the instance's loopback; requests travel over the managed SSH
-  connection. Aliases, LoRA adapters and several servers behind one name:
+  itself cannot be reached from outside the machine; requests travel over the
+  managed SSH connection. Names for models, LoRA adapters and several servers behind one name:
   [docs/openai-proxy.md](docs/openai-proxy.md).
 
 ## A coding agent you can stop
 
 The Workbench runs coding sessions on any of these models: in a folder on your
-computer that you allowed, on a GPU instance, or without files. It reads and
+computer that you allowed, on a GPU machine, or without files. It reads and
 edits by itself and asks before a command that could change something. In a git
 repository it saves a checkpoint before each change, so that you can go back,
 and never touches your branch or index.
@@ -162,7 +164,7 @@ whole guide, and ends with what is not done.
 Any MCP client (Claude Code, Claude Desktop, Codex, Gemini CLI) gets 88
 tools that flow through the same guarded backend, so an agent hits the same
 budget walls you do. Several agents can share one account safely: every
-launch carries a required `purpose` and a `created_by`, every instance
+launch carries a required `purpose` and a `created_by`, every machine
 reports the idle sweep's own verdict on whether it is busy (with "cannot
 tell" as a real answer, never dressed as "no"), and terminating another
 principal's box is refused unless the caller names the owner. That design
@@ -209,7 +211,7 @@ looking where it already looks. The dashboard says "no agent connected"
 until the first MCP call ever arrives.
 
 There is also Autopilot, an agent loop that runs *inside* Manifold, driven
-by any model: one served on your own instance, one on this computer,
+by any model: one on your own GPU machine, one on this computer,
 or a frontier API. It works on Manifold itself, with jobs and machines where the
 Workbench works on files. Launches pause for your approval, and jobs and
 shutdowns too if you want.

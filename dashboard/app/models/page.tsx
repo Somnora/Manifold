@@ -32,7 +32,7 @@ import { Asked, remember } from "@/components/Asked";
 import { RUNS_ON } from "@/lib/runsOn";
 import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
-import { formatMoney } from "@/lib/format";
+import { cloudName, formatMoney } from "@/lib/format";
 import { requestName, servesRequests } from "@/lib/approvalCard";
 
 type HubTab = "models" | "local" | "evals";
@@ -153,7 +153,7 @@ export default function ModelsHubPage() {
             onClick={() => setRunnerForm({})}
             className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50"
           >
-            + Local MLX / llama.cpp
+            + Run on this computer
           </button>
           <button
             type="button"
@@ -471,8 +471,8 @@ export default function ModelsHubPage() {
 
             {localRunners && localRunners.runners.length === 0 ? (
               <p className="mt-3 text-xs text-zinc-500">
-                None is running. Start one with &ldquo;+ Local MLX /
-                llama.cpp&rdquo;.
+                None is running. Start one with &ldquo;+ Run on this
+                computer&rdquo;.
               </p>
             ) : (
               <div className="mt-3 space-y-2">
@@ -626,6 +626,28 @@ const runsAlready = (c: ModelPlanCandidate | null | undefined) =>
   Boolean(c?.instance_id) &&
   (c?.kind === "existing" || c?.source === "connected");
 
+const ENGINE_NAMES: Record<string, string> = {
+  vllm: "vLLM",
+  sglang: "SGLang",
+  llamacpp: "llama.cpp",
+};
+
+const FIT_WORDS: Record<string, string> = {
+  fits: "fits",
+  tight: "just fits",
+  no: "too small",
+  unknown: "cannot tell",
+};
+const fitWords = (verdict: string | null | undefined) =>
+  verdict ? (FIT_WORDS[verdict] ?? verdict) : "no machine chosen";
+
+// What the machine's card and the audit log say, unless another purpose is typed.
+const PURPOSES = {
+  agent: "Model for a coding agent",
+  swarm: "Model for many agents",
+  chat: "Model to chat with",
+};
+
 function DeployModelWizard({
   presets,
   onClose,
@@ -648,7 +670,7 @@ function DeployModelWizard({
   // The model whose own code may run. A yes is for that model, not for the next.
   const [codeAllowedFor, setCodeAllowedFor] = useState("");
   const allowCode = codeAllowedFor !== "" && codeAllowedFor === modelId.trim();
-  const [purpose, setPurpose] = useState("Interactive coding agent serving");
+  const [purpose, setPurpose] = useState<string | null>(null);  // null: not typed
   // A plan belongs to what it was asked for, and the launch sends the same.
   // It used to stay when the form was changed: 7B and $1.29 were on the page
   // while another model was sent.
@@ -771,7 +793,7 @@ function DeployModelWizard({
         pickedRegion || candidateRegions(hw)[0] || undefined;
       await api.deployModel({
         model_id: asked.model_id,
-        purpose: purpose.trim() || "Models page deploy",
+        purpose: purpose?.trim() || PURPOSES[workload],
         workload,
         target_context: targetCtx,
         engine_preference: enginePref,
@@ -808,8 +830,8 @@ function DeployModelWizard({
               Deploy Any Model
             </h2>
             <p className="text-xs text-zinc-500">
-              Works out how much VRAM the model and its KV cache need, picks the
-              engine and its settings, and lists the machines that fit, best first.
+              Works out how much GPU memory the model needs, picks the program
+              that runs it, and lists the machines that fit, best first.
             </p>
           </div>
           <button
@@ -823,10 +845,11 @@ function DeployModelWizard({
 
         <div className="space-y-4 overflow-y-auto p-5 text-xs">
           <div className="space-y-1.5">
-            <label className="font-medium text-zinc-700">
-              HuggingFace Model ID or Local Path
+            <label htmlFor="deploy-model" className="font-medium text-zinc-700">
+              Model: its name on Hugging Face, or its folder on your storage
             </label>
             <input
+              id="deploy-model"
               value={modelId}
               onChange={(e) => setModelId(e.target.value)}
               placeholder="Qwen/Qwen3-32B"
@@ -850,7 +873,7 @@ function DeployModelWizard({
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <label className="space-y-1">
-              <span className="font-medium text-zinc-700">Workload</span>
+              <span className="font-medium text-zinc-700">What is it for?</span>
               <select
                 value={workload}
                 onChange={(e) =>
@@ -858,25 +881,25 @@ function DeployModelWizard({
                 }
                 className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
               >
-                <option value="agent">Agent (tool + reasoning)</option>
+                <option value="agent">A coding agent</option>
                 <option value="swarm">Many agents at once</option>
-                <option value="chat">Interactive Chat</option>
+                <option value="chat">Chat</option>
               </select>
             </label>
             <label className="space-y-1">
-              <span className="font-medium text-zinc-700">Context Target</span>
+              <span className="font-medium text-zinc-700">Text it can read at once</span>
               <select
                 value={targetCtx}
                 onChange={(e) => setTargetCtx(Number(e.target.value))}
-                className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
+                className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
               >
-                <option value={32768}>32K (32,768)</option>
-                <option value={65536}>64K (65,536)</option>
-                <option value={131072}>128K (131,072)</option>
+                <option value={32768}>50 pages (32K tokens)</option>
+                <option value={65536}>100 pages (64K tokens)</option>
+                <option value={131072}>200 pages (128K tokens)</option>
               </select>
             </label>
             <label className="space-y-1">
-              <span className="font-medium text-zinc-700">Engine</span>
+              <span className="font-medium text-zinc-700">Program that runs it</span>
               <select
                 value={enginePref}
                 onChange={(e) =>
@@ -886,7 +909,7 @@ function DeployModelWizard({
                 }
                 className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
               >
-                <option value="auto">Auto (recommended)</option>
+                <option value="auto">Choose for me</option>
                 <option value="vllm">vLLM</option>
                 <option value="sglang">SGLang</option>
                 <option value="llamacpp">llama.cpp</option>
@@ -903,10 +926,12 @@ function DeployModelWizard({
                 }
                 className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
               >
-                <option value="all">All configured clouds</option>
-                <option value="lambda">Lambda Cloud</option>
-                <option value="gcp">Google Cloud</option>
-                <option value="shadeform">Shadeform</option>
+                <option value="all">All that are set up</option>
+                {["lambda", "gcp", "shadeform"].map((cloud) => (
+                  <option key={cloud} value={cloud}>
+                    {cloudName(cloud)}
+                  </option>
+                ))}
               </select>
             </label>
           </div>
@@ -918,7 +943,7 @@ function DeployModelWizard({
                 checked={enableLora}
                 onChange={(e) => setEnableLora(e.target.checked)}
               />
-              <span>Enable multi-LoRA adapter hot-loading</span>
+              <span>Let me add LoRA adapters while it runs</span>
             </label>
             <button
               type="button"
@@ -927,7 +952,7 @@ function DeployModelWizard({
               data-testid="compile-plan-btn"
               className="rounded bg-teal-600 px-4 py-1.5 font-medium text-white hover:bg-teal-500 disabled:opacity-50"
             >
-              {planning ? "Compiling Plan..." : "Preview Serving Plan"}
+              {planning ? "Looking for machines..." : "Find machines that fit"}
             </button>
           </div>
 
@@ -972,8 +997,8 @@ function DeployModelWizard({
 
           {planned && !plan && !planning && (
             <p className="text-zinc-500">
-              The form has changed since the plan was made. Preview it again to
-              see the machines and prices for it.
+              The form has changed. Look again to see the machines and prices
+              for it.
             </p>
           )}
 
@@ -985,14 +1010,11 @@ function DeployModelWizard({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="font-semibold text-zinc-900">
-                    {chosen?.verdict || plan.verdict || "Compiled plan"}
+                    {fitWords(chosen?.verdict ?? plan.verdict)}
                   </span>
-                  <span className="ml-2 rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-[10px]">
-                    {plan.engine || plan.template || "auto"}
-                  </span>
-                  {plan.prefix_caching && (
-                    <span className="ml-1.5 rounded bg-teal-100 px-1.5 py-0.5 font-mono text-[10px] text-teal-800">
-                      prefix-cache: {plan.prefix_caching}
+                  {plan.engine && (
+                    <span className="ml-2 text-zinc-600">
+                      run by {ENGINE_NAMES[plan.engine] ?? plan.engine}
                     </span>
                   )}
                 </div>
@@ -1031,13 +1053,13 @@ function DeployModelWizard({
                     <thead className="bg-zinc-50 text-left uppercase text-zinc-500">
                       <tr>
                         <th className="px-2.5 py-1.5">Pick</th>
-                        <th className="px-2.5 py-1.5">Provider / Target</th>
+                        <th className="px-2.5 py-1.5">Machine</th>
                         <th className="px-2.5 py-1.5">Region</th>
                         <th className="px-2.5 py-1.5 text-right">$/hr</th>
                         <th className="px-2.5 py-1.5">Fit</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-zinc-100 font-mono">
+                    <tbody className="divide-y divide-zinc-100">
                       {plan.candidates.slice(0, 8).map((c, idx) => {
                         const active = selectedCand === c;
                         const capRegions = c.regions_with_capacity ?? [];
@@ -1067,13 +1089,17 @@ function DeployModelWizard({
                               />
                             </td>
                             <td className="px-2.5 py-1.5">
-                              {c.provider || "connected"}:{" "}
-                              {c.instance_type || c.instance_id || "—"}
+                              {c.description || c.instance_type || c.instance_id || "—"}
                               {runsAlready(c) && (
-                                <span className="ml-1.5 font-sans text-teal-700">
+                                <span className="ml-1.5 text-teal-700">
                                   running already
                                 </span>
                               )}
+                              <span className="block text-zinc-500">
+                                {[c.provider && cloudName(c.provider), c.instance_type]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
                             </td>
                             <td className="px-2.5 py-1.5">{regionLabel}</td>
                             <td className="px-2.5 py-1.5 text-right">
@@ -1082,9 +1108,7 @@ function DeployModelWizard({
                                 : "—"}
                             </td>
                             <td className="px-2.5 py-1.5">
-                              {c.blocked ||
-                                c.verdict ||
-                                (c.fits ? "fits" : "—")}
+                              {c.blocked || fitWords(c.verdict)}
                             </td>
                           </tr>
                         );
@@ -1100,7 +1124,7 @@ function DeployModelWizard({
                     {candidateRegions(selectedCand).length > 0 && (
                       <label className="space-y-1">
                         <span className="font-medium text-zinc-700">
-                          Target Region / Zone
+                          Region
                         </span>
                         <select
                           value={pickedRegion}
@@ -1121,14 +1145,14 @@ function DeployModelWizard({
                     {selectedCand.provider === "lambda" && (
                       <label className="space-y-1">
                         <span className="font-medium text-zinc-700">
-                          Lambda Persistent Filesystem (optional)
+                          Filesystem (optional)
                         </span>
                         <select
                           value={storage}
                           onChange={(e) => setPickedFs(e.target.value)}
                           className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
                         >
-                          <option value="">None (scratch disk)</option>
+                          <option value="">None: download the model each time</option>
                           {storageHere.map((fs) => (
                             <option key={fs.name} value={fs.name}>
                               {fs.name} ({fs.region})
@@ -1149,7 +1173,7 @@ function DeployModelWizard({
                     {google && (
                       <label className="space-y-1">
                         <span className="font-medium text-zinc-700">
-                          Google Data Volume (optional)
+                          Google volume (optional)
                         </span>
                         <select
                           value={storage}
@@ -1161,7 +1185,7 @@ function DeployModelWizard({
                           }}
                           className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
                         >
-                          <option value="">None (scratch disk)</option>
+                          <option value="">None: download the model each time</option>
                           {(volumes ?? []).map((v) => (
                             <option
                               key={v.name}
@@ -1195,10 +1219,10 @@ function DeployModelWizard({
               <div className="flex flex-wrap items-end gap-3 pt-1">
                 <label className="flex-1 space-y-1">
                   <span className="font-medium text-zinc-700">
-                    Audit Purpose
+                    Purpose
                   </span>
                   <input
-                    value={purpose}
+                    value={purpose ?? PURPOSES[workload]}
                     onChange={(e) => setPurpose(e.target.value)}
                     className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5"
                   />
@@ -1210,10 +1234,10 @@ function DeployModelWizard({
                   className="rounded bg-zinc-900 px-4 py-1.5 font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
                 >
                   {deploying
-                    ? "Deploying..."
+                    ? "Starting..."
                     : runsAlready(chosen)
-                      ? "Serve on This Machine"
-                      : "Launch & Serve Model"}
+                      ? "Run it on this machine"
+                      : "Launch and run it"}
                 </button>
               </div>
             </div>

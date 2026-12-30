@@ -419,14 +419,14 @@ async function deployWizard() {
   const model = page.getByPlaceholder("Qwen/Qwen3-32B");
   const preview = page.getByTestId("compile-plan-btn");
   const plan = page.getByTestId("serving-plan-preview");
-  const launch = page.getByRole("button", { name: "Launch & Serve Model" });
+  const launch = page.getByRole("button", { name: "Launch and run it" });
   await model.fill("org/small-7b");
   await preview.click();
   await plan.waitFor();
   ok(await plan.getByText("$1.29/hr (running already)").count() === 1
-     && await page.getByRole("button", { name: "Serve on This Machine" }).count() === 1
+     && await page.getByRole("button", { name: "Run it on this machine" }).count() === 1
      && await launch.count() === 0, "the wizard says that a machine is running already");
-  await plan.getByText("lambda: gpu_1x_h100_pcie").click();
+  await plan.getByText("Lambda AI · gpu_1x_h100_pcie").click();
   ok(await plan.getByText("$3.29/hr", { exact: true }).count() === 1
      && await plan.getByText("context lowered to 24000 tokens").count() === 1
      && await launch.count() === 1, "another machine brings its own price and notes");
@@ -483,14 +483,14 @@ async function modelOnAVolume() {
   await page.getByPlaceholder("Qwen/Qwen3-32B").fill("org/large-70b");
   ok(asked === 0, "Google is not asked for volumes before one of its machines is chosen");
   await page.getByTestId("compile-plan-btn").click();
-  const zone = page.getByLabel("Target Region / Zone");
-  const storage = page.getByLabel("Google Data Volume (optional)");
+  const zone = page.getByRole("dialog").getByLabel(/^Region/);
+  const storage = page.getByLabel("Google volume (optional)");
   await storage.locator("option", { hasText: "mine" }).waitFor({ state: "attached" });
   ok(await zone.inputValue() === "us-x1-a" && await storage.inputValue() === "",
      `a zone is proposed that the price is for (${await zone.inputValue()})`);
   ok(await storage.locator("option:disabled").count() === 2,
      "a volume that is in use or elsewhere cannot be chosen");
-  const launch = page.getByRole("button", { name: "Launch & Serve Model" });
+  const launch = page.getByRole("button", { name: "Launch and run it" });
   const launched = async () => {
     const before = sent.length;
     await launch.click();
@@ -536,7 +536,7 @@ async function codeFromTheRepo() {
   const plan = page.getByTestId("serving-plan-preview");
   const notice = page.getByTestId("repo-code");
   const yes = notice.getByRole("checkbox");
-  const launch = page.getByRole("button", { name: "Launch & Serve Model" });
+  const launch = page.getByRole("button", { name: "Launch and run it" });
 
   await model.fill("moonshotai/Kimi-K2-Instruct");
   await preview.click();
@@ -602,7 +602,7 @@ async function deployedModel() {
   ok(await until(async () => !(await add.count())
        && await page.getByText('Added to your Lambda account as "mine".').count() === 1),
      "a missing SSH key can be added where the model is deployed");
-  await page.getByRole("button", { name: "Launch & Serve Model" }).click();
+  await page.getByRole("button", { name: "Launch and run it" }).click();
   const row = page.getByTestId("server-not-yet");
   const says = async (...words) => (await until(async () => {
     const text = await row.count() === 1 ? await row.innerText() : "";

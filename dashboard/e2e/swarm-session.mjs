@@ -172,7 +172,7 @@ await check({
   await form.getByRole("button", { name: "Start comparison" }).click();
   await form.waitFor({ state: "detached" });
   const board = page.locator("section", { hasText: "sum" });
-  await board.getByText("completed", { exact: true }).waitFor({ timeout: 60000 });
+  await board.getByText("done", { exact: true }).waitFor({ timeout: 60000 });
   const line = async (label) => squash(await board.locator("tr", { hasText: label }).innerText());
   ok(/ 100\.0% 1\/1 /.test(await line("candidate-a")), "the model that solved it gets the score",
      await line("candidate-a"));

@@ -6,6 +6,20 @@
 // The reasons are listed in docs/agent-harness.md, "Statuses".
 import type { HarnessSessionView } from "./api";
 
+// A session's status in words, also a helper's and a comparison's.
+const STATUS_WORDS: Record<string, string> = {
+  idle: "not started",
+  pending: "not started",
+  running: "working",
+  waiting_approval: "waits for you",
+  completed: "done",
+  skipped_budget: "not run: the budget was used up",
+};
+
+export function statusWords(status: string): string {
+  return STATUS_WORDS[status] ?? status.replaceAll("_", " ");
+}
+
 export type SessionStop = {
   tone: "amber" | "red";
   title: string;

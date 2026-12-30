@@ -257,7 +257,7 @@ async function deployment() {
   const cloud = page.getByRole("dialog").locator('select:has(option[value="shadeform"])');
   await cloud.selectOption("lambda");
   await page.getByTestId("compile-plan-btn").click();
-  const disk = page.getByLabel(/Lambda Persistent Filesystem/);
+  const disk = page.getByRole("dialog").getByLabel(/^Filesystem \(optional\)/);
   await disk.waitFor();
   ok(await says(page, /Your filesystems could not be loaded: The cloud did not answer/),
      "a model is not deployed to the scratch disk without a word");

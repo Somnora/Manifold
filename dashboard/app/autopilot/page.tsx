@@ -20,9 +20,9 @@ import { formatDate } from "@/lib/format";
 import { RUNS_ON } from "@/lib/runsOn";
 
 const GATE_LABEL: Record<GateableAction, string> = {
-  launch_gpu: "starting a GPU",
-  run_job: "running a job",
-  terminate_instance: "shutting one down",
+  launch_gpu: "launches a machine",
+  run_job: "runs a job",
+  terminate_instance: "ends a machine",
 };
 
 const KIND_TONE: Record<Brain["kind"], string> = {
@@ -312,9 +312,9 @@ export default function AutopilotPage() {
               </div>
               {gates?.includes("terminate_instance") && (
                 <p className="mt-2 rounded border border-amber-300/40 bg-amber-50 px-2 py-1 text-[11px] text-amber-700">
-                  A shutdown approval you do not answer auto-denies, and the
-                  GPU keeps billing while it waits. Leaving this off lets the
-                  agent clean up after itself.
+                  While it waits for your answer the machine costs money, and
+                  without one it is not ended. When this is off, the agent ends
+                  machines by itself.
                 </p>
               )}
               <p className="mt-1.5 text-[11px] text-zinc-400">

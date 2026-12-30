@@ -25402,3 +25402,23 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - A file here counts as the same when its size and time are those of the filesystem, as in a
   folder that comes from a machine (Phase 177), so a file that was fetched has that time.
 - An agent session of Manifold's own does not have these tools; it works in its folder.
+
+## 2026-12-30 - Phase 510: the window that deploys a model, in plain words
+
+- The README's pictures were taken again, and showed what the pages still said in words of
+  ours: "Context Target", "Audit Purpose", "prefix-cache: on" and "shadeform:
+  massedcompute:A6000_plus" in Deploy Any Model, "waiting_approval" in the Workbench, and
+  "Start Managed Local Runner (127.0.0.1)".
+- Deploy Any Model now asks what the model is for, and how much text it can read at once, in
+  pages. 32,768 tokens are about 24,600 English words, or 50 pages of 500 words. The tokens
+  stand beside it: other languages and code need more of them for the same text.
+- A machine is named by its GPU, with the cloud's own name for it below. The verdicts of the
+  planner have words (`fitWords`): "unknown" is "cannot tell" and never "too small".
+- The mark for the prefix cache is gone from the window. It says nothing that somebody could
+  choose there. The API still answers `prefix_caching`.
+- The purpose of a launch follows what the model is for. It said "Interactive coding agent
+  serving" for a chat as well, on the machine's card and in the audit log.
+- `statusWords` in `lib/sessionStatus.ts` words the status of a session, a helper and a run of
+  a comparison. The API and the guide keep the codes.
+- `readable.mjs` opens both windows of the Models page that run a model.
+- The README says "machine" as the pages do. The other guides keep "instance" (Phase 498).
