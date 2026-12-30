@@ -25421,4 +25421,8 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - `statusWords` in `lib/sessionStatus.ts` words the status of a session, a helper and a run of
   a comparison. The API and the guide keep the codes.
 - `readable.mjs` opens both windows of the Models page that run a model.
+- The descriptions of the 21 bundled jobs were notes for whoever wrote them ("multi-LoRA
+  subagent personas", "held-out prompts with a blind judge"). They say now what the job is good
+  for, and keep what an agent needs from `list_templates` (paths, the form of a name, the route
+  of a cluster job). A template of your own keeps its text.
 - The README says "machine" as the pages do. The other guides keep "instance" (Phase 498).

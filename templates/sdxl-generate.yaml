@@ -8,7 +8,7 @@
 # Outputs land in <filesystem>/outputs/images; watch them appear in the
 # Files panel and download from there.
 name: sdxl-generate
-description: Generate images from a prompt with SDXL (diffusers)
+description: Make pictures from a text with Stable Diffusion XL.
 # PyTorch's own image and a fixed set of libraries. SDXL is a model of 2023,
 # so nothing here has to be new. It was the other way round until Phase 222:
 # an image of October 2025 and whichever diffusers was newest, and in August

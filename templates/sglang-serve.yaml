@@ -5,7 +5,7 @@
 # agent/RAG-style workloads that resend long system prompts; vLLM remains
 # the default for one-off prompts.
 name: sglang-serve
-description: Serve a model with SGLang (OpenAI-compatible API, reached through Manifold only). Features RadixAttention prefix caching and multi-LoRA support for agent swarms. Standard HF Transformers repos or local paths only.
+description: Run a model with SGLang. It answers like OpenAI's API, and only through Manifold. Good when many requests begin with the same text, as those of agents do (RadixAttention), and it can load LoRA adapters. Takes models in the usual Hugging Face format, by name or as a folder on the filesystem.
 image: lmsysorg/sglang:latest
 
 # Same entrypoint override as vllm-serve: serve images ship opinionated

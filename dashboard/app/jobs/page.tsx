@@ -549,7 +549,7 @@ export default function JobsPage() {
                 <p>{template.description}</p>
                 {template.gpu?.min_vram_gib ? (
                   <p className="mt-1 font-medium text-zinc-700">
-                    Needs a GPU with ≥{template.gpu.min_vram_gib} GiB VRAM.
+                    Needs a GPU with {template.gpu.min_vram_gib} GiB of memory or more.
                   </p>
                 ) : null}
                 {template.runs_without_filesystem === false && (

@@ -29,6 +29,12 @@ const OPTIONS: { id: SandboxId; label: string; meaning: string }[] = [
   },
 ];
 
+// The same for a session that is there: also one on a machine, or without files.
+export const RUNS_COMMANDS: Record<string, string> = {
+  docker: "commands run in a Docker container",
+  host: "commands run directly on this computer",
+};
+
 /** What the form holds now: both undefined while nothing can be picked. */
 export function readSandboxFields(form: HTMLFormElement) {
   const fields = new FormData(form);

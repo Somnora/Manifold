@@ -130,7 +130,7 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
             <div className="grid grid-cols-2 gap-4 mb-4">
               <div className="space-y-1">
                 <div className="flex justify-between text-[10px] uppercase tracking-wider text-zinc-500">
-                  <span>VRAM Usage</span>
+                  <span>Memory</span>
                   <span className="font-mono text-indigo-400">{percent(vramPct)}</span>
                 </div>
                 <div className="w-full bg-zinc-100 rounded-full h-1.5 overflow-hidden">
@@ -150,14 +150,14 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
                   <div className="bg-sky-500 h-1.5 rounded-full transition-all duration-300" style={{ width: `${gpu.utilization_pct ?? 0}%` }} />
                 </div>
                 <div className="text-[10px] font-mono text-zinc-500 text-right">
-                  Utilization
+                  of the time at work
                 </div>
               </div>
             </div>
 
             <div className="flex gap-3 h-12">
-              <Sparkline label="VRAM %" values={hist.vram} color="var(--color-indigo-400)" />
-              <Sparkline label="Util %" values={hist.util} color="var(--color-sky-400)" />
+              <Sparkline label="Memory %" values={hist.vram} color="var(--color-indigo-400)" />
+              <Sparkline label="Compute %" values={hist.util} color="var(--color-sky-400)" />
             </div>
           </div>
         );

@@ -117,8 +117,8 @@ image: some/image:latest
 command: "true"
 """
     t = parse_template(text)
-    assert any("floating" in w for w in t.warnings)
-    assert any("floating" in w for w in t.to_api()["warnings"])
+    assert any("not one version" in w for w in t.warnings)
+    assert any("not one version" in w for w in t.to_api()["warnings"])
 
 
 def test_reference_template_drift_flags():
@@ -127,7 +127,7 @@ def test_reference_template_drift_flags():
     assert templates["whisper-batch"].warnings == []
     assert templates["sdxl-generate"].warnings == []
     # Rides the newest build deliberately -> flagged.
-    assert any("floating" in w for w in templates["axolotl-finetune"].warnings)
+    assert any("not one version" in w for w in templates["axolotl-finetune"].warnings)
 
 
 def test_what_a_fixed_image_installs_at_start_is_fixed_too():

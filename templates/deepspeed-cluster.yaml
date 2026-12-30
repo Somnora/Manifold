@@ -22,7 +22,7 @@
 # On one machine (no group) it runs bridged with the rendezvous on
 # 127.0.0.1 inside the container, as it always did.
 name: deepspeed-cluster
-description: DeepSpeed ZeRO-3 / FSDP fine-tuning with torchrun and Axolotl, on one multi-GPU machine or across every node of a mesh-ready multi-node cluster (POST /clusters/{id}/jobs; rendezvous on node 0's mesh address).
+description: Fine-tune a model over several GPUs with DeepSpeed ZeRO-3 or FSDP (torchrun and Axolotl), on one machine or on all machines of a mesh-ready cluster (POST /clusters/{id}/jobs; they meet at the first one's mesh address).
 # Pinned py3.12 Axolotl build, verified on Docker Hub. axolotlai is the
 # current official namespace for these images (same family as the old
 # winglian/axolotl pin); cu128 stays close to the previous cu124 driver floor.

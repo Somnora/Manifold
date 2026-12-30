@@ -27,7 +27,7 @@
 # with that in mind. This is a preference score from one model, not a
 # benchmark. Stdlib-only (urllib), so the container starts in seconds.
 name: llm-judge
-description: Score a synthesized dataset 1 to 10 with a judge model and keep the rows that clear a threshold (curation pass before fine-tuning)
+description: Let a model score each row of a dataset from 1 to 10 and keep the good ones, before you fine-tune on them.
 image: python:3.11-slim
 network: host
 # While a server on that port is still loading, the job waits in the queue.

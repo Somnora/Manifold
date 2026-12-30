@@ -25,7 +25,7 @@
 # equals teacher_model and records both ids in scorecard.json. This is a
 # preference score from one judge, not a benchmark.
 name: llm-eval
-description: Score a distilled student against its teacher on held-out prompts with a blind judge, writing scorecard.json to <filesystem>/outputs
+description: Compare a student model with its teacher on prompts that it was not trained on. A judge scores both answers without knowing whose they are. Writes scorecard.json to <filesystem>/outputs.
 image: axolotlai/axolotl:main-latest
 network: host
 # While a server on that port is still loading, the job waits in the queue.

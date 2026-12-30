@@ -2,7 +2,7 @@
 # persistent storage. Added at Gate 4 to prove new templates need zero
 # frontend changes.
 name: gpu-smoke
-description: Smoke test - run nvidia-smi and write a marker to persistent storage
+description: See whether the GPU of a machine works. Runs nvidia-smi and writes a small file to the filesystem.
 image: nvidia/cuda:12.4.1-base-ubuntu22.04
 
 # {{note}} is handed to the script as an ARGUMENT ($1) and is never pasted

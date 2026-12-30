@@ -9,7 +9,7 @@
 # (image: ghcr.io/ggml-org/llama.cpp@sha256:...). Flag names below follow
 # current llama-server (--flash-attn takes on|off|auto).
 name: llamacpp-serve
-description: Serve a GGUF model with llama.cpp (OpenAI-compatible API, reached through Manifold only). Takes a HuggingFace GGUF repo as owner/repo:QUANT (e.g. bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M) or a local /data/models/<file>.gguf.
+description: Run a GGUF model with llama.cpp. It answers like OpenAI's API, and only through Manifold. Takes a Hugging Face GGUF repo as owner/repo:QUANT (e.g. bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M) or a file as /data/models/<file>.gguf.
 image: ghcr.io/ggml-org/llama.cpp:server-cuda
 
 # The image's ENTRYPOINT is llama-server itself; the bootstrap below picks

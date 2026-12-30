@@ -20,7 +20,7 @@
 # and name it in `env_file`; it is sourced into the environment before your
 # script runs, so keys stay on the instance and never touch git.
 name: script-run
-description: Run a Python script from <filesystem>/scripts with the filesystem mounted at /data
+description: Run your own Python script from <filesystem>/scripts. It finds the filesystem at /data.
 image: python:3.11-slim
 
 # The runner lives in an env var and receives script + args as real

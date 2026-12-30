@@ -215,7 +215,7 @@ def test_the_distill_templates_load_and_stay_batch_jobs(templates):
     # llm-eval rides the axolotl image (it already carries torch and
     # transformers) and that tag floats, exactly as axolotl-finetune and
     # lora-merge do. The drift is accepted; it must stay VISIBLE.
-    assert any("floating" in w for w in templates["llm-eval"].warnings)
+    assert any("not one version" in w for w in templates["llm-eval"].warnings)
     assert templates["llm-synthesize"].warnings == []
     assert templates["llm-judge"].warnings == []
 

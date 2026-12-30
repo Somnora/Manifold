@@ -28,7 +28,7 @@
 # started again, goes on from there.
 # Stdlib-only (urllib), so the container starts in seconds.
 name: llm-synthesize
-description: Map an instruction over a JSONL/CSV dataset using any reachable teacher (the model served on this machine, or an OpenAI-compatible API). Open-weights teachers are the clean path for training; frontier-API terms usually forbid it.
+description: Let a teacher write an answer for each row of a JSONL or CSV file, to train a student on them. The teacher is the model on this machine or any OpenAI-compatible API. Take one with open weights, because the terms of the paid APIs usually forbid training on their answers.
 image: python:3.11-slim
 network: host
 # While a server on that port is still loading, the job waits in the queue.

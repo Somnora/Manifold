@@ -22,6 +22,7 @@ import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import {
   readSandboxFields,
+  RUNS_COMMANDS,
   SandboxField,
   type SandboxId,
 } from "@/components/SandboxField";
@@ -693,8 +694,9 @@ export default function WorkbenchPage() {
                         />
                       </div>
                       <p className="truncate font-mono text-[10px] text-zinc-500">
-                        {session.id} · {session.model_ref} · sandbox:{" "}
-                        {session.sandbox}
+                        {session.id} · {session.model_ref}
+                        {RUNS_COMMANDS[session.sandbox] &&
+                          ` · ${RUNS_COMMANDS[session.sandbox]}`}
                         {session.sandbox_image && ` (${session.sandbox_image})`}
                         {!!session.mcp_servers?.length &&
                           ` · MCP: ${session.mcp_servers.join(", ")}`}

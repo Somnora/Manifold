@@ -9,7 +9,7 @@
 # are deliberately out of scope: this template only ever pulls
 # lerobot/smolvla_base, which is public.
 name: smolvla-finetune
-description: Fine-tune SmolVLA on your episodes for language-conditioned control
+description: Teach a robot to do what a sentence says. Fine-tunes SmolVLA on the episodes that you recorded.
 image: huggingface/lerobot-gpu:latest
 x86_only: true
 

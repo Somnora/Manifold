@@ -158,9 +158,11 @@ def floating_tag_warning(image: str) -> str | None:
         return None                        # repo@sha256:... — fully pinned
     tag = last.rsplit(":", 1)[-1] if ":" in last else ""
     if tag == "":
-        return "image has no tag (defaults to :latest) and will drift"
+        return ("its image has no version, so the same job can run something else "
+                "next month")
     if not any(ch.isdigit() for ch in tag):
-        return f"image tag ':{tag}' is floating and may drift"
+        return (f"its image is ':{tag}' and not one version, so the same job can run "
+                f"something else next month")
     return None
 
 

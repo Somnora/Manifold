@@ -20,15 +20,14 @@ SSH sessions for long-running work. Everything you do through Manifold gets:
 - job supervision that survives backend restarts and dropped connections
 - GPU telemetry, cost tracking, and idle protection
 
-Work done around Manifold has none of that. Real failure from a real
-session: an agent drove the raw Lambda API, its instance looked orphaned,
-its own retry harness silently terminated two boots mid-setup, and hours
-were lost. Every one of those failures is impossible through Manifold.
+Work done around Manifold has none of that. In a real session an agent drove
+the raw Lambda API, its instance looked orphaned, its own retry loop silently
+terminated two boots mid-setup, and hours were lost.
 
 ## You are probably not the only agent on this account
 
-Several agents and projects may share this Manifold. The rules that keep
-that safe, each learned from a real incident:
+Several agents and projects may share this Manifold. Each of these rules
+comes from a real incident:
 
 - **Pass `purpose` on every launch.** It is required, and it is what every
   other agent sees in `list_instances`. A box with no purpose reads as
@@ -109,9 +108,8 @@ that safe, each learned from a real incident:
    not a hang.
 6. Know that a box can legitimately GO AWAY AND COME BACK mid-setup: a
    driver upgrade reboots the instance, SSH drops, and both return on
-   their own. A sequence that does not expect this will read a normal
-   reboot as a dead box. Wait for SSH to return. If it stays away for ten
-   minutes, try `restart_instance`; terminating it deletes its files.
+   their own. Wait for SSH to return. If it stays away for ten minutes, try
+   `restart_instance`; terminating it deletes its files.
 
 ## Commands and files
 
@@ -134,10 +132,9 @@ persistent filesystem) and `download_file` brings results back. A folder is
 ONE call, both ways. Both take any size and make sure that it arrived: never
 pack, split or check it. A large one answers `complete: false` and goes on by
 itself: the same call again waits. With no instance connected both reach the
-persistent filesystem itself, if Manifold has Lambda's S3 keys: never launch
-one only to fetch a result before you tried.
-`list_persistent_files` lists what is there whenever an instance mounting
-the filesystem is connected, no S3 keys needed.
+persistent filesystem itself, if Manifold has Lambda's S3 keys: try that
+before you launch one for a file. `list_persistent_files` lists what is
+there; it needs no keys while an instance with that filesystem is connected.
 
 Outputs you care about belong on the persistent filesystem. Terminating
 copies what is still in scratch there, logs included, into the folder that

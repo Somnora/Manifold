@@ -3,7 +3,7 @@
 # The port is bound to 127.0.0.1 on the instance by the dispatcher; reach it
 # from your machine through the backend's SSH port forward.
 name: vllm-serve
-description: Serve a model with vLLM (OpenAI-compatible API, reached through Manifold only). Supports multi-LoRA subagent personas and speculative decoding draft models. Standard HF Transformers repos or local paths only.
+description: Run a model with vLLM. It answers like OpenAI's API, and only through Manifold. It can load LoRA adapters, and use a small draft model to answer faster. Takes models in the usual Hugging Face format, by name or as a folder on the filesystem.
 image: vllm/vllm-openai:latest
 
 # The image's own ENTRYPOINT is `vllm serve` and would consume this

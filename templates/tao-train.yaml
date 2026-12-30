@@ -10,7 +10,7 @@
 #
 # TAO tells NVIDIA the task, the GPU and how long it took. Your data stays here.
 name: tao-train
-description: Train a vision model with NVIDIA TAO Toolkit from a spec file on persistent storage
+description: Train a model for pictures with NVIDIA TAO Toolkit, from a spec file on the filesystem.
 # Can be pulled without a login (looked up 2026-12-27). NVIDIA made no newer
 # TensorFlow image than 6.0.0, and that one has two tasks only.
 image: nvcr.io/nvidia/tao/tao-toolkit:7.3.0-pyt

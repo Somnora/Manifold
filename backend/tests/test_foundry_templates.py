@@ -131,7 +131,7 @@ def test_nanogpt_render_trains_and_then_speaks(foundry):
 
 def test_lerobot_images_carry_the_drift_warning(foundry):
     for name in ("lerobot-act", "smolvla-finetune"):
-        assert any("floating" in w for w in foundry[name].warnings), name
+        assert any("not one version" in w for w in foundry[name].warnings), name
 
 
 # -- dispatch: a Foundry job is just a job ------------------------------------

@@ -35,7 +35,7 @@
 # On one machine (no group) it runs bridged, its port published on
 # 127.0.0.1 only, like sglang-serve.
 name: sglang-cluster
-description: Serve a very large model with SGLang on one multi-GPU machine, or across every node of a mesh-ready multi-node cluster (tensor parallel inside each node, pipeline parallel across nodes, attention DP and expert parallel optional; API on 127.0.0.1 of node 0, reached through the SSH forward and the /v1 gateway).
+description: Run a very large model with SGLang, on one machine with several GPUs or shared out over all machines of a mesh-ready cluster (tensor parallel inside each machine, pipeline parallel across them, attention DP and expert parallel optional). It answers like OpenAI's API, and only through Manifold.
 image: lmsysorg/sglang:latest
 
 # Serve images ship opinionated ENTRYPOINTs that would eat this command as

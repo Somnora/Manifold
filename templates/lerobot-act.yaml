@@ -18,7 +18,7 @@
 # 2026), is switched off explicitly: it is on by default and sends the run to
 # a Hugging Face Space when a token is there.
 name: lerobot-act
-description: Train an ACT robot policy from scratch on your recorded episodes (LeRobot format)
+description: Train a robot from scratch on the episodes that you recorded (an ACT policy, LeRobot format).
 image: huggingface/lerobot-gpu:latest
 x86_only: true
 

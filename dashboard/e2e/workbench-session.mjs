@@ -353,7 +353,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await shot("9-docker");
   await form.getByRole("button", { name: "Start session" }).click();
   await form.waitFor({ state: "detached" });
-  await page.getByText(/sandbox: docker \(node:22\)/).waitFor();
+  await page.getByText(/commands run in a Docker container \(node:22\)/).waitFor();
   ok(true, "the session says which image its commands run in");
   await newSession.click();
   await image.waitFor();

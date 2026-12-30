@@ -61,7 +61,7 @@ export function CommandPaletteButton() {
       {
         id: "act-deploy",
         label: "Deploy Any Model",
-        detail: "Plan VRAM, rank Lambda/GCP/Shadeform GPUs, and launch vLLM/SGLang",
+        detail: "Find a machine that a model fits on, and run it there",
         group: "Actions",
         keywords: "gpu launch model serve vllm sglang hf huggingface",
         run: () => go("/models?action=deploy"),

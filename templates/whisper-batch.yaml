@@ -16,7 +16,7 @@
 # $PYCODE (that would run empty), and params quoted at the top level reach
 # the container intact. See DECISIONS.md 2026-07-12 (env-script quoting).
 name: whisper-batch
-description: Batch-transcribe audio/video from persistent input to .srt + .json (faster-whisper)
+description: Write down what is said in the audio and video files of a folder on the filesystem, as .srt subtitles and .json (faster-whisper).
 image: pytorch/pytorch:2.4.0-cuda12.4-cudnn9-runtime
 x86_only: true
 

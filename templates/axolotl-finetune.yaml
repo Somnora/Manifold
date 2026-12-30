@@ -4,7 +4,7 @@
 # data by the name of the dataset, so a second training on the same machine
 # would learn from what was in the file before (Phase 332).
 name: axolotl-finetune
-description: LoRA fine-tune from an axolotl config on persistent storage
+description: Fine-tune a model on your own examples, from an Axolotl config on the filesystem. With LoRA the result is an adapter, which lora-merge puts into the model.
 image: axolotlai/axolotl:main-latest
 
 command: >

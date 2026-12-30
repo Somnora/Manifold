@@ -4,7 +4,7 @@
 # writes to models/, and vllm-serve serves that folder by path. See
 # docs/distill-your-own-model.md step 5.
 name: lora-merge
-description: Merge a LoRA adapter into its base model, writing a standalone HF model to <filesystem>/models (serve it with vllm-serve, model_id=/data/models/<output_name>)
+description: Put a LoRA adapter into its base model. The result is a whole model in <filesystem>/models, and vllm-serve runs it with model_id=/data/models/<output_name>.
 image: axolotlai/axolotl:main-latest
 
 # Base-model-agnostic: the base repo is read from the adapter's own
