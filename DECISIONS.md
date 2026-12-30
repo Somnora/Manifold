@@ -25841,3 +25841,18 @@ the keys: then the page looks empty for somebody whose machines have ended.
 **Why:** Most people never make these keys, and for them the page was a red
 error about ".env", with "Try again", each time they opened it. Everything on
 the page around it (making and deleting a filesystem) works without them.
+
+## 2026-12-30 - Phase 534: the plan's commonest notes in plain words
+
+**Decided:** The notes that stand under nearly every plan of "Deploy Any
+Model" say what they mean for the reader: that the model thinks before it
+answers, how much text it can read at once on a cheaper machine, that nobody
+knows yet whether tool calls work. They no longer name API fields.
+
+**Alternatives:** Sentences of their own for the page: two texts for one fact
+drift apart. Rewording the memory arithmetic too: it stands folded away, and
+is for whoever wants to check it.
+
+**Why:** Somebody choosing a machine read "fits tightly, at 18432 tokens of
+context instead of 32768: pass instance_type to choose it", above the table
+where one chooses it with a click. Agents know the field from their tool.

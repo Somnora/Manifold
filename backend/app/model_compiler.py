@@ -394,8 +394,8 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_tool_parser="hermes", sglang_tool_parser="qwen",
         vllm_reasoning_parser="qwen3", sglang_reasoning_parser="qwen3",
         reasoning="unless_instruct",
-        note="Qwen3 hybrid models think by default; the -Instruct "
-             "variants do not"),
+        note="this model thinks before it answers; the Qwen3 models with "
+             "Instruct in their name do not"),
     AgentRecipe(
         "qwen2.5", model_types=("qwen2", "qwen2_moe"),
         name_aliases=("qwen2.5", "qwq", "deepseek-r1-distill-qwen"),
@@ -425,8 +425,8 @@ RECIPES: tuple[AgentRecipe, ...] = (
         thinking_markers=("z1", "thinking", "glm-4.5", "glm-4.6", "glm-4.5v",
                           "glm-4.6v"),
         reasoning_model_types=("glm4_moe", "glm4v_moe"),
-        note="GLM-4.5/4.6 reason by default; their model cards name the "
-             "glm45 reasoning parser"),
+        note="this model thinks before it answers; the glm45 reasoning "
+             "parser, which its maker names, keeps that out of the answer"),
     AgentRecipe(
         "minimax_m3", model_types=("minimax_m3", "minimax_m3_vl"),
         name_aliases=("minimax-m3", "minimax-m3.1"),
@@ -440,8 +440,8 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_tool_parser="minimax_m2", sglang_tool_parser="minimax-m2",
         vllm_reasoning_parser="minimax_m2_append_think",
         sglang_reasoning_parser="minimax-append-think", reasoning="always",
-        note="MiniMax M2 needs its thinking back with the next message, so "
-             "its parser leaves it in the answer between <think> tags"),
+        note="this model needs what it thought back with the next message, "
+             "so its answers contain it, between <think> tags"),
     AgentRecipe(
         "gemma4", model_types=("gemma4", "gemma4_unified", "gemma4_text"),
         name_aliases=("gemma-4",),
@@ -701,8 +701,8 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_tool_parser="openai", sglang_tool_parser="gpt-oss",
         vllm_reasoning_parser="openai_gptoss",
         sglang_reasoning_parser="gpt-oss", reasoning="always",
-        note="gpt-oss speaks the harmony format; the openai_gptoss parser "
-             "splits its analysis channel into reasoning_content"),
+        note="this model thinks before it answers; the openai_gptoss "
+             "reasoning parser keeps that out of the answer"),
 )
 
 # Unknown families: vLLM's hermes parser is the most common tool format
@@ -712,8 +712,8 @@ RECIPES: tuple[AgentRecipe, ...] = (
 FALLBACK_RECIPE = AgentRecipe(
     "unknown", vllm_tool_parser="hermes", sglang_tool_parser="auto",
     sglang_reasoning_parser="auto", reasoning="always",
-    note="unknown model family: the tool-call format is a guess and is "
-         "unverified until the readiness probe runs")
+    note="Manifold does not know this model's family: how it writes tool "
+         "calls is a guess, and is tried once the server runs")
 
 _NO_CHAT = AgentRecipe("embeddings or scores")      # needs no parser at all (Phase 397)
 
@@ -2008,9 +2008,9 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         lowered_from, context = target, mem["max_safe_context"]
         mem = budget(context, kv_dtype)
         notes.append(
-            f"context lowered from {target} to {context} tokens to fit"
+            f"context lowered from {target:,} to {context:,} tokens to fit"
             if not unmeasured else
-            f"context lowered from {target} to {context} tokens, the most "
+            f"context lowered from {target:,} to {context:,} tokens, the most "
             f"an EMPTY GPU of this kind holds; the other work here may "
             f"leave less")
     # llama.cpp allocates the KV cache of EVERY slot when it starts
@@ -2302,8 +2302,8 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                    "text" if model["template_call_form"] == "nemotron" else ""))
     elif from_template and recipe is FALLBACK_RECIPE:
         warnings.append(
-            "unknown model family: its tool-call parser goes by the form of the calls "
-            "in its chat template, and is unverified until the readiness probe runs")
+            "Manifold does not know this model's family: how it writes tool calls was "
+            "read from its chat template, and is tried once the server runs")
     elif parser_confidence == "fallback":
         warnings.append(FALLBACK_RECIPE.note)
     elif recipe.note:
@@ -2476,8 +2476,8 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         # An "unknown" verdict with a lowered context is a busy box
         # nobody measured: the figure is what the GPU holds EMPTY.
         warnings.append(
-            f"context lowered from {best['context_lowered_from']} to "
-            f"{best['context']} tokens "
+            f"it can read {best['context']:,} tokens at once and not "
+            f"{best['context_lowered_from']:,}, "
             + (f"to fit {best['instance_type']}"
                if best["verdict"] != "unknown" else
                f"on {best['instance_type']}: the most its GPU holds when "
@@ -2494,11 +2494,10 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             referenced.append(cheaper)
             warnings.append(
                 f"{cheaper['instance_type']} "
-                f"(${cheaper['price_usd_per_hour']:.2f}/hr) also "
-                f"{'fits' if cheaper['verdict'] == 'fits' else 'fits tightly'}"
-                f", at "
-                f"{cheaper['context']} tokens of context instead of "
-                f"{best['context']}: pass instance_type to choose it")
+                f"(${cheaper['price_usd_per_hour']:.2f}/hr) is cheaper and "
+                f"{'fits' if cheaper['verdict'] == 'fits' else 'just fits'}: "
+                f"the model can then read {cheaper['context']:,} tokens at "
+                f"once and not {best['context']:,}")
 
     basis_fit = best or {
         "context": target, "port": 8080, "tensor_parallel": 1,

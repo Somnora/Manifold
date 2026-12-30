@@ -250,7 +250,7 @@ def test_an_mla_plan_never_promises_more_context_than_one_rank_holds():
     # tokens, so the context is lowered to that, and the plan says so.
     assert plan["parameters"]["max_context"] == 152576
     assert plan["candidates"][0]["context_lowered_from"] == 163840
-    assert any("context lowered from 163840 to 152576" in w
+    assert any("it can read 152,576 tokens at once and not 163,840, to fit" in w
                for w in plan["warnings"])
 
 
@@ -337,7 +337,7 @@ def test_sglang_on_a_busy_box_is_not_cut_below_what_sglang_would_serve():
     assert plan["parameters"]["max_context"] == 32768
     assert plan["hardware"]["context"] == 32768
     assert plan["candidates"][0]["context_lowered_from"] is None
-    assert not any("context lowered" in w for w in plan["warnings"])
+    assert not any("tokens at once and not" in w for w in plan["warnings"])
 
 
 def test_free_memory_larger_than_the_card_is_not_cut_down_to_look_idle():

@@ -671,7 +671,7 @@ def test_unknown_family_is_a_labelled_fallback_with_a_warning():
                                 [option()])
     assert plan["recipe"]["parser_confidence"] == "fallback"
     assert plan["parameters"]["tool_call_parser"] == "hermes"
-    assert any("fallback" in w or "unknown" in w.lower()
+    assert any("does not know this model's family" in w and "is a guess" in w
                for w in plan["warnings"])
     assert plan["confidence"] in ("medium", "low")
 
@@ -803,8 +803,9 @@ def test_full_context_beats_a_cheaper_machine_that_must_cut_it():
     a10_fit = next(c for c in plan["candidates"]
                    if c["instance_type"] == "gpu_1x_a10")
     assert a10_fit["context_lowered_from"] == 32768
-    assert any("gpu_1x_a10" in w and "pass instance_type" in w
-               for w in plan["warnings"])
+    assert any(w.startswith("gpu_1x_a10 ($1.29/hr) is cheaper and just fits: "
+                            "the model can then read ")
+               and w.endswith(" tokens at once and not 32,768") for w in plan["warnings"])
     # Named in a warning, so shown even past the top-N cut.
     many = [option(f"gpu_1x_h100_{i}", price=3.0 + i / 100)
             for i in range(14)]
@@ -816,7 +817,8 @@ def test_full_context_beats_a_cheaper_machine_that_must_cut_it():
     only = compile_serving_plan(m, PlanRequest(model_id="Qwen/Qwen3-8B"),
                                 [a10], require_fit=False)
     assert only["parameters"]["max_context"] < 32768
-    assert any("context lowered" in w for w in only["warnings"])
+    assert any("tokens at once and not 32,768, to fit gpu_1x_a10" in w
+               for w in only["warnings"])
 
 
 def test_a_type_with_no_capacity_or_blocked_by_policy_is_never_chosen():
@@ -1011,7 +1013,7 @@ def test_a_model_of_an_unknown_family_gets_the_parser_of_its_template(form, vllm
         assert read == form.strip()
         if parser:
             assert (chosen, how) == (parser, "template")
-            assert len(said) == 1 and "goes by the form of the calls" in said[0]
+            assert len(said) == 1 and "was read from its chat template" in said[0]
         else:
             assert how == "none"
             assert len(said) == 1 and "has no parser for the form" in said[0]
@@ -1049,7 +1051,7 @@ def test_llama_cpp_goes_by_the_template_itself():
     gguf = {**meta("bartowski/Qwen_Qwen3-8B-GGUF"), "template_call_form": "nemotron"}
     plan = compile_serving_plan(gguf, PlanRequest(model_id="someone/x-GGUF"), [option()])
     assert plan["engine"] == "llamacpp" and plan["recipe"]["tool_call_parser"] == ""
-    assert not any("parser" in w for w in plan["warnings"])
+    assert not any("tool calls" in w for w in plan["warnings"])
 
 
 @pytest.mark.parametrize("model_id, model_type, vllm", [
