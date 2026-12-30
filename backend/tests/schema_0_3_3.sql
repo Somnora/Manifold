@@ -1,5 +1,5 @@
 -- The tables of a database that Manifold 0.3.3 made (released 2026-12-23): what an
--- update finds on a user's computer. Never changed; tests/test_update_from_0_3_3.py reads it.
+-- update finds on a user's computer. Never changed; tests/test_update_from_before.py reads it.
 CREATE TABLE launches (
     id                  TEXT PRIMARY KEY,
     provider            TEXT NOT NULL DEFAULT 'lambda',

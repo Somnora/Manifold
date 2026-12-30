@@ -25665,3 +25665,14 @@ does not fit "does not match": that is what was found, and not who did it.
 computer. A visible label above each key field as well: the line above it says already what goes
 in.
 
+## 2026-12-30 - Phase 522: the update test starts from every release
+
+`schema_0_3_3.sql` was the only database that the tests updated, and 0.3.5 is out. A table that
+is new in 0.3.5 and gets a column later would pass: in an update from 0.3.3 the whole table is
+new. On a computer with 0.3.5 the column would be missing, and the app would fail there. Nothing
+is missing today; every table and column was compared.
+
+`schema_0_3_5.sql` was made with the code of the tag. Each release leaves one from now on: a test
+fails while the version in `pyproject.toml` has none, and says the command that writes it
+(`tests/write_schema.py`).
+
