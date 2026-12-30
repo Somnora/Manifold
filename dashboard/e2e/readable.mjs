@@ -110,7 +110,7 @@ for (const [name, path, asksFor, ...opened] of [
 }
 
 await visit(page, `${BASE}/history`, "/spend/breakdown");
-const chart = page.getByRole("img", { name: "Spend per bucket" });
+const chart = page.getByRole("img", { name: "Spend over the chosen time" });
 await chart.waitFor();
 for (const width of [1400, 900]) {
   await page.setViewportSize({ width, height: 1000 });

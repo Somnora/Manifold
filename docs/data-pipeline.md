@@ -48,7 +48,8 @@ To replace one file later, open `scripts/` there and use **Upload here**.
 Without a machine it works from the Storage page: name the folder on the
 filesystem there and choose **Upload a folder**. That needs the S3 keys from
 Lambda's console, and Lambda offers them in some regions only. Results come
-back the same way, with **Download** beside each file.
+back the same way, with **Download** beside each file. An agent's `upload_file`
+and `download_file` do the same by themselves when no machine is connected.
 
 If the script needs an API key, upload a `.env` as well, for example into
 `research/`, and name it in the job's `env_file` (`research/.env`). The key is

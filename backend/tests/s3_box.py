@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import re
 import threading
+from datetime import UTC, datetime
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import boto3
 from botocore.config import Config
@@ -87,7 +88,7 @@ class S3Box:
                  parse_qs(address.query, keep_blank_values=True).items()}
         body = http.rfile.read(int(http.headers.get("Content-Length") or 0))
         asked = " ".join([http.command, key, *(
-            f"{name}={query[name]}" for name in ("uploads", "partNumber", "uploadId")
+            f"{name}={query[name]}" for name in ("uploads", "partNumber", "uploadId", "prefix")
             if name in query)])
         self.asked.append(asked)
         if self.gone:
@@ -123,6 +124,8 @@ class S3Box:
         if http.command == "DELETE" and upload:
             del self.uploads[upload]
             return lambda: http.answer(204)
+        if "list-type" in query:
+            return lambda: http.answer(200, self._list(query.get("prefix", "")))
         if key not in self.files:
             return self._no(http, 404, "NoSuchKey")
         return lambda: self._give(http, key)
@@ -133,11 +136,23 @@ class S3Box:
             f"<Error><Code>{code}</Code><Message>no</Message></Error>".encode())
         return lambda: http.answer(status, body)
 
+    def _changed(self, key: str) -> float:
+        return 1_798_000_000 + self.versions[key]
+
+    def _list(self, prefix: str) -> bytes:
+        return ("<ListBucketResult><EncodingType>url</EncodingType>"
+                "<IsTruncated>false</IsTruncated>" + "".join(
+                    f"<Contents><Key>{quote(key)}</Key><Size>{len(self.files[key])}</Size>"
+                    f"<LastModified>{datetime.fromtimestamp(self._changed(key), UTC):%FT%TZ}"
+                    f"</LastModified></Contents>"
+                    for key in sorted(self.files) if key.startswith(prefix))
+                + "</ListBucketResult>").encode()
+
     def _give(self, http, key):
         data, first = self.files[key], 0
         wanted = re.fullmatch(r"bytes=(\d+)-", http.headers.get("Range") or "")
         headers = {"ETag": self._mark(key),
-                   "Last_Modified": formatdate(1_798_000_000 + self.versions[key], usegmt=True)}
+                   "Last_Modified": formatdate(self._changed(key), usegmt=True)}
         if wanted:
             first = int(wanted[1])
             headers["Content_Range"] = f"bytes {first}-{len(data) - 1}/{len(data)}"

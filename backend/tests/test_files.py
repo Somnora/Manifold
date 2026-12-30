@@ -306,10 +306,10 @@ def test_mcp_server_still_structurally_thin():
     # inspect, pydantic: how the tools' descriptions are written.
     # hashlib, shutil, time: upload_file and download_file compare files, look
     # for room and say how long it takes.
-    assert imported <= {"__future__", "asyncio", "hashlib", "inspect", "json",
+    assert imported <= {"__future__", "asyncio", "datetime", "hashlib", "inspect", "json",
                         "os", "shutil", "sys", "tarfile", "time", "typing",
                         "httpx", "importlib.metadata", "mcp.server.fastmcp", "pydantic",
-                        "zlib"}
+                        "urllib.parse", "zlib"}
 
 # -- ranged download (what goes on after a break is in test_downloads.py) ---------
 

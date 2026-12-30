@@ -76,10 +76,10 @@ def test_mcp_server_is_structurally_thin():
     # parameters. hashlib, shutil and time are for upload_file and
     # download_file: is it the same file, does it fit, how long will it take.
     # sys only says where this program is, for how to start the app.
-    allowed = {"__future__", "asyncio", "hashlib", "inspect", "json", "os",
+    allowed = {"__future__", "asyncio", "datetime", "hashlib", "inspect", "json", "os",
                "shutil", "sys", "tarfile", "time", "typing", "httpx",
                "importlib.metadata",
-               "mcp.server.fastmcp", "pydantic", "zlib"}
+               "mcp.server.fastmcp", "pydantic", "urllib.parse", "zlib"}
     assert imported <= allowed, (
         f"MCP server imports beyond the thin-client allowlist: "
         f"{imported - allowed}"

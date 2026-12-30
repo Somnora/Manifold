@@ -25382,3 +25382,23 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - `readable.mjs` read only what is drawn. The choices of a list and the hints that a mouse
   brings up kept "GPU instance" and "loopback port", so it reads those now as well.
 - "Default provider" is "Default cloud" in Settings; the API and the tools keep `provider`.
+
+## 2026-12-30 - Phase 509: an agent needs no machine to fetch a result
+
+- `upload_file` and `download_file` answered "Specify `instance_id`; connected instances:
+  (none)" when no machine was connected. An agent that wanted one result of yesterday had to
+  launch a GPU for it, wait for a quarter of an hour and pay. They now go to the filesystem
+  itself, over the routes of Phase 507.
+- **It is the same tool and not a new one**: what an agent wants is the file, and a list of
+  two ways would have to be read in every session. The definitions have not grown.
+- Nobody guesses where a file belongs. A relative path counts when there is one filesystem;
+  with several the answer names them. A path on a machine's own disk says that a machine has
+  to run. Without the S3 keys the answer says that, with the way to get them.
+- A transfer that goes on between two calls keeps its way when a machine is connected
+  meanwhile (`_without_machine`). Otherwise the second call would send the file twice.
+- What is less than on a machine is said in the answer: the size is compared and not the
+  SHA-256, links are left out, and nothing is marked as executable. What broke off begins
+  again; Manifold itself has tried for five minutes by then.
+- A file here counts as the same when its size and time are those of the filesystem, as in a
+  folder that comes from a machine (Phase 177), so a file that was fetched has that time.
+- An agent session of Manifold's own does not have these tools; it works in its folder.

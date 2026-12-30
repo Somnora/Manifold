@@ -35,7 +35,9 @@ import sys
 import tarfile
 import time
 import zlib
+from datetime import datetime
 from typing import Annotated, Any, Callable
+from urllib.parse import quote
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -2129,11 +2131,31 @@ async def list_persistent_files(
     return _listing_in_short(result, "files")
 
 
-async def _pick_instance(instance_id: str | None, tool: str, note: str,
-                         args: dict) -> str | dict:
-    """Use the given instance, or auto-select when exactly one is connected."""
+# Stands in the place of an instance's id when none is connected: a filesystem,
+# whose files Lambda hands out and takes without a machine (Phase 509).
+NO_MACHINE = "filesystem "
+# Such a transfer that goes on, by the remote_path that was asked for. A machine
+# that is connected meanwhile does not make another one of it.
+_without_machine: dict[str, tuple[str, str]] = {}
+
+
+def _goes_without_machine(path: str, place: tuple[str, str], task: asyncio.Task) -> None:
+    _without_machine[path] = place
+    task.add_done_callback(lambda _task: _without_machine.pop(path, None))
+
+
+def _filesystem_of(target: str) -> str | None:
+    return target.removeprefix(NO_MACHINE) if target.startswith(NO_MACHINE) else None
+
+
+async def _pick_place(instance_id: str | None, path: str, tool: str, note: str,
+                      args: dict) -> tuple[str, str] | dict:
+    """Where a file goes to or comes from: (instance, path there). Without an
+    id it is the one connected instance, and with none the filesystem itself."""
     if instance_id:
-        return instance_id
+        return instance_id, path
+    if path in _without_machine:
+        return _without_machine[path]
     listing = await _call(tool, "GET", "/instances", note="", args={})
     if listing.get("error"):
         # An unreachable backend must surface as exactly that - reporting
@@ -2142,12 +2164,80 @@ async def _pick_instance(instance_id: str | None, tool: str, note: str,
         return listing
     connected = [i["id"] for i in listing.get("instances", [])
                  if i.get("connection_state") == "connected"]
-    if len(connected) != 1:
-        result = {"error": f"Specify `instance_id`; connected instances: "
-                           f"{', '.join(connected) or '(none)'}"}
-        await _audit(tool, args, note, result["error"])
-        return result
-    return connected[0]
+    if len(connected) == 1:
+        return connected[0], path
+    if connected:
+        found = f"Specify `instance_id`; connected instances: {', '.join(connected)}"
+    else:
+        found = await _on_a_filesystem(path, tool)
+        if isinstance(found, tuple):
+            return found
+        others = ", ".join(i["id"] for i in listing.get("instances", []))
+        found = (f"No instance is connected"
+                 f"{f' (there, but not connected: {others})' if others else ''}. {found}")
+    await _audit(tool, args, note, found)
+    return {"error": found}
+
+
+async def _on_a_filesystem(path: str, tool: str) -> tuple[str, str] | str:
+    """The place of a path that is not on an instance's own disk, or why it has none."""
+    if path.startswith("/lambda/nfs/"):
+        name, _, key = path.removeprefix("/lambda/nfs/").partition("/")
+        return NO_MACHINE + name, key.lstrip("/")
+    if path.startswith(("/", "~")):
+        return f"{path} is on an instance's own disk, so one has to run for it."
+    listing = await _call(tool, "GET", "/filesystems", note="")
+    if listing.get("error"):
+        return listing["error"]
+    names = [f["name"] for f in listing.get("filesystems", [])]
+    if len(names) == 1:
+        return NO_MACHINE + names[0], path
+    return (f"Say which filesystem is meant, with remote_path=/lambda/nfs/<name>/{path}: "
+            f"{', '.join(names)}" if names else "And there is no filesystem.")
+
+
+async def _stored(filesystem: str, prefix: str) -> dict:
+    """The files of a filesystem whose path begins so, without a machine."""
+    try:
+        resp = await _http().get(
+            "/storage/files", params={"filesystem": filesystem, "prefix": prefix},
+            timeout=httpx.Timeout(None, connect=10.0))
+    except httpx.HTTPError as exc:
+        raise _FileStopped(_broke_off("the files could not be listed", exc), final=True)
+    if resp.status_code >= 400:
+        raise _FileStopped(
+            f"No instance is connected, so this goes through Lambda's S3 file "
+            f"access. {_error_text(resp, resp.content)}", final=True)
+    return resp.json()
+
+
+async def _stored_tree(filesystem: str, path: str) -> dict:
+    """What `_tree` says, of a filesystem without a machine."""
+    key = path.strip("/")
+    # Its own name is the first of all that begin with it.
+    for file in (await _stored(filesystem, key))["files"][:1] if key else []:
+        if file["key"] == key:
+            return {"kind": "file", "size": file["size_bytes"],
+                    "modified": _seconds_of(file["last_modified"])}
+    prefix = f"{key}/" if key else ""
+    found = await _stored(filesystem, prefix)
+    if not found["files"]:
+        raise _FileStopped(f"there is no {key or 'file'} on {filesystem}", final=True)
+    if "only_first" in found:
+        raise _FileStopped(f"{path} has more than {found['only_first']:,} files. Download "
+                           f"the folders in it one by one", final=True)
+    return {"kind": "folder", "links": [], "left_out": [], "files": [
+        [file["key"].removeprefix(prefix), file["size_bytes"],
+         _seconds_of(file["last_modified"])]
+        for file in found["files"] if not file["key"].endswith("/")]}
+
+
+def _seconds_of(moment: str) -> int:
+    return int(datetime.fromisoformat(moment).timestamp())
+
+
+def _stored_url(key: str) -> str:
+    return f"/storage/files/{quote(key)}"
 
 
 # upload_file and download_file answer this long before their client gives up:
@@ -2253,6 +2343,17 @@ class _Folder:
             self.content += info.size
         self.version.append((name, now.st_size, now.st_mtime_ns, info.linkname))
         self.parts.append((info.tobuf(), file, info.size))
+
+    def one_by_one(self) -> list[tuple[str, str, int]]:
+        """(name, path here, size) of each file, for a place where nobody unpacks
+        an archive. Links have no place there and are left out."""
+        single = []
+        for (name, *_rest, link), (_header, file, size) in zip(self.version, self.parts):
+            if link:
+                self.left_out.append(name)
+            elif not os.path.isdir(file):
+                single.append((name, file, size))
+        return single
 
     def _stays_inside(self, link: str) -> bool:
         target = os.readlink(link)
@@ -2383,6 +2484,7 @@ class _Upload:
     # Folders that arrived after a call had answered "not yet", for the call
     # that comes to ask. A file is looked at on the instance instead.
     arrived_since: dict[tuple[str, str], "_Upload"] = {}
+    files_are_compared = True
 
     def __init__(self, target: str, path: str, source: "_File | _Folder"):
         self.key = (target, path)
@@ -2400,7 +2502,8 @@ class _Upload:
     async def _run(self) -> dict:
         try:
             result = await self._until_there()
-            if self.asked_again and isinstance(self.source, _Folder):
+            if self.asked_again and not (
+                    self.files_are_compared and isinstance(self.source, _File)):
                 self.arrived_since[self.key] = self
                 self.ended = time.monotonic()
             return result
@@ -2498,6 +2601,60 @@ class _Upload:
         return result
 
 
+class _StoredUpload(_Upload):
+    """The same to a filesystem without a machine (Phase 509). Manifold hands
+    each file on in parts and tries again by itself when Lambda is away, so a
+    failure here is one that stays."""
+
+    files_are_compared = False
+
+    def __init__(self, target: str, path: str, source: "_File | _Folder"):
+        super().__init__(target, path, source)
+        if isinstance(source, _Folder):
+            self.total = source.content
+
+    async def _send(self) -> dict:
+        target, path = self.key
+        filesystem = _filesystem_of(target)
+        single = ([(f"{path}/{name}".lstrip("/"), file, size)
+                   for name, file, size in self.source.one_by_one()]
+                  if isinstance(self.source, _Folder) else
+                  [(path, self.local_path, self.total)])
+        # Whatever is wrong with the access is said before anything is sent.
+        try:
+            await _stored(filesystem, path)
+        except _FileStopped as exc:
+            raise _FileStopped(str(exc))        # `final` has another meaning here
+        for done, (key, file, size) in enumerate(single):
+            try:
+                resp = await _http().put(
+                    _stored_url(key), content=self._blocks_of(file),
+                    params={"filesystem": filesystem, "total": size, "replace": True},
+                    timeout=httpx.Timeout(None, connect=10.0))
+                problem = (_error_text(resp, resp.content)
+                           if resp.status_code >= 400 else "")
+            except httpx.HTTPError as exc:
+                problem = _broke_off("upload failed", exc)
+            except OSError as exc:
+                problem = f"cannot read {file}: {exc}"
+            if problem:
+                raise _FileStopped(problem + (
+                    f" ({done} of {len(single)} files are there)" if done else ""))
+        answer = {"path": f"/lambda/nfs/{filesystem}/{path}", "bytes": self.total,
+                  "complete": True, "unpacked": True}
+        if isinstance(self.source, _Folder):
+            answer = self._folder_answer(answer)
+        answer.pop("unpacked", None)
+        return answer | {"detail": "Sent without an instance: the size was compared and not "
+                                   "the SHA-256, and no file is marked as executable."}
+
+    async def _blocks_of(self, file: str):
+        blocks = _File(file).blocks()
+        while block := await asyncio.to_thread(next, blocks, b""):
+            yield block
+            self.sent += len(block)
+
+
 def _goes_on(tool: str, came: int, left: int, began: float) -> str:
     rate = came / max(time.monotonic() - began, 1)
     how_long = (f"About {max(1, round(left / rate / 60))} min left at this "
@@ -2555,8 +2712,8 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
                       note: str = "") -> dict:
     """Upload a file or a whole folder of any size from THIS machine to an
     instance. remote_path ending in '/' keeps the name; a relative path is on
-    the persistent filesystem. Without instance_id, the one connected instance
-    is used.
+    the persistent filesystem. Without instance_id: the one connected instance,
+    or with none the filesystem itself (needs Lambda's S3 keys).
 
     A folder is ONE call, not one for each file. It is merged into
     remote_path. `left_out` names what was not sent (.git, node_modules,
@@ -2568,8 +2725,8 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
     SAME arguments to wait. What broke off goes on where it stopped.
     stop=true gives an upload up and removes what had arrived.
 
-    REFUSED (409) while the persistent filesystem is not mounted: nothing is
-    uploaded then; wait for the launch to go active and retry."""
+    REFUSED (409) while the filesystem is not mounted: wait for the launch to
+    go active and retry."""
     args = {"local_path": local_path, "remote_path": remote_path,
             "instance_id": instance_id}
     try:
@@ -2581,13 +2738,14 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
                   if isinstance(exc, FileNotFoundError) else str(exc)}
         await _audit("upload_file", args, note, result["error"])
         return result
-    target = await _pick_instance(instance_id, "upload_file", note, args)
-    if isinstance(target, dict):
-        return target
-    path = remote_path
-    if path.endswith("/"):
+    picked = await _pick_place(instance_id, remote_path, "upload_file", note, args)
+    if isinstance(picked, dict):
+        return picked
+    target, path = picked
+    stored = _filesystem_of(target) is not None
+    if remote_path.endswith("/"):
         path += os.path.basename(os.path.abspath(local_path))
-    if isinstance(source, _Folder):
+    if isinstance(source, _Folder) and not stored:
         path += "/.manifold-upload.tar"
     upload = _Upload.running.get((target, path))
     since = _Upload.arrived_since.pop((target, path), None)
@@ -2609,7 +2767,8 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
             upload = None
     if stop:
         try:
-            left = (await _upload_request((target, path), "DELETE"))["removed"]
+            left = not stored and (
+                await _upload_request((target, path), "DELETE"))["removed"]
             result = ({"stopped": True} if upload or left else
                       {"error": f"no upload to {path} is running, and nothing "
                                 f"of one is left there"})
@@ -2618,7 +2777,9 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
                                f"as {path}.part."}
         await _audit("upload_file", args, note, result.get("error", "stopped"))
         return result
-    upload = upload or _Upload(target, path, source)
+    upload = upload or (_StoredUpload if stored else _Upload)(target, path, source)
+    if stored:
+        _goes_without_machine(remote_path, picked, upload.task)
     await asyncio.wait({upload.task}, timeout=_call_seconds() - FILE_MARGIN_SECONDS)
     if not upload.task.done():
         upload.asked_again = True
@@ -2880,6 +3041,56 @@ class _Download:
         return result
 
 
+class _StoredFile(_Download):
+    """The same from a filesystem without a machine (Phase 509). Manifold goes on
+    by itself after a break and never mixes two versions of a file, so all of it
+    is asked for at once. `there`: its size and time, when they are known."""
+
+    def __init__(self, target: str, path: str, local_path: str, there: dict | None = None):
+        super().__init__(target, path, local_path)
+        self.there = there
+
+    async def _is_here(self) -> bool:
+        if self.there is None or not os.path.isfile(self.local_path):
+            return False
+        here = os.stat(self.local_path)
+        self.arrived = here.st_size
+        return (here.st_size, int(here.st_mtime)) == (
+            self.there["size"], self.there["modified"])
+
+    async def _get(self, **params) -> None:
+        if params:              # whether it is still that file: Manifold looked
+            return
+        target, key = self.source
+        self.found = self.arrived = 0
+        self.began = time.monotonic()
+        if os.path.exists(self.part):
+            os.remove(self.part)
+        try:
+            async with _http().stream(
+                    "GET", _stored_url(key), params={"filesystem": _filesystem_of(target)},
+                    timeout=httpx.Timeout(None, connect=10.0)) as resp:
+                if resp.status_code >= 400:
+                    raise _FileStopped(_error_text(resp, await resp.aread()), final=True)
+                self.total = int(resp.headers["Content-Length"])
+                await self._write(resp)
+        except httpx.HTTPError as exc:
+            self.arrived = 0
+            if os.path.exists(self.part):
+                os.remove(self.part)
+            raise _FileStopped(_broke_off("download interrupted", exc), final=True)
+        if not self.total:
+            open(self.part, "wb").close()
+        if self.there:
+            os.utime(self.part, (self.there["modified"],) * 2)
+
+
+def _one_file(target: str, path: str, place: str, there: dict | None = None) -> _Download:
+    if _filesystem_of(target) is None:
+        return _Download(target, path, place)
+    return _StoredFile(target, path.lstrip("/"), place, there)
+
+
 class _FolderDownload:
     """A folder on its way from an instance (Phase 177). Small files come
     together in archives, a large one as a download of its own. Each gets its
@@ -2945,11 +3156,13 @@ class _FolderDownload:
         links = [[name, 0, 0] for name in tree["links"]
                  if self._is_inside(name) and name not in self.refused
                  and not os.path.lexists(os.path.join(self.local_path, name))]
-        small = [file for file in missing if file[1] <= FOLDER_ARCHIVE_BYTES]
+        # Without a machine nobody makes an archive.
+        most = FOLDER_ARCHIVE_BYTES if _filesystem_of(self.source[0]) is None else -1
+        small = [file for file in missing if file[1] <= most]
         for some in _by_size(small + links):
             await self._fetch_archive(some)
         for name, size, modified in missing:
-            if size > FOLDER_ARCHIVE_BYTES:
+            if size > most:
                 await self._fetch_large(name, size, modified)
 
     def _compare(self, tree: dict) -> dict[str, list]:
@@ -3017,7 +3230,7 @@ class _FolderDownload:
         target, path = self.source
         place = os.path.join(self.local_path, name)
         os.makedirs(os.path.dirname(place), exist_ok=True)
-        self.large = large = _Download(target, f"{path.rstrip('/')}/{name}", place)
+        self.large = large = _one_file(target, f"{path.rstrip('/')}/{name}", place)
         try:
             await asyncio.wait({large.task})
         finally:
@@ -3158,6 +3371,8 @@ async def _tree(target: str, path: str, **params) -> dict:
     """What is below a folder on the instance; with `check` only whether it is
     one. {"kind": "file"} when it is not, or when an app from before Phase 177
     does not know the question."""
+    if (filesystem := _filesystem_of(target)) is not None:
+        return await _stored_tree(filesystem, path)
     try:
         resp = await _http().get(f"/instances/{target}/files/tree",
                                  params={"path": path, **params},
@@ -3190,7 +3405,7 @@ async def download_file(remote_path: str, local_path: str,
     """Download a file or a whole folder (ONE call) of any size from an
     instance to THIS machine. A relative remote_path is on the persistent
     filesystem. With '/' at the end of local_path it keeps its name. Without
-    instance_id, the one connected instance is used.
+    instance_id: as for upload_file.
 
     Of a folder only what is new is sent. `kept_newer_here`: not replaced.
 
@@ -3206,17 +3421,18 @@ async def download_file(remote_path: str, local_path: str,
     folder_place = inside if into else place
     if stop:
         return await _stop_download(file_place, folder_place, args, note)
-    target = await _pick_instance(instance_id, "download_file", note, args)
-    if isinstance(target, dict):
-        return target
-    kind = None
+    picked = await _pick_place(instance_id, remote_path, "download_file", note, args)
+    if isinstance(picked, dict):
+        return picked
+    target, path = picked
+    tree = None
     try:
         # Asked again after each wait: another call may have begun it.
         while (download := _Download.running.get(folder_place)
-               or _Download.running.get(file_place)) or kind is None:
+               or _Download.running.get(file_place)) or tree is None:
             if download is None:
-                kind = (await _tree(target, remote_path, check=True))["kind"]
-            elif download.source == (target, remote_path):
+                tree = await _tree(target, path, check=True)
+            elif download.source == picked:
                 break
             else:
                 download.task.cancel()
@@ -3224,9 +3440,11 @@ async def download_file(remote_path: str, local_path: str,
         if download is None:
             os.makedirs(os.path.dirname(file_place), exist_ok=True)
             download = (
-                _FolderDownload(target, remote_path, folder_place)
-                if kind == "folder" else
-                _Download(target, remote_path, file_place))
+                _FolderDownload(target, path, folder_place)
+                if tree["kind"] == "folder" else
+                _one_file(target, path, file_place, tree))
+            if _filesystem_of(target) is not None:
+                _goes_without_machine(remote_path, picked, download.task)
     except (OSError, _FileStopped) as exc:
         result = {"error": f"cannot write {file_place}: {exc}"
                   if isinstance(exc, OSError) else str(exc)}

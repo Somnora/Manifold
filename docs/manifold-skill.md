@@ -133,7 +133,9 @@ from the idle sweep.
 persistent filesystem) and `download_file` brings results back. A folder is
 ONE call, both ways. Both take any size and make sure that it arrived: never
 pack, split or check it. A large one answers `complete: false` and goes on by
-itself: the same call again waits.
+itself: the same call again waits. With no instance connected both reach the
+persistent filesystem itself, if Manifold has Lambda's S3 keys: never launch
+one only to fetch a result before you tried.
 `list_persistent_files` lists what is there whenever an instance mounting
 the filesystem is connected, no S3 keys needed.
 
