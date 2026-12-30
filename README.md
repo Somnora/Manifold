@@ -265,7 +265,7 @@ starts from a terminal, where Ctrl+C ends it:
 ```bash
 cd backend
 uv sync
-uv run pytest          # 10,700+ tests, all against mocks; no live spend
+uv run pytest          # 13,300+ tests, all against mocks; no live spend
 ```
 
 Hard rules: no live spend in tests, all guards live in the backend, clients
