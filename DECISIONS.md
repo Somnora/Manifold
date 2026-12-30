@@ -25113,4 +25113,22 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   line and a restart of Manifold, and a half file never has the name of a whole one.
 - The demo has a folder beside its own database, and its one file says that it is no
   real result.
-- **Not done:** `run_job` of agents, a run that is replayed, cluster groups.
+- **Not done:** a run that is replayed, cluster groups. Agents: Phase 493.
+
+## 2026-12-30 - Phase 493: an agent's job brings files and gives results back
+
+- In December agents made 373 uploads and 148 downloads, and each needed a machine
+  that runs. For a job with a machine of its own that is a machine too many.
+- **What:** `files` of `run_job` is `{place on the filesystem: path here}`, a file or a
+  whole folder, and `copy_results` is what Phase 492 does. Both use the routes that
+  the pages use; no rule is in the bridge.
+- **One call, or two.** A client gives up on a call after a minute. When the files are
+  not all sent by then, the answer says that nothing is queued yet, and the same call
+  waits for them. It never queues the job behind the agent's back: it would be queued
+  twice when the agent asks again.
+- **The same file is sent once** while Manifold keeps it. That also keeps a repeated
+  call the same request, so the job is not queued twice (Phase 426). Manifold deletes
+  a file with its job; it then says so, and the bridge sends it again by itself.
+- **Room for the words:** the everyday tools may take 32,000 letters, and 17 were left.
+  The texts of the two tools for research keys lost explanations, not rules.
+- **Not done:** `run_job` of Autopilot, of the chat and of agent sessions.

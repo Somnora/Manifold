@@ -1211,20 +1211,15 @@ async def list_research_keys(note: str = "") -> dict:
 @mcp.tool()
 async def get_research_key(name: str, purpose: str, note: str = "") -> dict:
     """Fetch ONE research-key value from the vault. `purpose` is required
-    and lands in the audit log with your identity - say what the key is
-    about to be used for.
+    and lands in the audit log: say what the key is about to be used for.
 
     HANDLE THE VALUE LIKE THE SECRET IT IS: use it, never re-print it.
     Do not echo it into chat, write it into files or code, or put it on a
-    command line that gets logged - pass it to subprocesses via an
-    environment variable. It will exist in your context; that is the
-    accepted cost of the handout model, and it is the only place it
-    should exist.
+    command line that gets logged: pass it to subprocesses via an
+    environment variable.
 
-    This tool can only return keys the user deposited in the research
-    vault. Manifold's own credentials (the Lambda key, its API token)
-    live in a different file this tool structurally cannot read - asking
-    for them is a 404, so do not try."""
+    Only keys that the user deposited are there. Manifold's own credentials
+    are not (a 404), so do not try."""
     if not purpose.strip():
         return {"error": "purpose is required: say what this key is for. "
                          "It lands in the audit log the user reviews."}
@@ -1238,15 +1233,13 @@ async def get_research_key(name: str, purpose: str, note: str = "") -> dict:
 @mcp.tool()
 async def set_research_key(name: str, value: str, purpose: str = "",
                            note: str = "") -> dict:
-    """Deposit or rotate a research key in the shared vault, so the next
-    agent (any CLI, any model) finds it instead of asking the user again.
-    Names are lowercase snake_case ("congress_gov", "youtube"). Rotating
-    is just setting the same name again; provenance is recorded.
+    """Deposit a research key in the shared vault, so the next agent finds it
+    instead of asking the user again. Names are lowercase snake_case
+    ("congress_gov"); the same name again replaces the value.
 
-    Deposit keys the USER gave you for research APIs. Do not deposit
-    Manifold's own credentials or LLM provider keys - those have their
-    own homes. There is deliberately no delete tool: agents rotate by
-    overwriting, and removal is a human action in Settings."""
+    Only keys the USER gave you for research APIs, never Manifold's own
+    credentials or LLM provider keys. Removing one is a human action in
+    Settings."""
     return await _call(
         "set_research_key", "PUT", f"/research-keys/{name}",
         note=note,
@@ -1379,7 +1372,8 @@ async def run_job(template: str, parameters: dict, note: str = "",
                   input_artifacts: list[dict] | None = None,
                   auto_manage: bool = False, instance_type: str = "",
                   region: str = "", filesystem: str = "",
-                  provider: str = "") -> dict:
+                  provider: str = "", files: dict[str, str] | None = None,
+                  copy_results: bool = False) -> dict:
     """Enqueue a job from a template; its parameters are checked at once. It
     runs on target_instance_id, or else on the first free instance (never a
     cluster's node). get_job_status says why it is still queued.
@@ -1387,6 +1381,11 @@ async def run_job(template: str, parameters: dict, note: str = "",
     auto_manage=true launches a GPU only for this job, saves its files and
     terminates it. Copy instance_type, region, filesystem and provider from
     a target of list_launch_options with a filesystem.
+
+    files: what it reads from THIS machine, as {"scripts/a.py": "/local/a.py"}:
+    the place on its filesystem, and a file or folder here. No instance has
+    to run for that. copy_results=true copies what it wrote to the computer
+    of Manifold when it succeeded (`results` in get_job_status).
 
     depends_on: ids of earlier jobs. It waits until ALL succeed and is
     'skipped' if one fails. No servers: they never exit; a job that asks
@@ -1406,13 +1405,40 @@ async def run_job(template: str, parameters: dict, note: str = "",
         body["code_revision"] = code_revision
     if input_artifacts:
         body["input_artifacts"] = input_artifacts
-    return await _call(
-        "run_job", "POST", "/tasks",
-        note=note, args={"template": template, "parameters": parameters,
-                         **{k: body[k] for k in ("target_instance_id", "depends_on", "stop_server", *machine)
-                            if k in body}},
-        body=body,
-    )
+    if copy_results:
+        body["copy_results"] = True
+    args = {"template": template, "parameters": parameters,
+            **{k: body[k] for k in ("target_instance_id", "depends_on", "stop_server",
+                                    *machine, "copy_results") if k in body},
+            **({"files": files} if files else {})}
+    if not files:
+        return await _call("run_job", "POST", "/tasks", note=note, args=args, body=body)
+    try:
+        coming = await asyncio.to_thread(_job_files, files)
+    except (OSError, _FileStopped) as exc:
+        result = {"error": f"Nothing was queued: {exc}"}
+        await _audit("run_job", args, note, result["error"])
+        return result
+    for again in (False, True):
+        kept = await _keep(coming, _call_seconds() - FILE_MARGIN_SECONDS)
+        if "ids" not in kept:
+            await _audit("run_job", args, note, kept.get("error", "its files are being sent"))
+            return kept
+        answer = await _call(
+            "run_job", "POST", "/tasks", note=note, args=args,
+            body={**body, "files": [
+                {"id": kept["ids"][file], "path": file,
+                 **({"folder": True} if isinstance(source, _Folder) else {})}
+                for file, source in coming.items()]})
+        # Manifold deletes them with the job that they came for.
+        if again or "is not kept here (any more)" not in answer.get("error", ""):
+            break
+        _forget_kept(coming)
+    left_out = [f"{file}/{name}" for file, source in coming.items()
+                if isinstance(source, _Folder) for name in source.left_out]
+    if left_out and "error" not in answer:
+        answer["left_out"] = left_out[:20]
+    return answer
 
 
 # What plan_model_deployment leaves out of each ranked machine, and what it
@@ -2606,6 +2632,93 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
                                      os.path.abspath(local_path))):
         result = {**result, "hint": hint}
     return result
+
+
+class _Kept:
+    """A file or folder on its way to Manifold, which keeps it for a job (Phase
+    493). It goes on between the calls of run_job, and the same one that is
+    asked for again is not sent again."""
+
+    known: dict[str, "_Kept"] = {}
+
+    def __init__(self, source: "_File | _Folder"):
+        self.source = source
+        self.sent = 0
+        self.began = time.monotonic()
+        self.task = asyncio.create_task(self._send())
+
+    async def _send(self) -> dict:
+        """{"id": ...}, or {"error": ...}"""
+        try:
+            resp = await _http().request(
+                "POST", "/job-files", content=self._bytes(),
+                params={"total": self.source.total},
+                timeout=httpx.Timeout(None, connect=10.0))
+            answer = resp.json()
+        except httpx.HTTPError as exc:
+            return {"error": _broke_off(f"{self.source.local_path} was not sent", exc)}
+        except (OSError, _FileStopped) as exc:
+            return {"error": f"cannot read {self.source.local_path}: {exc}"}
+        except ValueError:
+            answer = {}
+        if resp.status_code != 201 or "id" not in answer:
+            return {"error": str(answer.get("detail") or (
+                "the running Manifold app is older than this tool; restart or "
+                "update it" if resp.status_code in (404, 405) else
+                f"HTTP {resp.status_code}"))}
+        return {"id": answer["id"]}
+
+    async def _bytes(self):
+        blocks = self.source.blocks()
+        while block := await asyncio.to_thread(next, blocks, b""):
+            yield block
+            self.sent += len(block)
+
+
+def _job_files(files: dict[str, str]) -> "dict[str, _File | _Folder]":
+    """What goes to which place on the filesystem of a job."""
+    coming = {}
+    for file, local_path in files.items():
+        if file.endswith("/"):          # into that folder, with its own name
+            file += os.path.basename(os.path.abspath(local_path))
+        source = _source(local_path)
+        if isinstance(source, _Folder) and not source.parts:
+            raise _FileStopped(f"there is nothing to send in {local_path}")
+        if file in coming:
+            raise _FileStopped(f"two files are for {file}")
+        coming[file] = source
+    return coming
+
+
+async def _keep(coming: "dict[str, _File | _Folder]", seconds: float) -> dict:
+    """{"ids": ...} when Manifold has them all. Until then what run_job answers."""
+    sending = {}
+    for file, source in coming.items():
+        path = os.path.abspath(source.local_path)
+        one = _Kept.known.get(path)
+        if one is None or one.source.version != source.version or (
+                one.task.done() and "error" in one.task.result()):
+            if one is not None:
+                one.task.cancel()
+            one = _Kept.known[path] = _Kept(source)
+        sending[file] = one
+    await asyncio.wait({one.task for one in sending.values()}, timeout=seconds)
+    done = {file: one.task.result() for file, one in sending.items() if one.task.done()}
+    if problems := [answer["error"] for answer in done.values() if "error" in answer]:
+        return {"error": f"Nothing was queued: {problems[0]}"}
+    if len(done) == len(sending):
+        return {"ids": {file: answer["id"] for file, answer in done.items()}}
+    every = list({id(one): one for one in sending.values()}.values())
+    sent, total = sum(one.sent for one in every), sum(one.source.total for one in every)
+    return {"queued": False, "bytes_sent": sent, "total_bytes": total,
+            "detail": "NOTHING IS QUEUED YET: its files are still being sent. "
+                      + _goes_on("run_job", sent, total - sent,
+                                 min(one.began for one in every))}
+
+
+def _forget_kept(coming: "dict[str, _File | _Folder]") -> None:
+    for source in coming.values():
+        _Kept.known.pop(os.path.abspath(source.local_path), None)
 
 
 def _upload_audit(result: dict) -> str:

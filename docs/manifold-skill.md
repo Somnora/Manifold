@@ -357,6 +357,14 @@ after a live test, and a cluster of more nodes is refused until then.
   (`waiting_reason` in `get_job_status`). For several jobs in a row, or one
   that you will have to try more than once, launch a box yourself: each
   boot is paid. Servers are refused; use `deploy_model`.
+- Bring the script and the data with the job, and get the results back, without
+  an instance to upload to or download from:
+  `run_job("script-run", {"script": "a.py"}, files={"scripts/a.py":
+  "/local/a.py", "datasets/mine": "/local/folder"}, copy_results=true, ...)`.
+  A name that is taken there is moved aside, never written over. When the job
+  succeeded, `results` of `get_job_status` names the folder on the user's
+  computer (5 GB and 15 minutes at most, the smallest files first; `left` is
+  what stayed on the filesystem). Tell the user where it is.
 - `run_job` with `script-run` for one-off scripts, or `save_template` to
   turn a proven workflow into a reusable recipe with parameters.
 - Chain jobs with `depends_on`: pass earlier task ids and the job waits

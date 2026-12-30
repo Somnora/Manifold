@@ -124,7 +124,7 @@ everything on `/data` survives.
 
 ## Doing it all from an agent
 
-Every step above is also an MCP tool call (`upload_file`, `run_job`,
-`get_job_status`, `download_file`), so "scrape Texas candidates and give
+Every step above is also an MCP tool call (`upload_file`, `run_job` with its
+`files` and `copy_results`, `get_job_status`, `download_file`), so "scrape Texas candidates and give
 me synthesized points" is something an agent can do end to end through
 the same guarded backend.
