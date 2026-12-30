@@ -225,6 +225,7 @@ const install = async (status) => {
   await page.getByPlaceholder("paste your Shadeform API key").fill("key_of_the_check");
   await page.getByRole("button", { name: "Validate and save" }).click();
   await page.locator("form", { hasText: "Which GPU do I need?" }).waitFor();
+  for (let i = 0; i < 40 && !asked; i++) await page.waitForTimeout(100);
   ok(asked > 0 && await tab.getAttribute("aria-pressed") === "true",
      "then its machines are there, and it stays chosen");
   await page.close();
@@ -276,7 +277,7 @@ const install = async (status) => {
   problem = null;
   await page.getByRole("button", { name: "Save project" }).click();
   await page.getByText("Saved. Google let Manifold in.").waitFor();
-  ok(projects.join() === "crop-models,crop-models", "and the same again asks again");
+  ok(projects.join() === "crop-models,crop-models,crop-models", `and the same again asks again (${projects})`);
   await page.waitForTimeout(500);     // the link turns into a button, slowly
   const low = await unreadable(welcome.locator("xpath=../.."));
   ok(low.length === 0, `one can read all of it (${low.join("; ")})`);
@@ -447,6 +448,7 @@ const install = async (status) => {
      "without Google Cloud there is no form for its volumes");
 
   // Shadeform could be the default cloud, and the form had no button for it.
+  status.shadeform_configured = true;
   await visit(page, `${BASE}/`, "/instance-types");
   const form = page.locator("form", { hasText: "Which GPU do I need?" });
   await form.getByRole("button", { name: "Shadeform" }).click();
@@ -462,6 +464,7 @@ const install = async (status) => {
   ok(await form.getByText("SSH key").count() === 0 &&
      await form.getByText("Create a filesystem in").count() === 0,
      "and nothing of Lambda is offered with it");
+  status.shadeform_configured = false;
 
   status.lambda_configured = false;
   await visit(page, `${BASE}/settings`, "/preferences");

@@ -185,7 +185,7 @@ parameters:
   - name: extra_args
     type: string
     default: ""
-    description: More options for vLLM with spaces between them, e.g. "--max-num-seqs 8 --gpu-memory-utilization 0.90". Only those on this template's list are taken.
+    description: Extra settings for vLLM with spaces between them, e.g. "--max-num-seqs 8 --gpu-memory-utilization 0.90". Only those on this template's list are taken.
     arg_allowlist:
       - --enable-chunked-prefill
       - --block-size

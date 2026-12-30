@@ -186,7 +186,7 @@ parameters:
   - name: extra_args
     type: string
     default: ""
-    description: More options for SGLang with spaces between them. Only those on this template's list are taken.
+    description: Extra settings for SGLang with spaces between them. Only those on this template's list are taken.
     arg_allowlist:
       - --max-running-requests
       - --max-total-tokens
