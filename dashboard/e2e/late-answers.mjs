@@ -127,7 +127,7 @@ async function smallWorld(page) {
   await answer(`${BASE}/filesystems`,
     { filesystems: [disk("two", "r2"), disk("also-two", "r2"), disk("three", "r3")] });
   await answer(`${BASE}/volumes`, { price_basis: "", volumes: [{
-    name: "vol", zone: "x2-a", size_gb: 10, status: "READY", attached_to: [], mount_point: "/data",
+    name: "vol", zone: "x2-a", size_gb: 10, status: "READY", attached_to: [], used_by: [], mount_point: "/data",
     list_price_usd_per_month: 1, known_to_manifold: true, formatted_at: "2026-12-01T00:00:00+00:00",
   }] });
 }
@@ -478,7 +478,7 @@ async function modelOnAVolume() {
   const page = await newPage();
   const sent = [];
   const volume = (name, zone, more = {}) => ({
-    name, zone, size_gb: 100, status: "READY", attached_to: [], mount_point: "/data",
+    name, zone, size_gb: 100, status: "READY", attached_to: [], used_by: [], mount_point: "/data",
     list_price_usd_per_month: 10, known_to_manifold: true, ...more });
   const machine = { kind: "launch", provider: "gcp", instance_type: "eight", verdict: "fits",
     price_usd_per_hour: 3, price_basis_region: "us-x1", regions_with_capacity: [],
@@ -494,7 +494,7 @@ async function modelOnAVolume() {
   await page.route(`${BASE}/volumes`, (route) => {
     asked += 1;
     return route.fulfill({ json: { price_basis: "", volumes: [volume("mine", "us-x1-b"),
-      volume("taken", "us-x1-a", { attached_to: ["box"] }), volume("far", "eu-x1-a")] } });
+      volume("taken", "us-x1-a", { attached_to: ["box"], used_by: ["box"] }), volume("far", "eu-x1-a")] } });
   });
   await visit(page, `${BASE}/models`, "/local-runners");
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
@@ -698,11 +698,11 @@ async function jobOnItsOwnMachine() {
     return route.fulfill({ response, json });
   });
   const volume = (name, zone, more = {}) => ({
-    name, zone, size_gb: 10, status: "READY", attached_to: [], mount_point: "/data",
+    name, zone, size_gb: 10, status: "READY", attached_to: [], used_by: [], mount_point: "/data",
     list_price_usd_per_month: 1, known_to_manifold: true, ...more });
   await page.route(`${BASE}/volumes`, (route) => route.fulfill({ json: { price_basis: "", volumes: [
     volume("foreign", "x1-a", { known_to_manifold: false }),
-    volume("busy", "x2-a", { attached_to: ["box"] }), volume("free", "x2-a")] } }));
+    volume("busy", "x2-a", { attached_to: ["box"], used_by: ["box"] }), volume("free", "x2-a")] } }));
   const sent = [];
   await page.route(`${BASE}/tasks`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
@@ -945,12 +945,12 @@ async function volumeOnTheSpot() {
   await page.route(`${BASE}/volumes`, (route) => {
     if (route.request().method() === "GET")
       return route.fulfill({ json: { price_basis: "", list_price_usd_per_gb_month: 0.1,
-        volumes: running ? [{ ...volume(made.at(-1)), attached_to: ["box-1"] }] : [] } });
+        volumes: running ? [{ ...volume(made.at(-1)), attached_to: ["box-1"], used_by: ["t4-1"] }] : [] } });
     made.push(route.request().postDataJSON());
     if (made.length === 1) return route.fulfill({ status: 409, json: { detail: "Google said no." } });
     return route.fulfill({ status: 201, json: volume(made.at(-1)) });
   });
-  const volume = ({ name, zone, size_gb }) => ({ name, zone, size_gb, status: "READY", attached_to: [],
+  const volume = ({ name, zone, size_gb }) => ({ name, zone, size_gb, status: "READY", attached_to: [], used_by: [],
     mount_point: `/lambda/nfs/${name}`, list_price_usd_per_month: 5, known_to_manifold: true });
   await page.route(new RegExp(`^${BASE}/gcp/quota`), async (route) => {
     const response = await route.fetch();
@@ -997,7 +997,7 @@ async function volumeOnTheSpot() {
   // Launched: the form went on saying that there is room and a free volume.
   running = true;
   ok(await until(async () => await form.getByText("Your project’s quota has no room for this.").count() === 1) &&
-     await form.getByText(`manifold-${zone} is in use by box-1`).count() === 1,
+     await form.getByText(`manifold-${zone} is in use by t4-1`).count() === 1,
      "when a machine comes, the quota and the volumes are asked for again");
   await page.close();
 }

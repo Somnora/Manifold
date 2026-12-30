@@ -26010,3 +26010,16 @@ a name that is taken, and a launch without an answer could find the other one.
 **Why:** Almost every model's name has a capital or a dot in it, so no model
 could be deployed on a machine at Google, and the tests did not say so. For
 Shadeform the same was found and fixed in Phase 117.
+
+## 2026-12-30 - Phase 545: a volume in use says by which machine, as its card does
+
+**Decided:** `GET /volumes` has `used_by` beside `attached_to`: the names on the
+cards of the machines whose ids stand there. The launch form, the Storage page,
+the form for a job with its own machine and both refusals use the name. A
+machine that Manifold did not launch keeps the name that Google has for it.
+
+**Alternatives:** The name in place of the id: agents end a machine by its id,
+which they take from there.
+
+**Why:** "in use by serve-qwen3-8b-1cb8a27c" named a machine that has another
+name everywhere else, since 539 "l4-1" or what was typed.

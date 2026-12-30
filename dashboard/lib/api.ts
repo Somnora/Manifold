@@ -366,6 +366,8 @@ export type Volume = {
   // Instance ids GCE reports as holding this disk. A PD attaches to ONE
   // instance at a time, so a non-empty list means a launch will be refused.
   attached_to: string[];
+  // The same machines by the names on their cards.
+  used_by: string[];
   mount_point: string;
   list_price_usd_per_month: number;
   // Whether Manifold holds its own row for this disk. False means it was

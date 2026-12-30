@@ -2596,6 +2596,13 @@ class Orchestrator:
                     f"asked for at {wish['asked_at']} without seeing it made")
             self.db.forget_asked_volume(disk["name"])
 
+    def _holder_called(self, holder: str) -> str:
+        """The machine that has a volume, as its card calls it. One that
+        Manifold did not launch has only the name that Google gives it, which
+        is what finds it in Google's console (Phase 545)."""
+        return (self.db.machine_name(holder)
+                if self.db.find_launch_by_instance(holder) else holder)
+
     async def _volume_holder_detail(self, name: str, holder: str,
                                     cloud_provider) -> str:
         """Why an attached volume is refused, decorated with WHO holds it.
@@ -2608,8 +2615,8 @@ class Orchestrator:
         volume, and "terminate the holder" would read as nonsense without
         saying so.
         """
-        detail = (f"Volume '{name}' is attached to instance {holder}. A "
-                  f"Persistent Disk attaches to one instance at a time.")
+        detail = (f"Volume '{name}' is attached to {self._holder_called(holder)}. "
+                  f"A Persistent Disk attaches to one instance at a time.")
         launch = self.db.find_launch_by_instance(holder)
         if launch:
             purpose = (launch.get("purpose") or "").strip()
@@ -2843,6 +2850,8 @@ class Orchestrator:
             "size_gb": size_gb,
             "status": disk.get("status"),
             "attached_to": list(disk.get("users") or []),
+            # The same machines by the names on their cards.
+            "used_by": [self._holder_called(u) for u in disk.get("users") or []],
             "mount_point": vol.mount_path(disk["name"]),
             "list_price_usd_per_month": round(
                 size_gb * vol.PRICE_USD_PER_GB_MONTH, 2),
@@ -2889,8 +2898,8 @@ class Orchestrator:
         if users:
             raise LaunchRejected(
                 409,
-                f"Volume '{name}' is attached to instance {users[0]}. Google "
-                f"will not delete an attached disk; terminate that instance "
+                f"Volume '{name}' is attached to {self._holder_called(users[0])}. "
+                f"Google will not delete an attached disk; terminate that instance "
                 f"first (Manifold saves its files before it does).")
         if confirm_name != name:
             known = self._what_is_on(name, self.db.get_volume(name))

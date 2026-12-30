@@ -1014,7 +1014,14 @@ async def test_an_attached_volume_is_refused_and_names_its_holder(
         await launch_gcp(orch)
 
     assert exc.value.status_code == 409
-    assert "manifold-abc123" in exc.value.detail
+    # Its name comes from its launch, or from its card once somebody changed it.
+    assert "is attached to g2-standard-4. A" in exc.value.detail
+    db.set_instance_name("manifold-abc123", "trainer")
+    with pytest.raises(LaunchRejected, match="is attached to trainer. A"):
+        await launch_gcp(orch)
+    [disk] = [v for v in (await orch.list_volumes())["volumes"]
+              if v["name"] == "manifold-vol-demo"]
+    assert (disk["attached_to"], disk["used_by"]) == (["manifold-abc123"], ["trainer"])
     assert "Tally extraction run" in exc.value.detail
     assert "owner" in exc.value.detail
 

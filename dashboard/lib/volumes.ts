@@ -12,7 +12,7 @@ export function regionOfZone(zone: string): string {
 // the list reads as "you do not have one", and both reasons below are
 // things the user can act on (terminate the holder; create one here).
 export function volumeBlocker(v: Volume): string | null {
-  if (v.attached_to.length > 0) return `in use by ${v.attached_to[0]}`;
+  if (v.used_by.length > 0) return `in use by ${v.used_by[0]}`;
   if (!v.known_to_manifold) return "Manifold has no record of it";
   return null;
 }

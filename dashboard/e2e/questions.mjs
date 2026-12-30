@@ -411,7 +411,7 @@ async function storage() {
                   bytes_used: 0, saved_copies: { size_bytes: 3 * 2 ** 30, measured_at: "2026-12-01T00:00:00+00:00" } };
   await answer(page, "/filesystems", { filesystems: [
     crops, { ...crops, name: "silent", bytes_used: null, saved_copies: null }] });
-  const volume = { name: "seeds", zone: "us-x1-a", size_gb: 200, status: "READY", attached_to: [],
+  const volume = { name: "seeds", zone: "us-x1-a", size_gb: 200, status: "READY", attached_to: [], used_by: [],
                    mount_point: "/lambda/nfs/seeds", list_price_usd_per_month: 20, known_to_manifold: true,
                    formatted_at: "2026-12-01T00:00:00+00:00", fstype: "ext4",
                    last_known_contents: "12.0 GB were in use when a machine last looked (2026-12-01)." };

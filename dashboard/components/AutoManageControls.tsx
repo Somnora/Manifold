@@ -43,8 +43,8 @@ async function storageOf(cloud: string): Promise<Storage[]> {
       `${v.name} · ${v.size_gb} GiB` +
       (!v.known_to_manifold
         ? " · Manifold has no record of it"
-        : v.attached_to.length > 0
-          ? ` · in use by ${v.attached_to[0]}, the job waits for it`
+        : v.used_by.length > 0
+          ? ` · in use by ${v.used_by[0]}, the job waits for it`
           : ""),
     usable: v.known_to_manifold,
   }));

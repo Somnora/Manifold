@@ -630,7 +630,7 @@ async function volumes() {
   const page = await newPage();
   await page.route((url) => url.pathname === "/volumes", (route) => route.fulfill({ json: {
     price_basis: "", volumes: [{ name: "kept", zone: "us-central1-a", size_gb: 10, status: "READY",
-      attached_to: [], mount_point: "/data", list_price_usd_per_month: 1, known_to_manifold: true }] } }));
+      attached_to: [], used_by: [], mount_point: "/data", list_price_usd_per_month: 1, known_to_manifold: true }] } }));
   const google = await refuse(page, "/volumes");
   await visit(page, BASE, "/filesystems");
   await page.getByRole("button", { name: "Google Cloud", exact: true }).click();

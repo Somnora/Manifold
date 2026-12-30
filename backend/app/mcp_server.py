@@ -2001,8 +2001,8 @@ async def list_volumes(note: str = "") -> dict:
         attach it from, so passing it to launch_gpu pins the region too.
         GPU capacity varies by zone, so a volume can end up somewhere the
         GPU you want is unavailable - that is a real trap, not a hint.
-      - it attaches to ONE instance at a time. `attached_to` names the
-        holder; a launch naming a held volume is refused, not queued.
+      - it attaches to ONE instance at a time. `attached_to` is the
+        holder's id; a launch naming a held volume is refused, not queued.
       - it has NO bytes_used: nothing outside the instance can read a
         detached disk. `last_known_contents` is what was last seen on it;
         `size_gb` is what was provisioned, which is also what bills.

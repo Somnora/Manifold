@@ -25,7 +25,7 @@ const DEFAULT_SIZE_GB = 200;
 // collapsed into a single "ready" - "attached to a box" and "Manifold has
 // no record of it" lead to completely different next actions.
 function volumeState(v: Volume): string {
-  if (v.attached_to.length > 0) return `in use by ${v.attached_to[0]}`;
+  if (v.used_by.length > 0) return `in use by ${v.used_by[0]}`;
   if (!v.known_to_manifold) return "not made by Manifold, cannot be used here";
   if (!v.formatted_at) return "new, formatted at its first launch";
   return `ready (${v.fstype ?? "formatted"})`;

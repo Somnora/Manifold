@@ -98,7 +98,7 @@ async def test_a_job_waits_for_a_volume_that_another_machine_holds(rig, queue, r
     task = rig.queue.get(task_id)
     assert (task["status"], task["lifecycle"]) == ("queued", "waiting")
     assert task["lifecycle_detail"].startswith(
-        f"{NO_ROOM} (Volume '{VOLUME}' is attached to instance manifold-other.")
+        f"{NO_ROOM} (Volume '{VOLUME}' is attached to manifold-other.")
 
     gcp.volumes[VOLUME]["users"].clear()
     await rig.dispatcher._auto_manage_once()
