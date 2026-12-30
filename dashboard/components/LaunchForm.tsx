@@ -685,9 +685,9 @@ export function LaunchForm({
                 {selectedType?.price_basis_region}.
               </>
             ) : null}
-            {" "}A data volume gives a GCP box a persistent home at
-            /lambda/nfs/&lt;name&gt;; without one everything on the machine
-            is deleted when it terminates.
+            {" "}What is on a data volume stays: it is the folder
+            /lambda/nfs/&lt;name&gt; on the machine. Without one, everything on
+            the machine is deleted when it ends.
           </p>
           {volumesFailed ? (
             <p className={QUOTA_NEUTRAL}>
