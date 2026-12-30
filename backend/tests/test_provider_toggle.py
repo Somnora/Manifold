@@ -470,7 +470,7 @@ def test_a_default_naming_a_provider_this_backend_lacks_is_refused(client, db):
 class _UnreadableCatalog(MockGCPProvider):
     """A provider whose catalog cannot be READ - the expired-ADC case."""
 
-    FIX = ("Your Google login has expired (ADC refresh tokens age out). "
+    FIX = ("Your Google login on this computer has expired. "
            "Run `gcloud auth application-default login` to sign in again.")
 
     async def list_instance_types(self):

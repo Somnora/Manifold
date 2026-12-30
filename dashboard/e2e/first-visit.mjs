@@ -191,7 +191,7 @@ const install = async (status) => {
   // A project that Manifold cannot log in to yet. The last page said to add a key.
   const { page } = await install({ demo: false, demo_command: null });
   await page.route(`${BASE}/settings/gcp-config`, (route) => route.fulfill({ json: {
-    valid: true, applied_live: true, problem: "No Google credentials found.", new_default: null } }));
+    valid: true, applied_live: true, problem: "This computer is not signed in to Google.", new_default: null } }));
   await page.getByRole("button", { name: "Connect a cloud" }).click();
   await page.getByText("Whose GPUs do you rent?").locator("xpath=..")
     .getByRole("button", { name: "Google Cloud" }).click();
@@ -243,7 +243,7 @@ const install = async (status) => {
   const settings = await (await fetch(`${BASE}/preferences`)).json();
   settings.preferences.onboarding = { completed: false, dismissed_at: "" };
   await page.route(`${BASE}/preferences`, (route) => route.fulfill({ json: settings }));
-  const login = "No Google credentials found. Run `gcloud auth application-default login`";
+  const login = "This computer is not signed in to Google. Run `gcloud auth application-default login`";
   let problem = login;
   const projects = [];
   await page.route(`${BASE}/settings/gcp-config`, (route) => {

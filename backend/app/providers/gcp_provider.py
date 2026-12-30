@@ -520,17 +520,18 @@ class RealGCPProvider(GCPProvider):
                     ) from exc
                 self.login_needed = True
                 raise ProviderAuthRefused(
-                    "Your Google login has expired (ADC refresh tokens "
-                    "age out). Run `gcloud auth application-default login` "
-                    "to sign in again; nothing else needs changing."
+                    "Your Google login on this computer has expired. Run "
+                    "`gcloud auth application-default login` to sign in "
+                    "again; nothing else needs changing."
                 ) from exc
             if "default credentials" in lower or "ADC" in text:
                 self.login_needed = True
                 raise ProviderUnavailable(
-                    "No Google credentials found. Run `gcloud auth "
-                    "application-default login` (browser OAuth, keyless) or "
-                    "set GOOGLE_APPLICATION_CREDENTIALS to a service-account "
-                    "file.") from exc
+                    "This computer is not signed in to Google. Run `gcloud "
+                    "auth application-default login`, which opens Google's page "
+                    "in your browser. A computer without one can use the key "
+                    "file of a service account: GOOGLE_APPLICATION_CREDENTIALS "
+                    "says where it is.") from exc
             if refused := _about_the_project(exc, self.project_id):
                 self.login_needed = False       # Google took the login
                 raise ProviderAuthRefused(refused) from exc
