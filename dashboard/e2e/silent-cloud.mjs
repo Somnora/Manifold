@@ -434,6 +434,17 @@ for (const [detail, label] of waiting) {
 }
 await shot("job-waits");
 
+// 9c. Why a job waits names the other job as its card does (Phase 548).
+await page.unroute(`${BASE}/tasks`);
+await page.route(`${BASE}/tasks`, (route) =>
+  route.request().resourceType() === "document" ? route.continue() : route.fulfill({ json: { tasks: [
+    { ...task, id: "job-w9", deps: [], status: "queued",
+      waiting_reason: "a10-1 runs job 4f1c (vllm-serve), which needs GPU memory, and job 77 (my-own) too" }] } }));
+await page.reload({ waitUntil: "domcontentloaded" });
+await page.getByText("a10-1 runs “Run a model on a GPU (vLLM)” (4f1c), which needs GPU memory, and “my-own” (77) too")
+  .waitFor({ timeout: 10000 });
+ok(true, "why a job waits names the other job by its title");
+
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
 process.exit(fail.length ? 1 : 0);

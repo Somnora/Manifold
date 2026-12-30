@@ -15,6 +15,7 @@ import {
   type ModelPreset,
   type Volume,
 } from "@/lib/api";
+import { namesJobs } from "@/lib/jobGoals";
 import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { isListed, serversNow } from "@/lib/modelServers";
@@ -383,8 +384,7 @@ export default function ModelsHubPage() {
                         colSpan={1 + Object.values(known).filter(Boolean).length}
                         className={`break-words px-3 py-2.5 ${t.status === "failed" ? "text-red-700" : "text-zinc-600"}`}
                       >
-                        {(t.status === "failed" ? t.error : t.waiting_reason) ??
-                          "—"}
+                        {namesJobs((t.status === "failed" ? t.error : t.waiting_reason) ?? "—")}
                       </td>
                       <td className="px-3 py-2.5">
                         <span

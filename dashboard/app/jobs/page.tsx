@@ -39,7 +39,15 @@ import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 import { forget, keepFiles, type Along, type Picked } from "@/lib/jobFiles";
-import { chosenFor, fieldTitle, jobsByGoal, jobTitle, whereItRan, wroteTo } from "@/lib/jobGoals";
+import {
+  chosenFor,
+  fieldTitle,
+  jobsByGoal,
+  jobTitle,
+  namesJobs,
+  whereItRan,
+  wroteTo,
+} from "@/lib/jobGoals";
 import { modelName } from "@/lib/modelName";
 
 // A job is still "active" while its auto-managed lifecycle is in flight, even
@@ -305,8 +313,8 @@ export default function JobsPage() {
         : "";
       setNotice(
         (autoConfig
-          ? `Queued ${task.id} (${jobTitle(task.template)}): Manifold will rent a ${autoConfig.gpu_type} for it${chained}`
-          : `Queued ${task.id} (${jobTitle(task.template)})${chained}`) +
+          ? `Queued “${jobTitle(task.template)}” (${task.id}): Manifold will rent a ${autoConfig.gpu_type} for it${chained}`
+          : `Queued “${jobTitle(task.template)}” (${task.id})${chained}`) +
           (files.length
             ? `. ${files.length === 1 ? files[0].path : `${files.length} files`} will be put on its filesystem before it starts`
             : "") +
@@ -435,7 +443,7 @@ export default function JobsPage() {
     setError("");
     try {
       const replay = await api.replayRunCapsule(id);
-      setNotice(`Queued ${jobTitle(replay.task.template)} once more (${replay.task.id}).`);
+      setNotice(`Queued “${jobTitle(replay.task.template)}” once more (${replay.task.id}).`);
       setCapsule(replay.capsule);
       refresh();
       refreshCapsules();
@@ -1305,7 +1313,7 @@ function TaskCard({
           }`}
         >
           {task.status === "running" ? "" : "Waiting: "}
-          {task.waiting_reason}
+          {namesJobs(task.waiting_reason)}
         </p>
       )}
 

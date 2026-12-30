@@ -1,6 +1,7 @@
 "use client";
 
 import type { Lifecycle, Task } from "@/lib/api";
+import { namesJobs } from "@/lib/jobGoals";
 
 // The full auto-managed lifecycle, shown honestly on the job card:
 //   launching -> ready -> running -> syncing -> terminating -> done
@@ -71,7 +72,7 @@ export function LifecyclePipeline({ task }: { task: Task }) {
 
       {task.lifecycle_detail && (
         <p className="mt-1.5 text-[11px] text-sky-900/80">
-          {task.lifecycle_detail}
+          {namesJobs(task.lifecycle_detail)}
         </p>
       )}
       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-zinc-500">

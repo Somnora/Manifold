@@ -48,6 +48,11 @@ const TITLES = Object.assign({}, ...Object.values(GOALS)) as Record<string, stri
 /** A job in words; its own name when it is one that somebody wrote. */
 export const jobTitle = (name: string): string => TITLES[name] ?? name;
 
+/** Why a job waits, with the other jobs in it called as their cards call them.
+ *  The backend writes "job 4f1c… (vllm-serve)" for agents as well. */
+export const namesJobs = (reason: string): string =>
+  reason.replace(/\bjob (\S+) \(([\w-]+)\)/g, (_, id, template) => `“${jobTitle(template)}” (${id})`);
+
 /** The jobs there are, by what they are for: pinned ones first, own ones after. */
 export function jobsByGoal(templates: Template[]): [string, Template[]][] {
   const rest = templates.filter((t) => !t.favorite);

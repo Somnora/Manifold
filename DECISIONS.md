@@ -26058,3 +26058,14 @@ would have to be asked of somebody on the internet first.
 **Why:** Both are what a company's project often looks like, and the machine would
 have cost money until Manifold gave up on it. Any doubt counts as open: a rule of
 a firewall policy, a range that is not understood, an answer that does not come.
+
+## 2026-12-30 - Phase 548: the page, not the backend, turns "job 4f1c (vllm-serve)" into its title
+
+**Decided:** The reasons why a job waits go on naming other jobs as `job <id>
+(<template>)`. The Jobs and Models pages show them as “Run a model on a GPU
+(vLLM)” (4f1c), as the card of that job does.
+
+**Alternatives:** Titles from the backend: agents read the same reasons, and the
+template's name is what they use; and the titles are kept with the pages.
+
+**Why:** Nobody finds "vllm-serve" on a page where the job has another name.
