@@ -25826,3 +25826,18 @@ machine over SSH, for one word. Saying "idle": nobody has looked.
 **Why:** The sweep runs once a minute. Until then the card said "booting" about
 a machine whose first job had already ended, and agents were told that its
 setup still runs.
+
+## 2026-12-30 - Phase 533: the Storage page without storage keys
+
+**Decided:** Without Lambda's storage keys the Storage page asks for no files.
+It says the two ways to see them: on a machine that has the filesystem, with a
+button when one is connected, or with the keys, which can be added right there.
+The form is the one from Settings (`StorageKeysForm`).
+
+**Alternatives:** Reading the files over SSH on this page when a machine runs:
+Browse does that already, with folders, sizes and uploads. Saying nothing about
+the keys: then the page looks empty for somebody whose machines have ended.
+
+**Why:** Most people never make these keys, and for them the page was a red
+error about ".env", with "Try again", each time they opened it. Everything on
+the page around it (making and deleting a filesystem) works without them.

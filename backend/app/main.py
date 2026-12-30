@@ -9661,11 +9661,10 @@ def create_app(
                 # blind (field report: "no instance = blind filesystem").
                 raise HTTPException(
                     503,
-                    f"{exc}. Lambda gives them out for some regions only "
-                    f"(docs.lambda.com/platform/regions). Without these keys, files are still browsable "
-                    f"whenever an instance mounting this filesystem is "
-                    f"running: use its Files panel, or the agent's "
-                    f"list_persistent_files which rides the SSH connection.",
+                    f"{exc}. They are saved under Settings, S3 storage keys. Lambda gives "
+                    f"them out for some regions only (docs.lambda.com/platform/regions). Without them the "
+                    f"files can be seen while a machine runs that has this filesystem: "
+                    f"with Browse on its card, or with an agent's list_persistent_files.",
                 ) from exc
         return storage_cache[fs.id]
 

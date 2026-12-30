@@ -134,7 +134,7 @@ class S3AdapterStorage(StorageClient):
     def __init__(self, *, region: str, bucket: str, access_key_id: str,
                  secret_access_key: str):
         if not access_key_id or not secret_access_key:
-            raise ValueError("S3 adapter credentials are not configured in .env")
+            raise ValueError("Lambda's storage credentials (S3 Adapter Keys) are not set")
         self._bucket = bucket
         self._region = region
         self._s3 = boto3.client(

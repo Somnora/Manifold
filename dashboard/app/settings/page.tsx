@@ -22,6 +22,7 @@ import { PolicyCard } from "@/components/PolicyCard";
 import { GuideLink } from "@/components/GuideLink";
 import { requestName, servesRequests } from "@/lib/approvalCard";
 import { PageTitle } from "@/components/PageTitle";
+import { StorageKeysForm } from "@/components/StorageKeys";
 import { PolicySettings } from "@/components/PolicySettings";
 import { PrincipalsPanel } from "@/components/PrincipalsPanel";
 import { ResearchKeysPanel } from "@/components/ResearchKeysPanel";
@@ -925,34 +926,6 @@ function ExternalMcpServersCard() {
 }
 
 function S3KeysForm({ onSaved }: { onSaved: () => void }) {
-  const [accessKey, setAccessKey] = useState("");
-  const [secretKey, setSecretKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const result = await api.setS3Keys(accessKey.trim(), secretKey.trim());
-      setNotice(
-        result.validated
-          ? `Keys saved: ${result.note}.`
-          : `Keys saved, but they have not opened a filesystem yet: ${result.note}`,
-      );
-      setAccessKey("");
-      setSecretKey("");
-      onSaved();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
       <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
@@ -964,39 +937,7 @@ function S3KeysForm({ onSaved }: { onSaved: () => void }) {
         Lambda&rsquo;s website they are called S3 Adapter Keys, and each belongs
         to one region.
       </p>
-      <form onSubmit={submit} className="mt-3 space-y-2">
-        <input
-          type="text"
-          className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-          aria-label="Access key ID"
-          placeholder="access key id"
-          value={accessKey}
-          readOnly={busy}
-          onChange={(e) => setAccessKey(e.target.value)}
-          autoComplete="off"
-        />
-        <div className="flex gap-2">
-          <input
-            type="password"
-            className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-            aria-label="Secret access key"
-            placeholder="secret access key"
-            value={secretKey}
-            readOnly={busy}
-            onChange={(e) => setSecretKey(e.target.value)}
-            autoComplete="off"
-          />
-          <button
-            type="submit"
-            disabled={busy || !accessKey.trim() || secretKey.trim().length < 8}
-            className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-          >
-            {busy ? "Saving..." : "Save"}
-          </button>
-        </div>
-      </form>
-      {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+      <StorageKeysForm onSaved={onSaved} />
     </section>
   );
 }

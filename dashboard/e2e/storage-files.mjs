@@ -42,6 +42,27 @@ const comes = async (key) => {
   ]);
   return { name: download.suggestedFilename(), text: fs.readFileSync(await download.path(), "utf8") };
 };
+const withoutKeys = async () => {
+  const status = await (await fetch(`${BASE}/settings/status`)).json();
+  const is = { ...status, mock: false, lambda_configured: true, s3_configured: false };
+  const machine = { id: "i-1", name: "box", status: "active", connection_state: "connected",
+    region: "us-east-1", instance_type: "gpu_1x_a10", gpu_description: "A10 (24 GB PCIe)",
+    hourly_rate_usd: 1.29, provider: "lambda", filesystems: ["manifold-data"] };
+  const asked = [], keys = [];
+  await page.route(`${BASE}/settings/status`, (route) => route.fulfill({ json: is }));
+  await page.route(`${BASE}/instances`, (route) => route.fulfill({ json: {
+    instances: [machine], clouds_not_answering: [], turned_off: [] } }));
+  await page.route(`${BASE}/settings/s3-keys`, (route) => {
+    keys.push(route.request().postDataJSON());
+    is.s3_configured = true;
+    return route.fulfill({ json: { saved: true, validated: true, note: "they open it" } });
+  });
+  page.on("request", (r) => {
+    if (r.url().includes("/storage/files?") && !is.s3_configured) asked.push(r.url());
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  return { box: page.locator("[data-without-keys]"), asked, keys };
+};
 const shot = (name) =>
   process.env.SHOTS && page.screenshot({ path: path.join(process.env.SHOTS, `storage-${name}.png`) });
 
@@ -121,6 +142,25 @@ try {
   await page.getByRole("button", { name: "Try again" }).click();
   await box.getByRole("button", { name: "Dismiss" }).click();
   ok(await row("datasets/late.txt").count() === 0, "and it is not in the list");
+
+  // Without Lambda's storage keys (Phase 533). It asked for the files all the
+  // same, and what it showed was a red error about ".env".
+  const { box: without, asked, keys } = await withoutKeys();
+  await without.getByText("The files of manifold-data can be seen in two ways.").waitFor();
+  ok(await page.getByRole("button", { name: "Try again" }).count() === 0
+     && await page.getByRole("columnheader", { name: "Modified" }).count() === 0 && asked.length === 0,
+     "without the storage keys nothing is asked for, and nothing looks broken", asked.join());
+  await shot("without-keys");
+  await without.getByRole("button", { name: /^Browse on / }).click();
+  await page.getByRole("button", { name: "Upload here" }).waitFor();
+  ok(true, "a machine that has the filesystem shows its files");
+  await without.getByRole("button", { name: "Add storage keys" }).click();
+  await without.getByLabel("Access key ID").fill("an-id");
+  await without.getByLabel("Secret access key").fill("a-secret-of-the-check");
+  await without.getByRole("button", { name: "Save" }).click();
+  await page.locator("tr", { hasText: "model.safetensors" }).first().waitFor();
+  ok(keys.length === 1 && await without.count() === 0, "and with the keys the list is there");
+  await page.unrouteAll();
 
   // What the demo only invented.
   const invented = page.locator("tr", { hasText: "model.safetensors" }).first();

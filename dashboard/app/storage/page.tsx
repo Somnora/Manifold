@@ -14,6 +14,7 @@ import { ONCE, usePolling } from "@/lib/usePolling";
 import { useGoogle, useLambda } from "@/lib/useClouds";
 import { NeedsCloud } from "@/components/LambdaOnlyNote";
 import { PageTitle } from "@/components/PageTitle";
+import { WithoutStorageKeys } from "@/components/StorageKeys";
 import { StorageUpload } from "@/components/StorageUpload";
 import { VolumesPanel } from "@/components/VolumesPanel";
 
@@ -61,6 +62,12 @@ function Filesystems() {
   const [creating, setCreating] = useState(false);
   const [createNote, setCreateNote] = useState("");
   const [prefix, setPrefix] = useState("");
+  // Without Lambda's storage keys no file is asked for. Not known yet: neither.
+  const { data: status, refresh: lookAgain } = usePolling(
+    () => api.settingsStatus(),
+    ONCE,
+  );
+  const hasKeys = status && (status.mock || status.s3_configured);
   // The files that were read last, and of which filesystem they are. Only the
   // chosen filesystem's own are shown: the rows have Delete buttons, and the
   // same file name can exist on two filesystems.
@@ -154,7 +161,7 @@ function Filesystems() {
   }
 
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || !hasKeys) return;
     let cancelled = false;
     api
       .storageFiles(selected, prefix)
@@ -177,7 +184,7 @@ function Filesystems() {
     return () => {
       cancelled = true;
     };
-  }, [selected, prefix, asked]);
+  }, [selected, prefix, asked, hasKeys]);
 
   async function deleteFile(key: string) {
     setError("");
@@ -236,17 +243,19 @@ function Filesystems() {
               ))}
             </select>
           </label>
-          <label className="block flex-1 text-xs font-medium text-zinc-600">
-            Only names that begin with
-            <input
-              className="mt-1 block w-full max-w-sm rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-              placeholder="e.g. models/"
-              value={prefix}
-              onChange={(e) => setPrefix(e.target.value)}
-            />
-          </label>
+          {hasKeys !== false && (
+            <label className="block flex-1 text-xs font-medium text-zinc-600">
+              Only names that begin with
+              <input
+                className="mt-1 block w-full max-w-sm rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
+                placeholder="e.g. models/"
+                value={prefix}
+                onChange={(e) => setPrefix(e.target.value)}
+              />
+            </label>
+          )}
           {/* Otherwise the box for uploads says it. */}
-          {fs && failure && !known && (
+          {fs && (hasKeys === false || (failure && !known)) && (
             <p className="pb-1.5 text-xs text-zinc-500">
               On a machine it is the folder{" "}
               <span className="font-mono">{fs.mount_point}</span>.
@@ -290,6 +299,10 @@ function Filesystems() {
         </p>
       )}
 
+      {fs && hasKeys === false && (
+        <WithoutStorageKeys key={fs.name} filesystem={fs} onSaved={lookAgain} />
+      )}
+
       {/* Not before a first list: without the keys, or in a region where Lambda
           has no such service, nothing can be sent either. */}
       {fs && known && (
@@ -306,6 +319,7 @@ function Filesystems() {
           SELECTED filesystem genuinely failed; it used to grey on first
           paint and on an empty account, dressing normal states as broken. */}
       <div
+        hidden={!!fs && hasKeys === false}
         className={`overflow-x-auto rounded-lg border border-zinc-200 bg-white ${
           selected && !readOk && !loading ? "opacity-40" : ""
         }`}
@@ -415,6 +429,7 @@ function Filesystems() {
           unavailable" on a fresh page implied a fault where there was
           only an empty account. */}
       {selected &&
+        hasKeys &&
         (readOk ? (
           <p className="text-xs text-zinc-500">
             {files.length} file{files.length === 1 ? "" : "s"},{" "}

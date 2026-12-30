@@ -179,7 +179,7 @@ async def test_mcp_upload_missing_local_file(mcp_wired_client):
 # crashed decoding that page as JSON. Both layers are hardened here.
 
 def _raises_missing_creds(fs):
-    raise ValueError("S3 adapter credentials are not configured in .env")
+    raise ValueError("Lambda's storage credentials (S3 Adapter Keys) are not set")
 
 
 def test_storage_browse_without_s3_credentials_is_clean_503(
