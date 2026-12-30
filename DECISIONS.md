@@ -26023,3 +26023,20 @@ which they take from there.
 
 **Why:** "in use by serve-qwen3-8b-1cb8a27c" named a machine that has another
 name everywhere else, since 539 "l4-1" or what was typed.
+
+## 2026-12-30 - Phase 546: a Google project with OS Login is refused, not overridden
+
+**Decided:** Before a machine is asked for, and when a project is saved, Manifold
+reads the project's metadata. With `enable-oslogin` switched on there it launches
+nothing and says why, with the page where it can be changed. When the project
+cannot be read, the launch goes on: that is no reason against it.
+
+**Alternatives:** Setting `enable-oslogin=FALSE` on our own machine. Google allows
+it and it would work, but somebody switched OS Login on to decide who gets into
+the project's machines, and Manifold would go around that without a word. Using
+OS Login: it needs a role for the account, a key in its profile and another user
+name on the machine for each person; too much for a project kept for GPUs.
+
+**Why:** Google's guest agent ignores the SSH keys in the metadata then. The
+machine would have started, cost money and never answered, and the message after
+forty minutes could not say why.

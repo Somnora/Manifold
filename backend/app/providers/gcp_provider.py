@@ -710,6 +710,31 @@ class RealGCPProvider(GCPProvider):
         pair = await self._find(instance_id)
         return self._to_info(*pair) if pair else None
 
+    async def no_way_in(self) -> str | None:
+        """Why Manifold could not log in to a machine of this project, or None
+        when nothing is known to be in the way. With OS Login switched on in a
+        project, its machines ignore the SSH key a launch gives them: such a
+        machine is paid for and never answers (Phase 546)."""
+        def ask():
+            said = self._compute().ProjectsClient().get(project=self.project_id)
+            return {i.key: i.value for i in said.common_instance_metadata.items}
+
+        try:
+            metadata = await self._read(ask)
+        except ProviderError as exc:    # the launch itself says what is wrong
+            logger.info("whether the project uses OS Login is not known: %s", exc)
+            return None
+        # What Google takes for "on".
+        if metadata.get("enable-oslogin", "").strip().lower() not in (
+                "true", "yes", "y", "1"):
+            return None
+        return (f"The project '{self.project_id}' has OS Login switched on. Its "
+                f"machines then ignore the SSH key that Manifold logs in with, so "
+                f"Manifold could not use a machine that you pay for. Take the "
+                f"entry enable-oslogin out of the project's metadata at "
+                f"https://console.cloud.google.com/compute/metadata"
+                f"?project={self.project_id} or use another project.")
+
     # -- writes -------------------------------------------------------------------
 
     async def launch_instance(self, region: str, instance_type: str,
@@ -746,6 +771,8 @@ class RealGCPProvider(GCPProvider):
                 "in instance metadata (not a registered name); ensure "
                 "ssh.private_key_path in config.yaml points at a readable "
                 "key pair.")
+        if closed := await self.no_way_in():
+            raise ProviderError(closed)
         compute = await asyncio.to_thread(self._compute)
         called = name or instance_name("manifold")
 

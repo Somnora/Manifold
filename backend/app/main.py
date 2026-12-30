@@ -2570,6 +2570,7 @@ def create_app(
             answer["new_default"] = _default_follows("gcp")
             try:
                 await cloud.list_instance_types()
+                answer["problem"] = await cloud.no_way_in()
             except ProviderError as exc:
                 answer["problem"] = str(exc)
         return answer

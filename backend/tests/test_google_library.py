@@ -66,11 +66,15 @@ def google_says(monkeypatch):
     one after the other; the last one goes on. What was asked is in `.asked`."""
     script: dict[str, list] = {}
 
+    # The project itself, asked before each launch (Phase 546).
+    script["GET "] = [{"name": "p"}]
+
     def send(self, request, **kw):
         path = re.split(r"/projects/[^/]+", re.sub(r"\?.*", "", request.url), maxsplit=1)[1]
         what = f"{request.method} " + re.sub(rf"^/(zones/{ZONE}|aggregated|regions)?/?", "", path)
         what = re.sub(r"operations/.*", "operations", what)
-        says.asked.append((what, request))
+        if what != "GET ":
+            says.asked.append((what, request))
         assert what in script, f"nobody expected {what}"
         answer = script[what].pop(0) if len(script[what]) > 1 else script[what][0]
         if isinstance(answer, Exception):
@@ -118,6 +122,34 @@ async def test_a_launch(cloud, google_says):
     assert sent["metadata"]["items"] == [
         {"key": "ssh-keys", "value": "ubuntu:ssh-ed25519 AAAA t"},
         {"key": "user-data", "value": "#cloud-config"}]
+
+
+@pytest.mark.parametrize("value, ours", [
+    ("TRUE", False), ("yes", False), ("FALSE", True), ("", True), (None, True)])
+async def test_a_project_whose_machines_would_not_let_us_in(cloud, google_says, value, ours):
+    """OS Login: they ignore the SSH key of a launch. It was paid for forty minutes,
+    and then "never answered"."""
+    items = [{"key": "enable-oslogin", "value": value}] if value is not None else []
+    google_says("GET ", {"name": "p", "commonInstanceMetadata": {"items": [
+        {"key": "ssh-keys", "value": "a:b"}, *items]}})
+    google_says("POST instances", order("RUNNING"))
+    google_says("GET operations", order())
+    if ours:
+        assert await cloud.no_way_in() is None
+        assert await launch(cloud) == "manifold-x"
+        return
+    with pytest.raises(ProviderError, match="project 'p' has OS Login switched on"):
+        await launch(cloud)
+    assert google_says.asked == []
+
+
+@pytest.mark.parametrize("answer", [no(503, "Backend Error"), BROKE, (200, b"<html>")])
+async def test_a_project_that_cannot_be_read_is_no_reason_against_a_launch(
+        cloud, google_says, answer):
+    google_says("GET ", answer)
+    google_says("POST instances", order("RUNNING"))
+    google_says("GET operations", order())
+    assert await launch(cloud) == "manifold-x"
 
 
 @pytest.mark.parametrize("answer", [
