@@ -1186,9 +1186,9 @@ function TaskCard({
               onClick={() => onCancel(task.id)}
               title={
                 task.status === "running"
-                  ? "Stop the container on the instance"
+                  ? "Stop it on its machine"
                   : task.auto_manage
-                    ? "Cancel and tear down any instance it launched"
+                    ? "Cancel it and end the machine that was launched for it"
                     : "Take it out of the queue"
               }
               className="rounded border border-amber-200 px-2 py-0.5 text-amber-700 hover:bg-amber-50"
@@ -1402,9 +1402,9 @@ function ServeStatus({
         }`}
         title={
           ready
-            ? `${model} is answering. The terminal button and in-instance chat are wired to it.`
-            : `${model} is still starting on the GPU (downloading and loading the weights). The terminal button unlocks once it answers.${
-                detail ? ` Last probe: ${detail}.` : ""
+            ? `${model} is answering. The terminal button and the chat of its machine use it.`
+            : `${model} is still starting on the GPU (downloading and loading the weights). The terminal button works once it answers.${
+                detail ? ` The last look: ${detail}.` : ""
               }`
         }
       >
@@ -1420,8 +1420,8 @@ function ServeStatus({
         disabled={!ready}
         title={
           ready
-            ? `Open a local shell wired to ${model}: OPENAI_BASE_URL points at the proxy, so any OpenAI-compatible CLI talks to this model`
-            : `${model} is still loading. This unlocks once the model answers, so the CLI will not error the moment it connects.`
+            ? `Open a shell on this computer in which programs use ${model}: OPENAI_BASE_URL is set to it`
+            : `${model} is still loading. This works once the model answers.`
         }
         className={`rounded border px-2 py-0.5 ${
           ready

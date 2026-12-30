@@ -4251,7 +4251,7 @@ class Dispatcher:
             # The lifecycle loop launched this box and will sync+terminate it
             # once the job settles; mark the running phase for the job card.
             self.db.set_task_lifecycle(task_id, "running",
-                                       detail=f"running on {instance_id}")
+                                       detail=f"running on {self.db.machine_name(instance_id)}")
             self.db.record_audit("backend", "auto_manage_running",
                                  f"job {task_id} instance {instance_id}: dispatched")
         self.touch_activity(instance_id)
@@ -5095,7 +5095,7 @@ class Dispatcher:
                             instance_id, auto_owned)
                     elif instance_id in pinned_batch:
                         self._note_ceiling_deferred(
-                            instance_id, "batch job running")
+                            instance_id, "a job is running")
                     else:
                         if instance_id not in cluster_of:
                             # A cluster node's deferral is the cluster's
@@ -5765,10 +5765,10 @@ class Dispatcher:
         """
         if instance_id in self._auto_owned_active(auto_owned):
             self._note_ceiling_deferred(
-                instance_id, "auto-managed job owns teardown")
+                instance_id, "its own job is not done")
             return
         self._note_ceiling_deferred(
-            instance_id, "auto-managed teardown blocked on unsaved files")
+            instance_id, "files on it could not be saved")
         detail = ""
         job = self.db.active_auto_managed_task()
         if job is not None:
@@ -5776,11 +5776,10 @@ class Dispatcher:
         self._notify_ceiling_once(
             instance_id, "blocked-teardown",
             f"{self.db.machine_name(instance_id)} is past its time limit",
-            (f"Its auto-managed job is trying to shut it down and cannot: "
+            (f"Its job is done, and the machine cannot be ended: "
              f"{detail or 'files on it could not be saved'}. "
-             f"Manifold will not force a destroy. Save or discard those "
-             f"files from the instance card and the teardown completes on "
-             f"its own — until then the GPU is still billing."))
+             f"Save or delete those files from the machine's card, and it ends "
+             f"by itself. Until then it costs money."))
 
     def _clear_ceiling_deferral(self, instance_id: str) -> None:
         """Forget any recorded deferral for this instance.
@@ -6402,7 +6401,7 @@ class Dispatcher:
             conn = self.orchestrator.connections.get(iid) if iid else None
             if iid and conn and conn.state == ConnectionState.CONNECTED:
                 self._transition(job, "ready", instance_id=iid,
-                                 detail="instance connected; ready to run")
+                                 detail="the machine is connected, the job is next")
         elif launch["status"] == "terminated":
             # Its machine was ended while it started. Whether for good is
             # decided where every queued job is (_settle_without_machine);
@@ -6439,16 +6438,19 @@ class Dispatcher:
         if task and task["status"] in ("succeeded", "failed", "skipped"):
             self._transition(
                 job, "syncing", instance_id=self._job_instance_id(job),
-                detail=f"job {task['status']}; syncing outputs to persistent")
+                detail=f"job {task['status']}, its files are being saved")
 
     async def _auto_sync(self, job: dict) -> None:
         """syncing -> terminating. Always sync ephemeral scratch first."""
         iid = self._job_instance_id(job)
         self.db.record_task_event(job["id"], "synced", instance_id=iid, detail="Syncing outputs")
+        said = "its files are saved, the machine is being ended"
         if iid:
             try:
                 await self.orchestrator.sync_ephemeral(iid)
             except LaunchRejected as exc:
+                said = ("its files could not be copied; the machine is ended only "
+                        "if none would be lost")
                 # Sync could not run (no connection, rsync error). Record it and
                 # still attempt the guarded terminate; the safety hook blocks
                 # below if data is genuinely at risk.
@@ -6456,7 +6458,7 @@ class Dispatcher:
                     "backend", "auto_manage_sync_failed",
                     f"job {job['id']} instance {iid}: {exc.detail}")
         self._transition(job, "terminating", instance_id=iid,
-                         detail="sync done; terminating (safety hook applies)")
+                         detail=said)
 
     async def _auto_terminate(self, job: dict) -> None:
         """terminating -> done, via the guarded terminate. Never force."""
@@ -6465,17 +6467,17 @@ class Dispatcher:
         if not iid or (launch and launch["status"] == "terminated"):
             # Already gone (user resolved a block, or reconcile closed it).
             self._transition(job, "done", instance_id=iid,
-                             detail="instance terminated")
+                             detail="the machine has ended")
             return
         try:
             await self.orchestrator.terminate(iid, force=False)
             self._transition(job, "done", instance_id=iid, detail=(
-                "terminated; it had not become ready"
+                "the machine was ended; it had not become ready"
                 if launch and not launch["active_at"]
-                else "synced and terminated"))
+                else "files saved, machine ended"))
         except TurnedOff:
             self._transition(job, "done", instance_id=iid,
-                             detail="the instance was turned off; its disk "
+                             detail="the machine was turned off; its disk "
                                     "is kept until it is deleted")
         except TerminationBlocked as exc:
             # The rescue could not save every file, and the data-safety policy

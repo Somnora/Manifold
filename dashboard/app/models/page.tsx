@@ -50,7 +50,7 @@ export default function ModelsHubPage() {
   const [tab, setTab] = useState<HubTab>("models");
   const [showDeploy, setShowDeploy] = useState(false);
   const [connectModel, setConnectModel] = useState<string | null>(null);
-  const [loraInstanceId, setLoraInstanceId] = useState<string | null>(null);
+  const [extras, setExtras] = useState<{ instanceId: string; model: string } | null>(null);
   // What the form for a new local runner starts with. null: it is closed.
   const [runnerForm, setRunnerForm] = useState<RunnerChoice | null>(null);
   const { openModelShell } = useTerminalDock();
@@ -361,7 +361,7 @@ export default function ModelsHubPage() {
                             {instId && (
                               <button
                                 type="button"
-                                onClick={() => setLoraInstanceId(instId)}
+                                onClick={() => setExtras({ instanceId: instId, model: b.model })}
                                 className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-100"
                               >
                                 LoRAs / Endpoints
@@ -601,10 +601,10 @@ export default function ModelsHubPage() {
         />
       )}
 
-      {loraInstanceId && (
+      {extras && (
         <ModelServersDialog
-          instanceId={loraInstanceId}
-          onClose={() => setLoraInstanceId(null)}
+          {...extras}
+          onClose={() => setExtras(null)}
           onChanged={refreshBrains}
         />
       )}

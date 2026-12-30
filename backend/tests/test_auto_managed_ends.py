@@ -279,7 +279,7 @@ async def test_its_job_ends_a_machine_that_does_not_get_ready(rig, error, said):
     await rig.dispatcher._auto_manage_once()
     task = rig.queue.get(job)
     assert (task["lifecycle"], task["lifecycle_detail"]) == (
-        "done", "terminated; it had not become ready")
+        "done", "the machine was ended; it had not become ready")
     assert asked == ["i-1", "i-1"]
     assert rig.db.get_launch(launch)["status"] == "terminated"
     assert rig.db.active_auto_managed_task() is None
@@ -376,3 +376,21 @@ async def test_a_queued_job_with_something_under_way_is_cancelled_instead(rig):
     assert f"just being started. Cancel it instead (POST /tasks/{loose}/cancel)" in why(loose)
     start.cancel()
     assert why(loose) == ""
+
+
+@pytest.mark.parametrize("copied, said", [
+    (True, "its files are saved, the machine is being ended"),
+    (False, "its files could not be copied; the machine is ended only if none would be lost")])
+async def test_the_card_says_whether_the_files_were_copied(rig, monkeypatch, copied, said):
+    """It said "sync done" also when nothing had been copied (Phase 490)."""
+    launch = (await rig.orch.request_launch(**LAUNCH))["id"]
+    await until(lambda: rig.db.get_launch(launch)["lambda_instance_id"], "a machine")
+    job = job_of(rig, launch, "syncing")
+
+    async def sync(instance_id):
+        if not copied:
+            raise LaunchRejected(409, "no connection")
+    monkeypatch.setattr(rig.orch, "sync_ephemeral", sync)
+    await rig.dispatcher._auto_sync(rig.db.get_task(job))
+    task = rig.queue.get(job)
+    assert (task["lifecycle"], task["lifecycle_detail"]) == ("terminating", said)

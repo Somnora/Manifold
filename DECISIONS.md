@@ -25022,3 +25022,23 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   and of clouds that do not answer.
 - The name that Manifold makes up for the cloud ("manifold-<launch id>") is not
   kept: it says less than the type.
+
+## 2026-12-30 - Phase 490: the rest of the pages in plain words
+
+- About 60 texts used words of the code: burn, gated, telemetry, provisioning,
+  teardown, loopback, rescue, reap, "wired to". They say what a person sees now:
+  "Cost now", "Starting...", "Try to end it again".
+- **Texts that were wrong, not only technical:**
+  - The card of a job with its own machine said "sync done" also when the copy
+    had failed. It says now that the files could not be copied and that the
+    machine is ended only if none would be lost.
+  - The first-visit guide said that nothing on a machine can extend its time
+    limit. A running job is waited for (`_check_idle`), and it says so.
+  - The workspace form said that it launches one machine only, above a choice of
+    1 to 8.
+- **Ids that say nothing are gone:** the machine's id on a job's card and on an
+  Autopilot run, and the one in the window for LoRA adapters, which names the model.
+- **Stays:** names of settings in config.yaml, of API fields and of MCP tools, and
+  the words of the old texts as search words in the command palette.
+- "Cost now" and not "Burn": the page also shows "Total spend", and two words for
+  money are enough.

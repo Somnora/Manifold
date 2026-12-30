@@ -175,8 +175,8 @@ export function NotificationBell() {
             ))}
             {items.length === 0 && (
               <p className="px-3 py-8 text-center text-xs text-zinc-400">
-                Nothing yet. Approvals, finished jobs, and rescued files land
-                here.
+                Nothing yet. Approvals, finished jobs and saved files are
+                listed here.
               </p>
             )}
           </div>

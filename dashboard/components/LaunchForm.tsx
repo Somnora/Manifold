@@ -211,8 +211,8 @@ function GcpQuotaNote({
     row.usage > 0 ? (
       <>
         {" "}
-        That usage can be your own running instances - terminating one, or
-        waiting for it to finish, hands the room back.
+        That can be your own running machines: when one ends, its room is
+        free again.
       </>
     ) : null;
 
@@ -242,8 +242,8 @@ function GcpQuotaNote({
       {gate.regional.metric} in {gate.regional.scope}: {gate.regional.usage} of{" "}
       {gate.regional.limit} in use as of this check, and {gate.globalRow.usage}{" "}
       of {gate.globalRow.limit} against the global cap. Room for the {need}{" "}
-      {typeName} needs - room to ask, not a promise that Google has one free
-      in this zone. {consoleLink("Request an increase")}.
+      {typeName} needs. Google may still have none free in this
+      zone. {consoleLink("Request an increase")}.
     </p>
   );
 }
@@ -691,9 +691,9 @@ export function LaunchForm({
           </p>
           {volumesFailed ? (
             <p className={QUOTA_NEUTRAL}>
-              Manifold could not read this project&rsquo;s data volumes just
-              now, so it is not saying you have none - it is saying it could
-              not ask. Launching without one is still scratch-only.
+              This project&rsquo;s data volumes could not be read just now, so
+              you may have some. Without one, everything on the machine is
+              deleted when it ends.
             </p>
           ) : null}
           <GcpQuotaNote

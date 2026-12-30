@@ -187,7 +187,7 @@ def generate_client_config(
             "Manifold could not find out which models are ready: substitute "
             "a served model id or alias."
             if ready_models is None else
-            "No model is currently ready on the gateway — start a GPU or local "
+            "No model is currently ready on the gateway: start a GPU or local "
             "runner and substitute its served model id or alias."
         )
 

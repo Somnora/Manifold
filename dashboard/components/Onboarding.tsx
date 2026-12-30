@@ -157,8 +157,8 @@ function Welcome({
         </li>
         <li>
           <span className="font-medium text-zinc-900">Saves before it destroys.</span>{" "}
-          Terminating an instance rescues its unsaved files, and stops if
-          something could not be saved.
+          Before a machine ends, its unsaved files are saved. If one cannot
+          be saved, the machine goes on running.
         </li>
         <li>
           <span className="font-medium text-zinc-900">Tells you what it cost.</span>{" "}
@@ -310,7 +310,7 @@ function GuardrailStep({
       </p>
 
       <label className="mt-4 block text-sm">
-        <span className="text-zinc-700">Maximum hourly burn</span>
+        <span className="text-zinc-700">Most to spend per hour (USD)</span>
         <input
           value={hourly}
           onChange={(e) => setHourly(e.target.value)}
@@ -318,13 +318,13 @@ function GuardrailStep({
           className="mt-1 w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm tabular-nums"
         />
         <span className="mt-1 block text-xs text-zinc-500">
-          A launch that would push your running instances above this is
-          refused, before any API call. This one is enforced.
+          A launch that would bring your running machines above this is
+          refused.
         </span>
       </label>
 
       <label className="mt-4 block text-sm">
-        <span className="text-zinc-700">Monthly budget</span>
+        <span className="text-zinc-700">Monthly budget (USD)</span>
         <input
           value={monthly}
           onChange={(e) => setMonthly(e.target.value)}
@@ -332,9 +332,9 @@ function GuardrailStep({
           className="mt-1 w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm tabular-nums"
         />
         <span className="mt-1 block text-xs text-zinc-500">
-          Reported, not enforced: you get a burn-down and a warning as you
-          approach it, but it never blocks a launch. It only counts instances
-          Manifold started, so it is a floor. Leave it at 0 for no budget.
+          This only warns you when you come near it and never stops a launch.
+          It counts the machines that Manifold started, so your bill can be
+          higher. 0 means no budget.
         </span>
       </label>
 
@@ -375,16 +375,16 @@ function Done({
       </p>
       <ul className="mt-3 space-y-2 text-sm text-zinc-600">
         <li>
-          Large instances take 15 to 40 minutes to boot, and they bill for that
-          time. Manifold shows the boot component separately.
+          Large machines take 15 to 40 minutes to start, and that time costs
+          money too. The Activity page shows it separately.
         </li>
         <li>
-          Idle instances terminate themselves after 30 minutes by default, and
-          rescue their files first.
+          Manifold ends a machine that nothing used for 30 minutes, and saves
+          its files first. You can choose another time for each launch.
         </li>
         <li>
-          You can set a maximum lifetime on a launch. Nothing running on the
-          box can extend it.
+          You can set a time limit on a launch. It counts also while somebody
+          uses the machine; only a running job is waited for.
         </li>
         <li>
           Models of Anthropic, OpenAI and Google can be used too, with their API

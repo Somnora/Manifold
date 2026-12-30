@@ -319,7 +319,7 @@ export default function AutopilotPage() {
               )}
               <p className="mt-1.5 text-[11px] text-zinc-400">
                 {gates
-                  ? "Defaults come from Settings. Each gated action pauses here until you approve or deny it."
+                  ? "Defaults come from Settings. An action that is ticked waits here until you approve or deny it."
                   : settingsError
                     ? `Your defaults from Settings could not be loaded: ${settingsError} A run that is started now still follows them.`
                     : "Loading your defaults from Settings. A run that is started now still follows them."}
@@ -527,9 +527,7 @@ function RunCard({ run, onChanged }: { run: AgentRun; onChanged: () => void }) {
       </div>
 
       <p className="mt-1 text-xs text-zinc-400">
-        brain: <span className="font-mono">{run.brain_model}</span>{" "}
-        <span className="text-zinc-300">·</span>{" "}
-        <span className="font-mono">{run.brain_instance_id}</span>
+        model: <span className="font-mono">{run.brain_model}</span>
       </p>
       {run.summary && (
         /* The success tint only for a success that DID something. A refusal

@@ -171,11 +171,10 @@ export function TemplateEditor({
 
       {!open && custom.length === 0 && (
         <p className="mt-2 text-xs text-zinc-400">
-          Turn any workflow into a one-click job: your own image, command, and
-          parameter form. Write the YAML here, or ask an agent (MCP{" "}
-          <span className="font-mono">save_template</span>) to draft it from a
-          workflow you proved together - then rerun it forever without the
-          agent.{" "}
+          Make a job of your own: an image, a command, and the fields to fill
+          in. Write it here, or ask an agent to save something that worked as a
+          template (its tool is called{" "}
+          <span className="font-mono">save_template</span>).{" "}
           <GuideLink guide="custom-templates">How a template is written</GuideLink>
         </p>
       )}
@@ -196,10 +195,10 @@ export function TemplateEditor({
           />
           <div className="flex items-center justify-between gap-3">
             <p className="text-[11px] text-zinc-400">
-              Validated on save: mounts only under{" "}
+              Checked when you save it: folders only under{" "}
               <span className="font-mono">{"{persistent}"}</span> or{" "}
-              <span className="font-mono">/workspace/ephemeral</span>; ports
-              always bind to loopback. Same rules as the built-in templates.
+              <span className="font-mono">/workspace/ephemeral</span>; its
+              ports can only be reached through Manifold.
             </p>
             <button
               onClick={save}

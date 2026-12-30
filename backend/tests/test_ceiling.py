@@ -220,7 +220,7 @@ async def test_ceiling_defers_to_a_running_batch_job(harness):
     assert harness.calls == []
     assert "ceiling_deferred" in harness.audit()
     assert harness.dispatcher.ceiling_status("i-batch")[
-        "ceiling_deferred_by"] == "batch job running"
+        "ceiling_deferred_by"] == "a job is running"
 
 
 async def test_ceiling_deferral_is_recorded_once_not_every_pass(harness):
@@ -245,7 +245,7 @@ async def test_ceiling_defers_to_a_live_auto_managed_job(harness):
     await harness.dispatcher._check_idle()
     assert harness.calls == []
     assert harness.dispatcher.ceiling_status("i-auto")[
-        "ceiling_deferred_by"] == "auto-managed job owns teardown"
+        "ceiling_deferred_by"] == "its own job is not done"
 
 
 async def test_auto_managed_stuck_in_terminating_is_not_destroyed_but_is_loud(

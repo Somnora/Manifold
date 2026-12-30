@@ -108,8 +108,8 @@ function SettingsTabs() {
             <StatusItem
               label="Mode"
               ok={!status.mock}
-              okLabel="real"
-              badLabel="mock (demo)"
+              okLabel="real machines"
+              badLabel="demo, nothing is rented"
               badTone="amber"
             />
             <StatusItem
@@ -135,7 +135,7 @@ function SettingsTabs() {
               badTone="zinc"
             />
             <StatusItem
-              label="S3 storage keys"
+              label="Keys for the Storage page"
               ok={status.s3_configured}
               okLabel="configured"
               badLabel="not set"
@@ -151,10 +151,10 @@ function SettingsTabs() {
             {/* Presence only, like every credential here: protected or
                 open, never the token itself. */}
             <StatusItem
-              label="API auth"
+              label="Who may use it"
               ok={status.auth_required}
-              okLabel="token required"
-              badLabel="open (localhost)"
+              okLabel="whoever has the token"
+              badLabel="anybody on this computer"
               badTone="zinc"
             />
           </dl>
@@ -162,7 +162,7 @@ function SettingsTabs() {
             <p className="mt-3 text-xs text-amber-700">
               {status.demo
                 ? "This is the demo, and what you save here is deleted with it. Put your keys into your own Manifold."
-                : "Mock mode shows a demo catalog and never spends money. Keys saved below are validated and stored for real mode (start the backend without MANIFOLD_MOCK=1 to use them)."}
+                : "Nothing is rented in this mode, and what is offered is made up. Keys that you save here are checked and kept for later: start the backend without MANIFOLD_MOCK=1 to use them."}
             </p>
           )}
           <p className="mt-2 text-xs text-zinc-400">

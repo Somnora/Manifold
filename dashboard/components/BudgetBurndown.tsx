@@ -87,7 +87,7 @@ export function BudgetBurndown({ budget }: { budget: BudgetStatus }) {
           {formatMoney(Math.abs(budget.remaining_usd ?? 0))}
         </dd>
 
-        <dt className="text-zinc-500">At the current burn</dt>
+        <dt className="text-zinc-500">If it goes on like this</dt>
         <dd className="text-right tabular-nums text-zinc-900">
           {formatMoney(budget.projected_month_end_usd ?? 0)} by month end
         </dd>
@@ -106,8 +106,8 @@ export function BudgetBurndown({ budget }: { budget: BudgetStatus }) {
       </dl>
 
       <p className="mt-3 text-[11px] leading-relaxed text-zinc-400">
-        Reported only. Manifold does not block a launch on this figure, and it
-        counts just the instances Manifold started, so treat it as a floor.
+        This only warns you and never stops a launch. It counts the machines
+        that Manifold started, so your bill can be higher.
       </p>
     </div>
   );

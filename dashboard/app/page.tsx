@@ -176,7 +176,7 @@ export default function InstancesPage() {
             <span className="text-zinc-500">
               {/* The historical total beside it is NOT derived here: it comes
                   from /spend/summary, the only place the cost formula lives. */}
-              {silentClouds.length > 0 ? "Known burn" : "Current burn"}:{" "}
+              {silentClouds.length > 0 ? "Known cost now" : "Cost now"}:{" "}
               <span className="font-medium tabular-nums text-zinc-900">
                 {data ? `${formatMoney(knownBurn(data))}/hr` : ""}
               </span>
@@ -351,8 +351,8 @@ function PendingLaunchCard({
             />
           </div>
           <p className="mt-1 text-[11px] text-amber-700">
-            Large GPU instances can take 15-40 minutes to boot. Safe to leave
-            this running.
+            Large machines can take 15 to 40 minutes to start. You can leave
+            this page.
           </p>
         </div>
       )}

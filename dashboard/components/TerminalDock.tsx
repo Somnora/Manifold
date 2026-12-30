@@ -498,7 +498,7 @@ export function TerminalDockProvider({
                   />
                   <DockButton
                     onClick={() => setOpen(false)}
-                    title="Hide the dock - every shell keeps running"
+                    title="Hide it. Every shell keeps running"
                     label="Hide"
                   />
                 </span>
@@ -551,10 +551,10 @@ function SessionBody({ session: s }: { session: Session }) {
         resumed={s.resumed}
         label={
           s.model
-            ? `Shell wired to ${s.model} (via the local proxy)`
+            ? `Shell on this computer, for programs that use ${s.model}`
             : s.kind === "local"
-              ? "Shell on this machine (loopback-only)"
-              : `${s.label} (SSH via the managed connection)`
+              ? "Shell on this computer"
+              : `${s.label}, over SSH`
         }
       />
     );

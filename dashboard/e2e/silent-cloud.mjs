@@ -97,7 +97,7 @@ ok((await chip.innerText()).trim() === `${total} + ?`,
    `the header counts both and says that it may not be all (${await chip.innerText()})`);
 ok((await chip.getAttribute("title")).startsWith("Lambda AI did not say what is running there."),
    "and why, on hover");
-ok((await body.innerText()).includes(`Known burn: ${total}`), "so does the page");
+ok((await body.innerText()).includes(`Known cost now: ${total}`), "so does the page");
 ok(!(await body.innerText()).includes(NOTHING), `"${NOTHING}" is not said`);
 await shot("silent-with-box");
 
@@ -150,7 +150,7 @@ ok((await notes.count()) === 0, "no cloud is named");
 
 answer = { instances: [box], clouds_not_answering: [], turned_off: [] };
 await open();
-await page.getByText(`Current burn: ${rate}`).waitFor({ timeout: 30000 });
+await page.getByText(`Cost now: ${rate}`).waitFor({ timeout: 30000 });
 ok(!/as of /.test(await body.innerText()), "a box that was just listed carries no date");
 ok(!(await body.innerText()).includes("Disk nearly full"), "no disk is named");
 await shot("all-answered");

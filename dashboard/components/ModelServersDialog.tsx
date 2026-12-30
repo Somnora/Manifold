@@ -13,10 +13,12 @@ const SEND =
 // the servers that somebody started by hand and told Manifold about.
 export function ModelServersDialog({
   instanceId,
+  model,
   onClose,
   onChanged,
 }: {
   instanceId: string;
+  model: string; // one of those that it serves
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -95,8 +97,9 @@ export function ModelServersDialog({
             >
               LoRA adapters and endpoints
             </h3>
-            <p className="break-all font-mono text-[11px] text-zinc-500">
-              {instanceId}
+            <p className="break-all text-[11px] text-zinc-500">
+              Of the machine that serves{" "}
+              <span className="font-mono">{model}</span>
             </p>
           </div>
           <button

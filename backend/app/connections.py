@@ -706,8 +706,9 @@ class ManagedConnection:
         except asyncssh.HostKeyNotVerifiable as exc:
             raise ConnectionError(
                 f"host key for {self.host} does not match the key pinned on "
-                f"first connect — possible MITM, or a stale pin if this IP "
-                f"was recycled outside Manifold ({exc})"
+                f"first connect. Either somebody is in between, or the address "
+                f"now belongs to another machine that Manifold did not launch "
+                f"({exc})"
             ) from exc
         if self._host_keys is not None and pinned is None:
             key = conn.get_server_host_key()

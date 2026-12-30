@@ -93,7 +93,7 @@ export function CommandPaletteButton() {
       {
         id: "act-approvals",
         label: `See what waits for your approval (${waiting ?? "not loaded"})`,
-        detail: "Approve or deny gated shell commands, file writes, and GPU launches",
+        detail: "Approve or deny commands, file changes and GPU launches",
         group: "Actions",
         keywords: "approve deny gate permission security",
         run: () => {
@@ -103,10 +103,10 @@ export function CommandPaletteButton() {
       },
       {
         id: "act-terminal",
-        label: "Toggle Local Terminal Dock",
-        detail: "Open or hide the docked shell at the bottom/right of the window",
+        label: "Open or Hide the Terminal",
+        detail: "A shell on this computer, beside the page",
         group: "Actions",
-        keywords: "shell pty bash zsh terminal dock",
+        keywords: "shell pty bash zsh local terminal dock toggle",
         run: () => {
           setOpen(false);
           toggleLocal();
@@ -123,9 +123,9 @@ export function CommandPaletteButton() {
       {
         id: "nav-instances",
         label: "Instances & GPU Workspaces",
-        detail: "Launch instances, manage multi-node clusters, view live burn",
+        detail: "Launch machines, see what runs and what it costs",
         group: "Navigate",
-        keywords: "home fleet gpu instances clusters",
+        keywords: "home fleet gpu instances clusters burn",
         run: () => go("/"),
       },
       {
@@ -155,25 +155,25 @@ export function CommandPaletteButton() {
       {
         id: "nav-storage",
         label: "Storage",
-        detail: "Persistent filesystems and S3 buckets",
+        detail: "Your filesystems and the files in them",
         group: "Navigate",
-        keywords: "storage filesystems volumes s3",
+        keywords: "storage persistent filesystems volumes s3 buckets",
         run: () => go("/storage"),
       },
       {
         id: "nav-autopilot",
         label: "Autopilot",
-        detail: "Autonomous GPU workflow runs with spend approval gates",
+        detail: "Give a model a goal. It runs the jobs and asks before it spends",
         group: "Navigate",
-        keywords: "autopilot autonomous runs",
+        keywords: "autopilot autonomous workflow runs approval",
         run: () => go("/autopilot"),
       },
       {
         id: "nav-history",
         label: "Activity, Spend & Worklog",
-        detail: "Spend history, audit log, and persistent markdown worklog",
+        detail: "What was spent, who did what, and a log of finished work",
         group: "Navigate",
-        keywords: "history spend audit worklog cost",
+        keywords: "history spend audit worklog cost markdown",
         run: () => go("/history"),
       },
       ...SETTINGS_TABS.map((t) => ({

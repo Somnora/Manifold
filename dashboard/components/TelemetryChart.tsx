@@ -95,7 +95,7 @@ export function TelemetryChart({ instanceId }: { instanceId: string }) {
   }
 
   if (state === "connecting" && gpus.length === 0) {
-    return <div className="mt-4 text-xs text-zinc-500 font-mono animate-pulse">Connecting to telemetry stream...</div>;
+    return <div className="mt-4 text-xs text-zinc-500 font-mono animate-pulse">Asking the machine how busy its GPU is...</div>;
   }
 
   return (

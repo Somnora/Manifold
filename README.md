@@ -56,7 +56,7 @@ Renting a GPU is easy. Renting one *safely* is not. Manifold's backend is
 the single gateway for every action, and the guards live there, not in any
 client:
 
-- **Spend guards.** Budget cap, concurrency limit, and a live burn rate in
+- **Spend guards.** Budget cap, concurrency limit, and the cost per hour in
   the header. Idle instances auto-terminate (default 30 min, keep-alive one
   click away), and the sweep checks the GPU before it acts: a box at 100%
   utilization is never "idle", even when the work driving it is invisible

@@ -128,11 +128,11 @@ const install = async (status) => {
      "a checkout is told how to start mock mode");
   await page.getByRole("button", { name: "Connect a cloud" }).click();
   await page.getByRole("button", { name: "I will add it later" }).click();
-  await page.getByLabel("Maximum hourly burn").fill("4,00");
+  await page.getByLabel("Most to spend per hour").fill("4,00");
   await page.getByRole("button", { name: "Save limits" }).click();
   ok(await page.getByText("written like 4.00").count() === 1 && sent.length === 0,
      `an hourly limit that is no number is not saved (${JSON.stringify(sent)})`);
-  await page.getByLabel("Maximum hourly burn").fill("6.50");
+  await page.getByLabel("Most to spend per hour").fill("6.50");
   await page.getByLabel("Monthly budget").fill("");
   await page.getByRole("button", { name: "Save limits" }).click();
   ok(await page.getByText("or 0 for none").count() >= 1 && sent.length === 0,
@@ -396,7 +396,7 @@ const install = async (status) => {
   ok(types[name].specs.gpus > 0 && types[name].regions_with_capacity.length === 0,
      `one watches for a GPU that is not free (${name})`);
   await page.getByRole("button", { name: "+ Launch Workspace" }).click();
-  name = await proposes(page.locator("form", { hasText: "Workspace Name" }));
+  name = await proposes(page.locator("form", { hasText: "Launch Workspace" }));
   ok(cheapest(name), `the workspace form proposes the cheapest GPU (${name})`);
 
   await visit(page, `${BASE}/jobs`, "/templates");

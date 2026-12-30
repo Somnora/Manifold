@@ -76,7 +76,7 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
   terminal_reaped: {
     about: "Jobs and agents",
     label: "A terminal shell is closed after being left detached",
-    hint: "Its grace period ran out and Manifold ended it, stopping anything running inside - an agent session included.",
+    hint: "Nobody came back to it in time, so Manifold ended it, with whatever ran inside, also an agent session.",
   },
   capacity_available: {
     about: "Machines",
@@ -278,8 +278,8 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
         </p>
         {prefs.guardrails.max_concurrent_instances > 4 && (
           <p className="mt-2 rounded border border-amber-300/40 bg-amber-50 px-2 py-1 text-[11px] text-amber-700">
-            {prefs.guardrails.max_concurrent_instances} simultaneous instances
-            can bill fast - the burn chip in the header shows the live total.
+            {prefs.guardrails.max_concurrent_instances} machines at once can cost
+            a lot quickly. The header shows what they cost together per hour.
           </p>
         )}
       </section>
@@ -327,9 +327,9 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
         </div>
 
         <p className="mt-3 border-t border-zinc-100 pt-3 text-xs text-zinc-400">
-          Why the shutdown is not gated by default: an approval nobody answers
-          auto-denies. Refusing a launch costs nothing. Refusing a shutdown
-          keeps the meter running.
+          Why ending a machine does not ask by default: what nobody answers is
+          denied. A launch that is denied costs nothing, a machine that is not
+          ended goes on costing money.
         </p>
       </section>
 
@@ -440,8 +440,8 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
         <p className="mt-1 text-xs text-zinc-500">
           Every finished job and Autopilot run is written as a markdown entry
           to worklog.md in the Manifold data folder. Mirror those entries
-          into a folder of yours - an Obsidian vault, a project repo - so
-          other tools and agents can read what Manifold accomplished.
+          into a folder of yours, for example an Obsidian vault or a project,
+          so other tools and agents can read what was done.
         </p>
         <label className="mt-3 block text-xs font-medium text-zinc-600">
           Mirror folder (blank = no mirror)

@@ -312,7 +312,7 @@ function UtilizationDetail({
   if (!util.available) {
     return (
       <p className="text-xs text-zinc-500">
-        No GPU telemetry recorded for this launch.
+        The GPU was not measured during this launch.
       </p>
     );
   }
@@ -332,8 +332,8 @@ function UtilizationDetail({
         </p>
       )}
       <p className="text-[11px] text-zinc-400">
-        Advisory only, from {util.sample_count} telemetry sample(s). Manifold
-        never changes your GPU choice.
+        From {util.sample_count} measurement(s). Manifold never changes your
+        GPU choice.
       </p>
     </div>
   );

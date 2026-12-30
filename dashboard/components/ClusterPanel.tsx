@@ -144,8 +144,8 @@ export function ClusterPanel() {
       !(await ask({
         title: `Terminate the GPU workspace ${name}?`,
         text:
-          "Its unsaved files are rescued first; termination stops if a " +
-          "file can't be saved.",
+          "Its unsaved files are saved first. If one cannot be saved, the " +
+          "workspace goes on running.",
         action: "Terminate",
       }))
     )
@@ -351,7 +351,7 @@ export function ClusterPanel() {
                     <span className="text-zinc-500">Not billing</span>
                   ) : (
                     <>
-                      <span className="text-zinc-500">Burn Rate:</span>
+                      <span className="text-zinc-500">Costs:</span>
                       {burn != null ? (
                         <span className="text-amber-700 font-semibold">${burn.toFixed(2)}/hr</span>
                       ) : (
@@ -378,10 +378,10 @@ export function ClusterPanel() {
                   {c.status === "provisioning" && !headRealId(c) && (
                     <span
                       className="flex items-center gap-1.5 rounded border border-zinc-200 px-2.5 py-1 text-xs text-zinc-400"
-                      title="The workspace node is still booting; SSH will be available once it comes online"
+                      title="The machine is still starting. SSH works once it is up."
                     >
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      Node provisioning...
+                      Starting...
                     </span>
                   )}
                   {c.status === "active" && c.node_count > 1 && (
@@ -482,7 +482,7 @@ export function ClusterPanel() {
                         ? (termBlocked.filesUnsaved ? "Saving..." : "Stopping...")
                         : (termBlocked.filesUnsaved
                           ? "Try saving them again, then terminate"
-                          : "Run the teardown again")}
+                          : "Try to end it again")}
                     </button>
                   )}
                   {termBlocked.filesUnsaved && (
@@ -556,14 +556,12 @@ export function ClusterPanel() {
             >
               <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-emerald-500 to-teal-400" />
               <h3 id="launch-workspace-title" className="text-lg font-semibold text-zinc-900 mb-1">Launch GPU Workspace</h3>
-              <p className="text-xs text-zinc-500">Provision one guarded cloud instance.</p>
+              <p className="text-xs text-zinc-500">One machine, within your limits for spending.</p>
               <LambdaOnlyNote className="mt-1" />
               <p className="mb-5 mt-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs leading-relaxed text-sky-900">
-                This form launches one machine; a multi-GPU type shards work
-                across that machine&apos;s GPUs. A cluster of several machines on a
-                private mesh is launched through the API or MCP (launch_cluster
-                with node_count), and stays switched off until the owner raises
-                clusters.max_nodes.
+                For a model or a training on several GPUs of one machine, choose a
+                type with several. Several machines that work together need
+                clusters.max_nodes in config.yaml raised first.
               </p>
 
               {formErr && (
@@ -574,7 +572,7 @@ export function ClusterPanel() {
 
               <form onSubmit={handleLaunch} className="space-y-4 text-sm">
                 <div>
-                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Workspace Name</label>
+                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Name</label>
                   <input
                     type="text"
                     value={name}
@@ -586,7 +584,7 @@ export function ClusterPanel() {
                 </div>
 
                 <div>
-                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">GPU Instance Type</label>
+                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">GPU</label>
                   <select
                     value={gpuType}
                     disabled={!offer}
@@ -622,7 +620,7 @@ export function ClusterPanel() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Nodes</label>
+                    <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Machines</label>
                     <select
                       value={nodeCount}
                       onChange={(e) => setNodeCount(Number(e.target.value))}
@@ -630,14 +628,14 @@ export function ClusterPanel() {
                     >
                       {[1, 2, 4, 8].map((n) => (
                         <option key={n} value={n}>
-                          {n === 1 ? "1 node (single machine)" : `${n} nodes (private mesh)`}
+                          {n === 1 ? "1 machine" : `${n} machines, connected privately`}
                         </option>
                       ))}
                     </select>
                   </div>
                   {nodeCount > 1 && (
                     <div>
-                      <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Mesh Mode</label>
+                      <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Connected by</label>
                       <select
                         value={meshMode}
                         onChange={(e) =>
@@ -645,16 +643,16 @@ export function ClusterPanel() {
                         }
                         className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-zinc-900 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all"
                       >
-                        <option value="">Auto (backend default)</option>
-                        <option value="wireguard">WireGuard private mesh</option>
-                        <option value="tailscale">Tailscale overlay mesh</option>
+                        <option value="">Default</option>
+                        <option value="wireguard">WireGuard</option>
+                        <option value="tailscale">Tailscale</option>
                       </select>
                     </div>
                   )}
                 </div>
 
                 <div>
-                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Persistent Storage Volume</label>
+                  <label className="block text-zinc-500 mb-1.5 text-xs font-medium">Filesystem</label>
                   <select
                     value={filesystem}
                     disabled={!offer}
@@ -684,7 +682,7 @@ export function ClusterPanel() {
 
                 <div className="pt-4 flex justify-between items-center border-t border-zinc-200">
                   <div className="text-xs text-zinc-500 flex flex-col">
-                    <span>Est. Burn Rate</span>
+                    <span>Costs</span>
                     {/* Catalog rate only. Never invent a number on the
                         screen where the user decides to spend: until the
                         catalog answers, say so. */}
@@ -712,7 +710,7 @@ export function ClusterPanel() {
                       disabled={launching || !gpuType || !region}
                       className="rounded-lg bg-emerald-600 px-5 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors"
                     >
-                      {launching ? "Provisioning..." : "Launch Workspace"}
+                      {launching ? "Launching..." : "Launch Workspace"}
                     </button>
                   </div>
                 </div>
@@ -815,7 +813,7 @@ function ClusterMeshDetail({
                       : "bg-zinc-100 text-zinc-500"
                 }`}
               >
-                fw: {mesh.firewall_ok === true ? "ok" : mesh.firewall_ok === false ? "failed" : "—"}
+                firewall: {mesh.firewall_ok === true ? "ok" : mesh.firewall_ok === false ? "failed" : "—"}
               </span>
             )}
           </div>
@@ -896,7 +894,7 @@ function ClusterMeshDetail({
                             {node.lambda_instance_id}
                           </span>
                         ) : nodeComingUp(node) ? (
-                          <span className="text-zinc-400">provisioning...</span>
+                          <span className="text-zinc-400">starting...</span>
                         ) : (
                           <span className="text-zinc-400">none recorded</span>
                         )}

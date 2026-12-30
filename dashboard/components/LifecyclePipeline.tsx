@@ -75,9 +75,6 @@ export function LifecyclePipeline({ task }: { task: Task }) {
         </p>
       )}
       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-zinc-500">
-        {task.instance_id && (
-          <span className="font-mono">instance {task.instance_id}</span>
-        )}
         {ready != null && ready >= 0 && (
           <span>GPU ready in {formatSeconds(ready)}</span>
         )}
