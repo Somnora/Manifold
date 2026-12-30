@@ -24646,3 +24646,7 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   bill less for what is.
 - **Not chosen:** taking the fields `lower_bound` and `disclaimer` out of
   `GET /spend`: agents read them.
+- **Packing (same day):** `scripts/build-backend.sh` packs every part of asyncssh.
+  The lock has 2.24, which works without that. 2.25 loads its parts by name, and
+  the packed backend ended at its start when it was tried: whoever raises the
+  lock would only have noticed in the release build.

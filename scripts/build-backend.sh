@@ -29,7 +29,10 @@ if [ "$(uname -sm)" = "Darwin x86_64" ]; then
 fi
 uv sync --dev
 SEP=":"; [ "${OS:-}" = "Windows_NT" ] && SEP=";"
+# asyncssh loads its parts by name since 2.25, which PyInstaller does not see: the
+# packed backend then ends at its start.
 uv run pyinstaller --noconfirm --clean --onedir --name manifold-backend \
+  --collect-submodules asyncssh \
   --add-data "../dashboard/out${SEP}ui" \
   --add-data "../templates${SEP}templates" \
   --add-data "../sidecar${SEP}sidecar" \
