@@ -6879,8 +6879,15 @@ def create_app(
 
     @app.get("/watches")
     async def list_watches():
+        watches = db.list_watches()
+        for watch in watches:
+            if watch["status"] == "available" and (later := db.launched_since(
+                    watch["triggered_at"], provider=watch["provider"],
+                    instance_type=watch["instance_type"], region=watch["region"],
+                    created_by=watch["created_by"])):
+                watch["launched_since"] = later
         return {
-            "watches": db.list_watches(),
+            "watches": watches,
             "auto_launch_enabled": settings.watches.auto_launch_enabled,
         }
 
@@ -7960,6 +7967,14 @@ def create_app(
         # What its card and the bell call the machine (Phase 541).
         if name := names.get(launch["lambda_instance_id"]):
             launch = {**launch, "name": name}
+        # One that may have left a machine is not over by a later one.
+        if (launch["status"] == "failed" and not launch["lambda_instance_id"]
+                and not launch["create_unconfirmed_at"]
+                and (later := db.launched_since(
+                    launch["failed_at"], provider=launch["provider"],
+                    instance_type=launch["requested_type"],
+                    created_by=launch["created_by"]))):
+            launch = {**launch, "launched_since": later}
         connected = (orchestrator.connection_state(launch["lambda_instance_id"])
                      == ConnectionState.CONNECTED)
         return launch_progress(

@@ -948,18 +948,16 @@ export function LaunchForm({
                   </option>
                 ))}
             <option value={SCRATCH_ONLY}>
-              None, only the machine&rsquo;s own disk
-              {isGcp
-                ? volumeAnswer === null
-                  ? " (asking Google for your volumes...)"
-                  : volumes.length === 0 && !volumesFailed
-                    ? " (no volumes in this project)"
-                    : ""
-                : provider !== LAMBDA_PROVIDER
-                  ? ` (${cloudName(provider)} machines have no filesystem)`
-                  : loaded && filesystemsInRegion.length === 0
-                    ? " (no filesystem in this region)"
-                    : ""}
+              {/* Short enough for the field: the reason was cut off (Phase 565). */}
+              {isGcp && volumeAnswer === null
+                ? "None (asking Google for your volumes...)"
+                : isGcp && volumes.length === 0 && !volumesFailed
+                  ? "None (no volumes in this project)"
+                  : !isGcp && provider !== LAMBDA_PROVIDER
+                    ? `None (${cloudName(provider)} machines have none)`
+                    : !isGcp && loaded && filesystemsInRegion.length === 0
+                      ? "None (no filesystem in this region)"
+                      : "None, only the machine\u2019s own disk"}
             </option>
           </select>
         </label>

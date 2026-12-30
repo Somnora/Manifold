@@ -1261,6 +1261,8 @@ class Database:
         # Phase 489: what whoever launched it called the machine. NULL: nobody
         # gave a name, or the row is older.
         self._ensure_column("launches", "name", "TEXT")
+        # When it failed (Phase 565). NULL on what failed before.
+        self._ensure_column("launches", "failed_at", "TEXT")
         # Phase 273: what makes an alias stop waking after wakes in vain.
         self._ensure_column("autowake_aliases", "failed_wakes",
                             "INTEGER NOT NULL DEFAULT 0")
@@ -1600,10 +1602,32 @@ class Database:
         if unknown:
             raise ValueError(f"unknown launch fields: {unknown}")
         cols = ", ".join(f"{k} = ?" for k in fields)
+        values = list(fields.values())
+        if fields.get("status") == "failed":
+            # When it failed, not when its reason was worded again.
+            cols += ", failed_at = CASE status WHEN 'failed' THEN failed_at ELSE ? END"
+            values.append(utcnow())
         self._execute(
-            f"UPDATE launches SET {cols} WHERE id = ?",
-            (*fields.values(), launch_id),
-        )
+            f"UPDATE launches SET {cols} WHERE id = ?", (*values, launch_id))
+
+    def launched_since(self, since: str | None, *, provider: str | None,
+                       instance_type: str, created_by: str | None,
+                       region: str | None = None) -> str | None:
+        """The launch with which somebody got such a machine after `since`,
+        when a launch of theirs had failed or a watch had found one (Phase
+        565): there is nothing left to do about those. None: there is none."""
+        if not since:
+            return None
+        row = self._execute(
+            """SELECT id FROM launches
+               WHERE created_at >= ? AND provider = ? AND created_by IS ?
+                 AND ? IN (requested_type, launched_type)
+                 AND (? IS NULL OR region = ?)
+                 AND lambda_instance_id IS NOT NULL
+               ORDER BY created_at LIMIT 1""",
+            (since, provider or "lambda", created_by, instance_type, region, region),
+        ).fetchone()
+        return row["id"] if row else None
 
     def get_launch(self, launch_id: str) -> dict | None:
         row = self._execute(

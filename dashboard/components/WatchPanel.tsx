@@ -278,7 +278,7 @@ export function WatchPanel({
               className="flex flex-wrap items-center justify-between gap-x-3 py-2"
             >
               <div className="flex items-center gap-2 text-sm">
-                <StatusBadge status={w.status} />
+                <StatusBadge status={w.launched_since ? "launched" : w.status} />
                 <span>
                   {types[w.instance_type]?.description ?? w.instance_type} in{" "}
                   {w.region ?? "any region"}
@@ -294,13 +294,13 @@ export function WatchPanel({
                 )}
               </div>
               <div className="flex items-center gap-3 text-xs text-zinc-500">
-                {w.status === "available" && w.triggered_at && (
+                {w.status === "available" && w.triggered_at && !w.launched_since && (
                   <span className="font-medium text-emerald-700">
                     free on {formatDate(w.triggered_at)}
                     {!w.region && w.free_in && ` in ${w.free_in.join(", ")}`}
                   </span>
                 )}
-                {w.status === "available" && (
+                {w.status === "available" && !w.launched_since && (
                   <button
                     onClick={() => onLaunch(w)}
                     className="rounded bg-zinc-900 px-2 py-0.5 font-medium text-white hover:bg-zinc-700"

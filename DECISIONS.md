@@ -26327,3 +26327,23 @@ fault. `overflow-wrap: anywhere`: it also lets columns shrink to one letter.
 
 **Why:** Run one by one, all of these checks passed on this Mac. GitHub runs them one after
 the other against the same backend.
+
+## 2026-12-30 - Phase 565: a failure is shown when it happens, and until it is over
+
+**Decided:**
+- A launch keeps when it failed (`launches.failed_at`). The Machines page shows a failed
+  launch for 15 minutes from then. It counted from the request before, and a machine that
+  does not come up fails after 40 minutes: its card was never shown.
+- `GET /launches` and `GET /watches` say `launched_since` when the same person got such a
+  machine after the launch had failed or the watch had found it. The page then leaves out
+  the failed card and "Launch it". A failure that may have left a machine is never over.
+- `instance_adopted` in the audit log names the machines and only those that Manifold did
+  not launch. When the cloud called one of its own active a moment before the launch asked
+  again, the log said "launched outside Manifold" (3 of 10 such entries on the owner's Mac).
+
+**Alternatives:** A longer window from the request: a failure of one minute would stay for
+an hour. Changing the watch's state in the database: the answer would be late by one look.
+Any later launch, whoever asked: a colleague's machine does not end somebody's wish.
+
+**Why:** The end of the walk of Phase 563: with the machine running, the page still showed
+"No capacity" in red and "Launch it" for the same GPU, one click from a second machine.

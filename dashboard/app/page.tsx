@@ -22,7 +22,7 @@ import {
   SpendTotalLink,
 } from "@/components/SpendSummary";
 import { knownBurn } from "@/lib/fleet";
-import { formatMoney } from "@/lib/format";
+import { formatDate, formatMoney } from "@/lib/format";
 import { useGpuWords } from "@/lib/gpuWords";
 
 const IN_FLIGHT = ["launching", "retrying", "booting"];
@@ -87,14 +87,17 @@ export default function InstancesPage() {
   const inFlight = underWay.filter(
     (l) => !instances.some((i) => i.id === l.lambda_instance_id),
   );
-  // Recent failures stay visible until dismissed: never fail silently.
-  // Recent when the list was read, which is every two seconds.
+  // Recent failures stay visible until dismissed or until the same was launched
+  // after all: never fail silently. Recent when the list was read, which is every
+  // two seconds. A machine that never came up has failed 40 minutes after it was
+  // asked for: the time of the failure counts.
   const readAt = lastSuccess?.getTime() ?? 0;
   const failed = launches.filter(
     (l) =>
       l.status === "failed" &&
       !dismissed.has(l.id) &&
-      readAt - new Date(l.created_at).getTime() < RECENT_FAILURE_WINDOW_MS,
+      !l.launched_since &&
+      readAt - new Date(l.failed_at ?? l.created_at).getTime() < RECENT_FAILURE_WINDOW_MS,
   );
 
   // The GPU somebody wants to be told about; with empty names when they said
@@ -396,6 +399,7 @@ function FailedLaunchCard({
           </span>
           <span className="text-xs text-zinc-500">
             after {launch.attempts} attempt{launch.attempts === 1 ? "" : "s"}
+            {launch.failed_at && `, ${formatDate(launch.failed_at)}`}
           </span>
         </div>
         <button

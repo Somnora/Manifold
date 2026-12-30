@@ -739,16 +739,22 @@ async function whatIsFree() {
   await answer("/regions", () => ({ regions: ["r1", "r2", "r3"].map((code) => ({ code, name: code })) }));
   await answer("/filesystems", () => ({ filesystems: ["r1", "r2"].map((region) => ({ name: `files-${region}`,
     id: region, region, mount_point: `/lambda/nfs/files-${region}`, is_in_use: false, bytes_used: 0 })) }));
+  let used = false;
   await answer("/watches", () => ({ auto_launch_enabled: false, watches: [{ id: "w-1", status: "available",
+    ...(used && { launched_since: "l-9" }),
     created_at: "2026-12-29T12:00:00+00:00", last_checked: "2026-12-29T13:00:00+00:00",
     triggered_at: "2026-12-29T13:00:00+00:00", instance_type: "dear", region: "r2", provider: "lambda",
     filesystem: null, auto_launch: 0, detail: null }] }));
   // One that failed, and wanted no filesystem.
+  // One was asked for 40 minutes ago and failed now. After another the same was launched.
   const refusals = ["l-0"];
-  await answer("/launches", () => ({ launches: refusals.map((id) => ({ id, provider: "lambda", status: "failed",
-    created_at: new Date().toISOString(), requested_type: "dear", launched_type: null, region: "r3", filesystem: "", connection_mode: "direct-ssh",
+  const minutesAgo = (n) => new Date(Date.now() - n * 60000).toISOString();
+  await answer("/launches", () => ({ launches: [...refusals, "l-late", "l-over"].map((id) => ({ id, provider: "lambda", status: "failed",
+    created_at: minutesAgo(id === "l-late" ? 40 : 0), failed_at: minutesAgo(0), requested_type: "dear",
+    ...(id === "l-over" && { launched_since: "l-9" }), launched_type: null, region: "r3", filesystem: "", connection_mode: "direct-ssh",
     hourly_rate_cents: 200, attempts: 5, found_no_gpu: true, settled: true,
-    error: "No capacity after 5 attempts: no dear is free in r3. Free in r3: cheap (2 GPUs) in r1.",
+    error: id === "l-late" ? "It never came up." : id === "l-over" ? "Nobody needs to read this."
+      : "No capacity after 5 attempts: no dear is free in r3. Free in r3: cheap (2 GPUs) in r1.",
     lambda_instance_id: null, launched_at: null, active_at: null, terminated_at: null })) }));
   await answer("/machine-types", () => ({ machine_types: { lambda: { dear: "2 dollar GPU", cheap: "1 dollar GPU (8 GB)" } } }));
   const sent = [];
@@ -801,7 +807,10 @@ async function whatIsFree() {
   ok(await says(page, "Failed launches") && await says(page, "2 dollar GPU in r3") &&
      await says(page, "no 2 dollar GPU is free in r3. Free in r3: 1 dollar GPU (2 GPUs) in r1."),
      "a launch that failed names its GPU in words, and so does the reason");
-  await page.getByRole("button", { name: "Fill in the form again" }).click();
+  ok(await says(page, "It never came up."), "one that was asked for long ago and failed now is shown");
+  ok(await page.getByText("Nobody needs to read this.").count() === 0,
+     "one is not, when the same was launched after all");
+  await page.getByRole("button", { name: "Fill in the form again" }).first().click();
   // The button waits for the new list, as after "Launch it".
   await until(async () => (await stands()).startsWith("dear r3") && await launch.isEnabled());
   ok((await stands()) === "dear r3 __scratch_only__" && await launch.isEnabled(),
@@ -823,6 +832,11 @@ async function whatIsFree() {
   await page.getByRole("button", { name: "Launch it" }).click();
   ok(await says(page, "2 dollar GPU is not free in r2 any more.") && await launch.isDisabled(),
      "one that is gone meanwhile says so");
+  used = true;
+  await page.clock.fastForward(6000);
+  const watch = page.locator("li", { hasText: "2 dollar GPU" });
+  ok(await until(() => watch.getByText("launched", { exact: true }).isVisible()) && await page.getByRole("button", { name: "Launch it" }).count() === 0,
+     "a watch whose GPU was launched does not offer it again");
   await page.close();
 }
 

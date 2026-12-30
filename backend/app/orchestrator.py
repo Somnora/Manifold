@@ -7752,6 +7752,7 @@ class Orchestrator:
                      if cloud.answered for inst in cloud.instances]
 
         adopted = 0
+        foreign: list[str] = []
         for inst in instances:
             if inst.status != "active" or not inst.ip:
                 continue
@@ -7771,6 +7772,8 @@ class Orchestrator:
             try:
                 self._open_connection(mode, inst)
                 adopted += 1
+                if launch is None:
+                    foreign.append(inst.id)
                 logger.info("reconnecting to running instance %s (%s)",
                             inst.id, inst.name)
             except Exception:
@@ -7782,11 +7785,12 @@ class Orchestrator:
                     f"re-established connections to {adopted} "
                     f"running instance(s)",
                 )
-            else:
+            elif foreign:
+                # One of our own that the cloud calls active before its launch
+                # has asked again is connected to here too (Phase 565).
                 self.db.note(
                     "backend", "instance_adopted",
-                    f"connected to {adopted} running instance(s) "
-                    f"launched outside Manifold",
+                    f"connected to {', '.join(foreign)}, launched outside Manifold",
                 )
         return adopted
 

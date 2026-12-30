@@ -576,6 +576,10 @@ export type Launch = {
   connected_at?: string | null;
   active_at: string | null;
   terminated_at: string | null;
+  // Null on a launch that failed before this was kept, and on all others.
+  failed_at?: string | null;
+  // Only on one that failed: the launch that got such a machine since.
+  launched_since?: string;
   // How the launch's script stands, also when its machine is gone. Never the
   // script itself. Absent: there was none, or it never started.
   bootstrap?: ScriptState;
@@ -946,6 +950,8 @@ export type Watch = {
   last_checked: string | null;
   // When it was free. On a watch that goes on: when its last launch lost.
   triggered_at: string | null;
+  // Only on one that found it: the launch that got such a machine since.
+  launched_since?: string;
   // Why it was not launched, or why the watch goes on.
   detail: string | null;
 };
