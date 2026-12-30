@@ -798,7 +798,7 @@ async def test_the_budget_fails_a_stuck_volume_and_leaves_the_box_running(
     assert launch["status"] == "failed"
     assert "data volume 'crops'" in launch["error"]
     assert "not attached" in launch["error"]
-    assert "still be running and billing" in launch["error"]
+    assert "yet; it may still be running and cost money" in launch["error"]
     # Never destroyed to tidy up a status field.
     assert gate.client.instances[gate.instance_id].status == "active"
 

@@ -7239,7 +7239,7 @@ class Orchestrator:
         extra = {"ssh_unanswered_at": utcnow()} if ssh_never_answered else {}
         self.db.update_launch(
             launch_id, status="failed",
-            error=f"{detail}; it{_MAY_RUN}",
+            error=f"{detail.rstrip('.')}; it{_MAY_RUN}",
             **extra,
         )
         self.db.record_audit(
