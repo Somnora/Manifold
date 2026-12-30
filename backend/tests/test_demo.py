@@ -100,7 +100,7 @@ def test_the_demo_runs_beside_the_app_and_leaves_nothing(tmp_path):
             assert time.monotonic() < end, seen["status"]
             time.sleep(0.1)
         said = json.dumps(seen["turns"])
-        assert "manifold-seed" in said and "Mock mode: no model is running" in said, said
+        assert "a10-" in said and "Mock mode: no model is running" in said, said
         assert "invalid arguments" not in said
         launched = httpx.post(f"{url}/instances", timeout=PATIENCE_SECONDS, json={
             "instance_type": "gpu_1x_a10", "region": "us-east-1",
