@@ -23,10 +23,12 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.request
 from pathlib import Path
 
 PROGRAM = [os.path.abspath(sys.argv[1]), *sys.argv[2:]]
+PROJECT = Path(__file__).resolve().parent.parent / "backend" / "pyproject.toml"
 WINDOWS = os.name == "nt"
 failed: list[str] = []
 
@@ -101,6 +103,14 @@ class Bridge:
     def instances(self) -> str:
         return self.ask("tools/call", {"name": "list_instances", "arguments": {}}
                         )["content"][0]["text"]
+
+
+def check_version(app: App) -> None:
+    """The number comes from the package's own entry, which the packing can leave out
+    without a word. The app then calls itself "unknown" and never hears of a newer one."""
+    ours = tomllib.loads(PROJECT.read_text(encoding="utf-8"))["project"]["version"]
+    said = json.loads(urllib.request.urlopen(f"{app.url}/health", timeout=20).read())
+    ok(said["version"] == ours, f"it knows that it is version {ours}", said)
 
 
 def as_from_finder() -> dict:
@@ -191,6 +201,7 @@ def check(folder: Path) -> None:
             return
         page = urllib.request.urlopen(app.url, timeout=20).read()
         ok(b"Manifold" in page, "the pages are in it", page[:200])
+        check_version(app)
         said = bridge.instances()
         ok('"instances"' in said, "the agent finds it, with its token", said)
         if not WINDOWS:

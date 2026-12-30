@@ -26193,3 +26193,17 @@ and nobody is there to say so to.
 
 **Why:** Walked through a first launch while Lambda had nothing free. The way out was a
 watch, and it asked a stranger to pick one of 18 regions and hope.
+
+## 2026-12-30 - Phase 557: the packed app knows its version
+
+**Decided:** `check-packaged-backend.py` asks the packed backend for its version and
+compares it with `pyproject.toml`. It runs in the release build on every system.
+
+**Alternatives:** Refusing to start without a version: a person can do nothing about it,
+and everything else works. Writing the number into a file of our own: one more place
+to change with each release.
+
+**Why:** A build made by hand left the package's own entry out. It started, answered
+everything, and called itself "unknown", so it would never have heard of a newer
+version. The release build compared the number on the Mac only, after the dmg was made;
+on Windows nothing did.
