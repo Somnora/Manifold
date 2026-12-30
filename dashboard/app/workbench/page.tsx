@@ -143,10 +143,14 @@ export default function WorkbenchPage() {
   const [showLeft, setShowLeft] = useState(true);
   const [showRight, setShowRight] = useState(true);
 
-  const [composer, setComposer] = useState("");
+  // What is being written to each session. With one text for all of them, a message begun
+  // here stood in the box of the next session that was opened, and Enter sent it there.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
-  const [actionErr, setActionErr] = useState("");
-  const [actionMsg, setActionMsg] = useState("");
+  // What came of the last act on each session. An answer that is late is about the
+  // session it was asked for, not about the one that is open by then.
+  const [errs, setErrs] = useState<Record<string, string>>({});
+  const [msgs, setMsgs] = useState<Record<string, string>>({});
 
   // Live SSE streaming deltas (reset whenever turn completes or session changes).
   const [liveThinking, setLiveThinking] = useState("");
@@ -155,7 +159,7 @@ export default function WorkbenchPage() {
   const [noAnswer, setNoAnswer] = useState("");
   const [liveToolOutput, setLiveToolOutput] = useState("");
   const [sseConnected, setSseConnected] = useState(false);
-  const [expandedThink, setExpandedThink] = useState<Record<number, boolean>>({});
+  const [expandedThink, setExpandedThink] = useState<Record<string, boolean>>({});
   const { box, onScroll, follow, following } = useFollow();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const {
@@ -184,6 +188,7 @@ export default function WorkbenchPage() {
     (sessions?.find((s) => !isHelper(s)) ?? sessions?.[0])?.id ?? null;
   if (selectedId === null && newestId !== null) setSelectedId(newestId);
   const activeId = selectedId ?? newestId;
+  const composer = (activeId && drafts[activeId]) || "";
   // Without a session there is nothing to say at the right.
   const details = showRight && !!activeId;
 
@@ -211,14 +216,16 @@ export default function WorkbenchPage() {
     refresh: refreshSwarm,
   } = usePolling(loadSwarm, 4000, activeId);
 
-  // What was said about the session before is not about this one.
-  function show(id: string) {
-    setSelectedId(id);
-    setActionErr("");
-    setActionMsg("");
+  const actionErr = (activeId && errs[activeId]) || "";
+  const actionMsg = (activeId && msgs[activeId]) || "";
+  function setActionErr(text: string) {
+    if (activeId) setErrs((was) => ({ ...was, [activeId]: text }));
+  }
+  function setActionMsg(text: string, of = activeId) {
+    if (of) setMsgs((was) => ({ ...was, [of]: text }));
   }
   function choose(id: string) {
-    show(id);
+    setSelectedId(id);
     remember("session", id);
   }
 
@@ -292,11 +299,13 @@ export default function WorkbenchPage() {
     return () => ctrl.abort();
   }, [activeId, refreshSession, refreshSessions, refreshSwarm]);
 
-  function resizeComposer(el: HTMLTextAreaElement | null) {
+  // As high as what stands in it, also when a session with a draft is opened.
+  useEffect(() => {
+    const el = composerRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  }
+    if (composer) el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [composer, session?.id]);
 
   async function submitComposer() {
     if (!activeId || !composer.trim() || sending) return;
@@ -307,10 +316,11 @@ export default function WorkbenchPage() {
     try {
       await api.sendHarnessMessage(activeId, sent);
       // Only what was sent goes: somebody may have written on meanwhile.
-      const now = (composerRef.current?.value ?? "").trimStart();
-      const left = now.startsWith(sent) ? now.slice(sent.length).trimStart() : now;
-      setComposer(left);
-      if (!left && composerRef.current) composerRef.current.style.height = "auto";
+      setDrafts((was) => {
+        const now = (was[activeId] ?? "").trimStart();
+        const left = now.startsWith(sent) ? now.slice(sent.length).trimStart() : now;
+        return { ...was, [activeId]: left };
+      });
       follow();
       refreshSession();
       refreshSessions();
@@ -380,7 +390,7 @@ export default function WorkbenchPage() {
         from_step: stepIndex,
       });
       choose(forked.id);
-      setActionMsg(`Forked new session ${forked.id} from step ${stepIndex}.`);
+      setActionMsg(`Forked new session ${forked.id} from step ${stepIndex}.`, forked.id);
       refreshSessions();
     } catch (ex) {
       setActionErr(ex instanceof ApiError ? ex.message : String(ex));
@@ -481,7 +491,7 @@ export default function WorkbenchPage() {
           },
           session: (id) => {
             setPageTab("cockpit");
-            if (id !== selectedId) show(id);
+            if (id !== selectedId) setSelectedId(id);
           },
         }}
       />
@@ -805,7 +815,8 @@ export default function WorkbenchPage() {
                         }
 
                         if (t.role === "assistant") {
-                          const thinkOpen = !!expandedThink[t.step_index];
+                          const thought = `${session.id}-${t.step_index}`;
+                          const thinkOpen = !!expandedThink[thought];
                           const tier = t.meta?.tier as string | undefined;
                           return (
                             <div
@@ -840,7 +851,7 @@ export default function WorkbenchPage() {
                                     onClick={() =>
                                       setExpandedThink((prev) => ({
                                         ...prev,
-                                        [t.step_index]: !prev[t.step_index],
+                                        [thought]: !prev[thought],
                                       }))
                                     }
                                     className="flex w-full items-center justify-between px-2.5 py-1.5 text-left font-mono text-[11px] text-zinc-500"
@@ -1003,8 +1014,8 @@ export default function WorkbenchPage() {
                         rows={1}
                         value={composer}
                         onChange={(e) => {
-                          setComposer(e.target.value);
-                          resizeComposer(e.target);
+                          const text = e.target.value;
+                          if (activeId) setDrafts((was) => ({ ...was, [activeId]: text }));
                         }}
                         onKeyDown={onComposerKeyDown}
                         placeholder={

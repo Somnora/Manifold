@@ -25469,6 +25469,10 @@ connected ones. What was chosen stays in its list with what became of it ("not c
 "gone", "failed", "removed"), and a sentence says what that means for the job. The person
 changes it; nothing is changed for them.
 
+**The Workbench as well:** A message that is begun belongs to its session. One text stood in
+the box of whichever session was open, and Enter sent it there. What came of an act (an
+error, "Forked") is shown with the session it was about, also when its answer is late.
+
 **Alternatives:** Dropping the choice when it ends. The job would then run on another machine
 than the one that was meant, or at once instead of after a job that did not succeed.
 

@@ -137,6 +137,23 @@ await box.press("Enter");
 await page.getByRole("button", { name: "Send", exact: true }).waitFor({ timeout: 10000 });
 ok(await box.inputValue() === "" && sentTo.length === 3, "and what was sent goes");
 
+// 6b. A message that was begun stays with its session (Phase 512).
+await box.fill("Only for Alpha");
+await choose("Beta");
+await talk("Beta").waitFor({ timeout: 10000 });
+ok(await box.inputValue() === "", "it does not stand in the box of the next one");
+await choose("Alpha");
+await talk("Alpha").waitFor({ timeout: 10000 });
+ok(await box.inputValue() === "Only for Alpha", "and is there again with its own");
+await box.press("Enter");
+await choose("Beta");
+await talk("Beta").waitFor({ timeout: 10000 });
+await box.fill("Only for Beta");
+await sleep(1500);
+ok(await box.inputValue() === "Only for Beta" && sentTo.at(-1) === "a",
+   "what is on its way to one session takes nothing from another");
+await box.fill("");
+
 // 7. A link to another session, on the Workbench itself. The page read its
 // address once, as it opened, and such a link did nothing (Phase 485).
 const at = new Date().toISOString();
