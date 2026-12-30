@@ -67,6 +67,7 @@ from typing import Awaitable, Callable, Mapping, Sequence
 
 from .db import LIVE_LAUNCH_STATUSES
 from .hub_links import not_a_name
+from .providers.base import cloud_name
 from .gateway_router import (
     ALIAS_NAME_RE,
     Endpoint,
@@ -860,9 +861,9 @@ class Autowake:
         self._notify(
             "setup_incomplete", f"Model alias {name} no longer wakes",
             reason[:1].upper() + reason[1:]
-            + (f" Its last machine {row['instance_id']} may still run: its "
-               f"idle timeout ends it, or terminate it yourself."
-               if row.get("launch_id") else ""),
+            + (f" Its last machine {self._db.machine_name(row['instance_id'])} may "
+               f"still run: its idle timeout ends it, or end it yourself."
+               if row.get("launch_id") and row.get("instance_id") else ""),
             ref=name)
 
     def _recover(self, row: dict) -> dict | None:
@@ -1072,7 +1073,7 @@ class Autowake:
                 "approval_requested",
                 f"Model alias {name} wants to launch a GPU",
                 f"{row['instance_type']} in {row['region']} "
-                f"({row['provider']}"
+                f"({cloud_name(row['provider'])}"
                 + (f", ${rate:.2f} per hour" if rate is not None else "")
                 + f") to serve {row['model_id']}. Nothing "
                 f"is launched until you decide; it is denied after "

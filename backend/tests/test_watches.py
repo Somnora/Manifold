@@ -19,6 +19,9 @@ from app.providers.base import ProviderUnreachable
 from app.task_queue import SQLiteTaskQueue
 from tests.conftest import launch_calls, make_settings, mock_connect_fn
 
+# As the bell says it (Phase 560), and not "gpu_1x_a10 in us-east-1".
+A10 = f"{MockLambdaClient().instance_types['gpu_1x_a10'].description} in Virginia, USA (us-east-1)"
+
 
 def wait_until(predicate, timeout=8.0, interval=0.02, message="condition"):
     deadline = time.monotonic() + timeout
@@ -259,7 +262,7 @@ def rig(tmp_path, db):
 async def test_the_bell_rings_when_there_is_a_machine(rig):
     watch = await rig.look()
     assert watch["status"] == "launched"
-    assert rig.told == [("Your watch got a gpu_1x_a10 in us-east-1",
+    assert rig.told == [(f"Your watch got a {A10}",
                          "It is starting, and costs $1.29 an hour until it is ended.")]
     assert (await rig.look())["status"] == "launched" and len(rig.cloud.launch_calls) == 1
     await rig.orch.shutdown()
@@ -325,7 +328,7 @@ async def test_a_watch_that_is_cancelled_during_the_look_launches_nothing(
 @pytest.mark.parametrize("end, says", [
     (LaunchRejected(503, "no answer", "provider"), []),
     (LaunchRejected(409, "One instance runs already.", "concurrency"), []),
-    (None, ["A gpu_1x_a10 is being launched all the same"])])
+    (None, [f"{A10} is being launched all the same"])])
 async def test_one_cancelled_during_its_launch_stays_cancelled(
         rig, monkeypatch, end, says):
     async def request(**_):
@@ -346,7 +349,7 @@ async def test_a_refusal_is_said(rig, monkeypatch):
     watch = await rig.look()
     assert (watch["status"], watch["detail"]) == ("available", "One instance runs already.")
     [(title, body)] = rig.told
-    assert title == "gpu_1x_a10 is free in us-east-1, and was not launched"
+    assert title == f"{A10} was free, and was not launched"
     assert body.startswith("One instance runs already. The watch is over")
 
 

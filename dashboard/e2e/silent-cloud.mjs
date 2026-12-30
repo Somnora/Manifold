@@ -425,7 +425,7 @@ await shot("job-out-of-reach");
 const waiting = [
   ["its cloud cannot be asked for a GPU right now: Lambda could not be reached.", "Waiting for the cloud"],
   ["waiting for a free machine slot (one runs already)", "Waiting for a slot"],
-  ["no gpu_1x_gh200 capacity in us-east-1; will launch the moment it appears", "Waiting for capacity"]];
+  ["no 1x GH200 (96 GB) is free in Virginia, USA (us-east-1); it launches as soon as one is", "Waiting for capacity"]];
 await page.unroute(`${BASE}/tasks`);
 await page.route(`${BASE}/tasks`, (route) =>
   route.request().resourceType() === "document" ? route.continue() : route.fulfill({ json: { tasks:

@@ -1316,7 +1316,7 @@ async def test_a_model_that_never_works_does_not_pay_for_ever(harness):
     assert "CUDA out of memory" in err.message and "save the alias again" in err.message
     [(kind, title, body)] = told                    # once, not at every request
     assert (kind, title) == ("setup_incomplete", f"Model alias {NAME} no longer wakes")
-    assert body.startswith("The last 2 wakes each") and "i-1 may still run" in body
+    assert body.startswith("The last 2 wakes each") and "gpu_1x_h100_pcie may still run" in body
     [shown] = harness.service.list()
     assert shown["gave_up"] and shown["last_refusal"]["code"] == "gave_up"
     assert harness.row()["launch_id"] is None       # its machine is gone

@@ -26239,3 +26239,17 @@ and leaves the setup script and everything else that was typed as it is.
 **Why:** The form asked once. In the app, which stays open for days, it offered what had
 been free when it was opened. When a watch rang the bell, its GPU still stood there as out
 of capacity and could not be chosen until the page was loaded again.
+
+## 2026-12-30 - Phase 560: the bell and a waiting job name the GPU in words
+
+**Decided:** What a capacity watch and a job that brings its own GPU say to a person
+names the machine as its cloud describes it and the region by its name: "1x A10 (24 GB
+PCIe) in Virginia, USA (us-east-1)". The dispatcher remembers the descriptions whenever it
+reads a catalog. A name for models that no longer wakes says which machine may still run
+by the name on its card. The audit log keeps types, regions and ids.
+
+**Alternatives:** Making words out of the code ("gpu_1x_a10" to "1x A10"): each cloud has
+its own codes, and a guess can be wrong. Until a catalog was read, the code stands there.
+
+**Why:** Of the five messages about a watch one said "1x A10 is free" since Phase 556 and
+the others "gpu_1x_a10 is free in us-east-1".

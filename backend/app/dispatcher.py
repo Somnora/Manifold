@@ -1484,6 +1484,8 @@ class Dispatcher:
         self._group_hold: dict[str, float] = {}
         # {task id: why the last pick left it in the queue} (waiting_reason).
         self._waiting: dict[str, str | None] = {}
+        # What a cloud calls its machines: (cloud, type) to words, as last read.
+        self._described: dict[tuple[str, str], str] = {}
         # Machines that jobs wait for and that no cloud lists, since when.
         self._unlisted: dict[str, float] = {}
         self._group_tokens: dict[str, list] = {}
@@ -6359,7 +6361,14 @@ class Dispatcher:
         which cloud they mean."""
         specs = await self.orchestrator.providers.get_provider(
             provider).list_instance_types()
+        self._described.update(
+            {(provider, spec.name): spec.description for spec in specs})
         return {spec.name: spec for spec in specs}
+
+    def _gpu(self, provider: str, name: str) -> str:
+        """A machine type for a person: "1x A10 (24 GB PCIe)", not "gpu_1x_a10".
+        The type itself while its cloud's catalog has not been read."""
+        return self._described.get((provider, name)) or name
 
     async def _capacity_status(self, gpu_type: str, region: str,
                                provider: str = "lambda") -> bool | None:
@@ -6418,18 +6427,17 @@ class Dispatcher:
         as capacity watches); re-parking after a lost launch race passes
         quiet=True."""
         first_park = not quiet and job["lifecycle"] != "waiting"
+        what = (f"{self._gpu(self._job_provider(job), job['gpu_type'])} is free "
+                f"in {_places([job['region']])}")
         self._transition(
-            job, "waiting",
-            detail=(f"no {job['gpu_type']} is free in {job['region']}; it "
-                    f"launches as soon as one is"),
+            job, "waiting", detail=f"no {what}; it launches as soon as one is",
             audit_action="auto_manage_waiting_capacity")
         if first_park and self.notifier is not None:
             self.notifier.notify(
                 "capacity_available",
                 f"A job waits for a GPU: {job['template']}",
-                f"No {job['gpu_type']} is free in {job['region']}. As soon as "
-                f"one is, Manifold launches it, runs the job and ends the "
-                f"machine.",
+                f"No {what}. As soon as one is, Manifold launches it, runs the "
+                f"job and ends the machine.",
                 ref=job["id"],
             )
 
@@ -6448,8 +6456,9 @@ class Dispatcher:
                 and self.awake.long_enough(CLOUD_SILENT_SECONDS)):
             self.notifier.notify_once(
                 "capacity_available", "A job waits: its cloud cannot be asked",
-                f"{_job(job)} wants a {job['gpu_type']}. {said} The job starts by "
-                f"itself once that works again.", ref=f"{job['id']}:cloud")
+                f"{_job(job)} wants a "
+                f"{self._gpu(self._job_provider(job), job['gpu_type'])}. {said} The "
+                f"job starts by itself once that works again.", ref=f"{job['id']}:cloud")
 
     async def _auto_launch(self, job: dict) -> bool:
         """queued/waiting -> launching, through the guarded launch path. False:
@@ -6523,7 +6532,8 @@ class Dispatcher:
             self._wait_for_cloud(job, _what_it_said(exc), silent_since)
             return False
         self._transition(job, "launching", launch_id=launch["id"],
-                         detail=f"launching {job['gpu_type']} in {job['region']}")
+                         detail=f"launching {self._gpu(provider, job['gpu_type'])} "
+                                f"in {_places([job['region']])}")
         return True
 
     def _auto_check_boot(self, job: dict) -> None:
@@ -7222,7 +7232,7 @@ class Dispatcher:
         checker reads 'watching' rows only, so this runs once per watch.
         """
         self.db.update_watch(watch["id"], status="unanswerable")
-        what = f"{watch['instance_type']} in {watch['region'] or 'any region'}"
+        what = self._watched(watch)
         self.db.record_audit(
             "backend", "capacity_watch_unanswerable",
             f"watch {watch['id']}: the {provider} catalog lists where "
@@ -7241,6 +7251,13 @@ class Dispatcher:
                 + ". Launch it directly to find out; a launch retries a "
                   "capacity refusal on its own.",
                 ref=f"watch-unanswerable:{watch['id']}")
+
+    def _watched(self, watch: dict, got: str | None = None) -> str:
+        """What it looks for, in words: "1x A10 (24 GB PCIe) in Virginia, USA (us-east-1)"."""
+        gpu = self._gpu(watch.get("provider") or "lambda",
+                        got or watch["instance_type"])
+        return (f"{gpu} in "
+                f"{_places([watch['region']]) if watch['region'] else 'any region'}")
 
     def _ring_watch(self, watch: dict, title: str, body: str) -> None:
         if self.notifier is not None:
@@ -7270,14 +7287,13 @@ class Dispatcher:
         for watch in self.db.active_watches("launching"):
             launch = self.db.get_launch(watch["launch_id"] or "") or {}
             status = launch.get("status")
-            what = f"{watch['instance_type']} in {watch['region']}"
             if launch.get("lambda_instance_id"):
                 self.db.update_watch(watch["id"], status="launched", detail=None)
                 if status not in ("booting", "active"):
                     continue        # and it is over already, which others say
-                got = launch.get("launched_type") or watch["instance_type"]
+                got = self._watched(watch, launch.get("launched_type"))
                 self._ring_watch(
-                    watch, f"Your watch got a {got} in {watch['region']}",
+                    watch, f"Your watch got a {got}",
                     f"It is starting, and costs "
                     f"${launch['hourly_rate_cents'] / 100:.2f} an hour until it "
                     f"is ended.")
@@ -7290,8 +7306,9 @@ class Dispatcher:
             elif status == "failed" or not launch:
                 why = launch.get("error") or "its launch is no longer on record"
                 self.db.update_watch(watch["id"], status="failed", detail=why)
-                self._ring_watch(watch, f"{what} was free, and its launch failed",
-                                 f"{why} The watch is over.")
+                self._ring_watch(
+                    watch, f"{self._watched(watch)} was free, and its launch failed",
+                    f"{why} The watch is over.")
 
     async def _launch_for_watch(self, watch: dict, provider: str) -> None:
         try:
@@ -7326,10 +7343,9 @@ class Dispatcher:
                 f"watch {watch['id']}: {exc.detail}",
             )
             self._ring_watch(
-                watch, f"{watch['instance_type']} is free in {watch['region']}, "
-                       f"and was not launched",
-                f"{exc.detail} The watch is over: launch it yourself, or set the "
-                f"watch again.")
+                watch, f"{self._watched(watch)} was free, and was not launched",
+                f"{exc.detail} The watch is over: launch it on the Machines page, or "
+                f"set the watch again.")
             return
         except Exception as exc:    # noqa: BLE001 - nothing was admitted
             logger.warning("watch %s: its launch could not be asked for",
@@ -7339,7 +7355,7 @@ class Dispatcher:
             return
         if self._watch_cancelled(watch):
             self._ring_watch(
-                watch, f"A {watch['instance_type']} is being launched all the same",
+                watch, f"{self._watched(watch)} is being launched all the same",
                 "The watch was cancelled when its launch had already begun. Cancel "
                 "the launch on the Machines page if you do not want it.")
         else:
