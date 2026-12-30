@@ -508,6 +508,9 @@ const install = async (status) => {
      `with the config and the training file (${job.files?.map((f) => f.path)})`);
   ok(await page.getByText("Training config file: distill-kept-tags.yaml").waitFor().then(() => true, () => false),
      "its card says in words what was chosen");
+  // The model that wrote the draft takes all of that GPU, so the job waits for it.
+  const served = (await call("/tasks")).tasks.filter((t) => t.template === "vllm-serve" && t.status === "running");
+  for (const { id } of served) await call(`/tasks/${id}/cancel`, {});
   ok(await page.getByText(/Its files are on .*, in outputs\b/).first().waitFor({ timeout: 60000 })
        .then(() => true, () => false) && await page.getByText(/cache\/huggingface/).count() === 0,
      "and where its files are, without the folder for downloads");

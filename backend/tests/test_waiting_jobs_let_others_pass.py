@@ -70,7 +70,7 @@ async def test_no_free_slot_is_none_for_everybody(rig, queue, monkeypatch):  # n
     await rig.dispatcher._auto_manage_once()
     assert states(rig, ids) == ["waiting", "queued"] and len(asked) == 1
     assert [rig.dispatcher._auto_managed_wait(rig.queue.get(i)) for i in ids] == [
-        "waiting for a free instance slot (One runs already.)",
+        "waiting for a free machine slot (One runs already.)",
         f"jobs on a machine of their own run one at a time, and job {ids[0]} (gpu-smoke) is waiting"]
 
 

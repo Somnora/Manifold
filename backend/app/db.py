@@ -3739,7 +3739,7 @@ class Database:
             return launch["name"]
         kind = launch.get("launched_type") or launch.get("requested_type")
         if not kind:
-            return f"instance {instance_id[:12]}"
+            return f"machine {instance_id[:12]}"
         marks = ",".join("?" for _ in LIVE_LAUNCH_STATUSES)
         alike = self._execute(
             f"""SELECT 1 FROM launches

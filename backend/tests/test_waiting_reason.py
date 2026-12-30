@@ -43,14 +43,14 @@ def why(rig, task_id: str) -> str | None:
 
 def test_no_instance(rig):
     job = queued(rig)
-    assert why(rig, job) == "no instance is connected"
+    assert why(rig, job) == "no machine is connected"
     launch = rig.launch("i-1", filesystem="fs")
     rig.db.update_launch(launch, status="booting")
     conn = rig.connect("i-1")
-    assert why(rig, job) == "no instance is ready: i-1 is still being set up"
+    assert why(rig, job) == "no machine is ready: gpu_1x_a10 is still being set up"
     rig.db.update_launch(launch, status="active")
     conn.state, conn.last_error = ConnectionState.RECONNECTING, "connection dropped"
-    assert why(rig, job) == ("no instance is ready: the connection to i-1 is reconnecting "
+    assert why(rig, job) == ("no machine is ready: the connection to gpu_1x_a10 is reconnecting "
                              "(connection dropped)")
     conn.state = ConnectionState.CONNECTED
     assert why(rig, job) is None            # picked
@@ -63,7 +63,7 @@ def test_a_machine_whose_setup_stopped_gets_only_jobs_that_name_it(rig):
     rig.connect("i-1")
     rig.db.update_launch(launch, error="Manifold's setup of this machine did not complete")
     job = queued(rig)
-    assert why(rig, job) == ("no instance is free for it: the setup of i-1 did not finish, "
+    assert why(rig, job) == ("no machine is free for it: the setup of gpu_1x_a10 did not finish, "
                              "so only jobs that name it run there")
     named = queued(rig, target_instance_id="i-1")
     assert [(task["id"], iid) for task, iid, _ in rig.dispatcher._pick_dispatchable()] == [
@@ -84,8 +84,8 @@ def test_every_instance_is_busy(rig):
         rig.connect(name)
         rig.queue.mark_running(running := queued(rig), name)
     anywhere, there = queued(rig), queued(rig, target_instance_id="i-2")
-    assert why(rig, there) == f"i-2 runs job {running} (gpu-smoke)"
-    assert why(rig, anywhere).startswith("no instance is free for it: i-1 runs job ")
+    assert why(rig, there) == f"gpu_1x_a10 (...i-2) runs job {running} (gpu-smoke)"
+    assert why(rig, anywhere).startswith("no machine is free for it: gpu_1x_a10 (...i-1) runs job ")
     assert why(rig, running) is None        # it is not queued
 
 
@@ -95,7 +95,7 @@ def test_a_port_that_is_taken_is_named(rig):
     model = {"model_id": "Qwen/Qwen3-8B"}
     rig.queue.mark_running(first := queued(rig, "vllm-serve", parameters=model), "i-1")
     second = queued(rig, "vllm-serve", parameters=model, target_instance_id="i-1")
-    assert why(rig, second) == f"i-1 runs job {first} (vllm-serve) on port 8080"
+    assert why(rig, second) == f"gpu_1x_a10 runs job {first} (vllm-serve) on port 8080"
 
 
 def test_a_job_after_another_one(rig):
@@ -112,8 +112,8 @@ def test_an_instance_that_an_auto_managed_job_owns(rig):
     rig.db.set_task_lifecycle(first, "ready", launch_id=rig.launch("i-1", filesystem="fs"))
     rig.connect("i-1")
     loose = queued(rig)
-    assert why(rig, loose) == ("no instance takes jobs that name none: "
-                               "i-1 is there for one job only")
+    assert why(rig, loose) == ("no machine takes jobs that name none: "
+                               "gpu_1x_a10 is there for one job only")
     behind = f"jobs on a machine of their own run one at a time, and job {first} (gpu-smoke) is ready"
     assert why(rig, second) == behind
     # It had waited for its GPU when the other one passed it (Phase 276).
@@ -147,7 +147,7 @@ def test_a_job_waits_until_the_model_it_asks_has_loaded(rig, monkeypatch):
         server := queued(rig, "vllm-serve", parameters={"model_id": "a/b", "port": 8081}), "i-1")
     asks = queued(rig, "llm-synthesize", parameters={**RECORDS, "port": 8081})
     assert _look_and_why(rig, asks) == (
-        f"the model it asks is still loading on i-1: job {server} (vllm-serve)")
+        f"the model it asks is still loading on gpu_1x_a10: job {server} (vllm-serve)")
     assert _look_and_why(rig, asks) is None         # it answers: picked
     assert answers == [("i-1", 8081)] * 2
 
@@ -172,7 +172,7 @@ def test_it_goes_where_the_model_is(rig):
     rig.queue.mark_running(
         server := queued(rig, "vllm-serve", parameters={"model_id": "a/b"}), "i-2")
     asks = queued(rig, "llm-synthesize", parameters=RECORDS)
-    assert f"loading on i-2: job {server}" in why(rig, asks)
+    assert f"loading on gpu_1x_a10 (...i-2): job {server}" in why(rig, asks)
     rig.dispatcher._readiness[server] = {"ready": True}
     # A model that answers there counts for more than a setup that stopped.
     rig.db._execute("UPDATE launches SET error = 'its setup did not complete' "
@@ -203,7 +203,7 @@ def test_it_waits_for_a_server_whose_machine_is_still_coming_up(rig):
     assert why(rig, asks) == f"the model it asks has not started yet: job {server} (vllm-serve)"
     assert why(rig, other) is None                  # nobody will serve there
     rig.db.update_launch(launch, status="active")
-    assert f"still loading on i-new: job {server}" in why(rig, asks)
+    assert f"still loading on gpu_1x_a10 (...i-new): job {server}" in why(rig, asks)
 
 
 def test_it_does_not_wait_for_a_server_that_waits_for_it(rig):
@@ -247,7 +247,7 @@ def test_a_job_whose_instance_was_terminated_ends(rig):
     child = queued(rig, depends_on=[job])
     rig.dispatcher._settle_without_machine()
     assert rig.queue.get(job)["status"] == "queued"     # only not connected yet
-    assert why(rig, job) == "Manifold has no connection to i-1"
+    assert why(rig, job) == "Manifold has no connection to gpu_1x_a10"
     rig.db.update_launch(launch, status="terminated")
     rig.dispatcher._settle_without_machine()
     task = rig.queue.get(job)
@@ -280,7 +280,8 @@ async def test_a_job_whose_instance_ended_elsewhere_ends_too(rig, launched_here)
 
     assert await look(listed=True, minutes=0) == {"queued"}
     assert await look(listed=False, minutes=60) == {"queued"}
-    assert why(rig, jobs[0]) == ("i-1 is not in its cloud's list any more; the job ends "
+    name = rig.db.machine_name("i-1")
+    assert why(rig, jobs[0]) == (f"{name} is not in its cloud's list any more; the job ends "
                                  "if that is so for 5 minutes")
     # One list can lack a machine that runs on. The clock begins again.
     assert await look(listed=True, minutes=4) == {"queued"}
@@ -306,7 +307,7 @@ async def test_a_cloud_that_does_not_answer_ends_no_job(rig, monkeypatch):
         await rig.orch.instances_with_state()
         rig.dispatcher._settle_without_machine()
     assert rig.queue.get(job)["status"] == "queued"
-    assert why(rig, job) == "Manifold has no connection to i-1"
+    assert why(rig, job) == "Manifold has no connection to machine i-1"
 
 
 @pytest.fixture
@@ -340,11 +341,11 @@ def test_a_running_job_whose_machine_does_not_answer(rig):
     conn.state, conn.last_error = ConnectionState.RECONNECTING, "Connection refused"
     conn.no_answer_since = time.monotonic() - 14 * 60 - 5
     unseen = ". Whether the job still runs is not known until it answers"
-    assert why(rig, job) == f"i-1 has not answered for 14 min (Connection refused){unseen}"
+    assert why(rig, job) == f"gpu_1x_a10 has not answered for 14 min (Connection refused){unseen}"
     conn.no_answer_since, conn.last_error = time.monotonic(), ""
-    assert why(rig, job) == f"i-1 has not answered for a moment (no answer){unseen}"
+    assert why(rig, job) == f"gpu_1x_a10 has not answered for a moment (no answer){unseen}"
     rig.orch.connections.clear()
-    assert why(rig, job) == f"Manifold has no connection to i-1{unseen}"
+    assert why(rig, job) == f"Manifold has no connection to gpu_1x_a10{unseen}"
     rig.queue.mark_finished(job, exit_code=0, output_paths=[])
     assert why(rig, job) is None
 
@@ -357,7 +358,7 @@ def test_who_waits_for_a_job_is_told_too(client):
         if answer["waiting_reason"]:
             break
         time.sleep(0.02)
-    assert answer["waiting_reason"] == "no instance is connected" and not answer["settled"]
+    assert answer["waiting_reason"] == "no machine is connected" and not answer["settled"]
 
 
 def test_the_routes_say_it(client):
@@ -367,7 +368,7 @@ def test_the_routes_say_it(client):
         if said := client.get(f"/tasks/{job['id']}").json()["waiting_reason"]:
             break
         time.sleep(0.02)
-    assert said == "no instance is connected"
+    assert said == "no machine is connected"
     [listed] = client.get("/tasks").json()["tasks"]
     assert listed["waiting_reason"] == said
     wait_connected(client, launch_and_wait(client))

@@ -28,7 +28,7 @@
 # started again, goes on from there.
 # Stdlib-only (urllib), so the container starts in seconds.
 name: llm-synthesize
-description: Map an instruction over a JSONL/CSV dataset using any reachable teacher (the model served on this instance, or an OpenAI-compatible API). Open-weights teachers are the clean path for training; frontier-API terms usually forbid it.
+description: Map an instruction over a JSONL/CSV dataset using any reachable teacher (the model served on this machine, or an OpenAI-compatible API). Open-weights teachers are the clean path for training; frontier-API terms usually forbid it.
 image: python:3.11-slim
 network: host
 # While a server on that port is still loading, the job waits in the queue.
@@ -71,7 +71,7 @@ parameters:
   - name: port
     type: integer
     default: 8080
-    description: Loopback port of the vllm-serve job on this instance (ignored when teacher_base_url is set)
+    description: Loopback port of the vllm-serve job on this machine (ignored when teacher_base_url is set)
   - name: limit
     type: integer
     min: 0
@@ -85,11 +85,11 @@ parameters:
   - name: teacher_base_url
     type: string
     default: ""
-    description: OpenAI-compatible base URL of the teacher (e.g. https://api.example.com/v1). Empty = the model served on this instance. Must carry no credentials.
+    description: OpenAI-compatible base URL of the teacher (e.g. https://api.example.com/v1). Empty = the model served on this machine. Must carry no credentials.
   - name: teacher_model
     type: string
     default: ""
-    description: Teacher model id. Empty = auto-discover the one model this instance is serving.
+    description: Teacher model id. Empty = auto-discover the one model this machine is serving.
   - name: holdout_pct
     type: integer
     min: 0

@@ -42,6 +42,9 @@ const readable = async (what) => {
   await page.waitForTimeout(700);
   const low = await unreadable(page.locator("body"));
   ok(low.length === 0, `${what}${low.length ? `:\n        ${low.join("\n        ")}` : ""}`);
+  await plain(what);
+};
+const plain = async (what) => {
   // Our own names for things. The audit log keeps them: it shows what was recorded.
   const ours = what.endsWith("audit") ? [] : (await page.locator("body").innerText())
     .match(/[^\n]*\b(brains?|shootouts?|capsules?|cockpit|filebases?|swarm|principals?|harness|model hub|instances?)\b(?!\.md)[^\n]*/gi) ?? [];
@@ -86,6 +89,15 @@ for (const [name, path, asksFor, ...opened] of [
   for (const [what, act] of opened) {
     await act();
     await readable(`${name}, ${what}`);
+  }
+  if (name === "Jobs") {
+    const template = page.getByLabel("Template", { exact: true });
+    const all = await template.locator("option").evaluateAll((them) => them.map((o) => o.value).filter(Boolean));
+    for (const one of all) {
+      await template.selectOption(one);
+      await plain(`Jobs, ${one}`);
+    }
+    ok(all.length > 10, `the words of each job were read (${all.length})`);
   }
 }
 

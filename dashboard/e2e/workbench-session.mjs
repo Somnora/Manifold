@@ -106,7 +106,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   const form = page.getByRole("dialog");
   await form.getByLabel("Model", { exact: true }).fill(`local:e2e/${MODEL}`);
   await form.getByLabel("Where it works").selectOption("local");
-  await form.getByLabel("Folder on this computer").fill(repo);
+  await form.getByLabel("Folder on this computer", { exact: true }).fill(repo);
   await form.getByLabel("What should it do? (optional)").fill("Fix the bug in calc.py");
 
   // Where commands run: Docker is offered once it is there, and picking this

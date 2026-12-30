@@ -25251,3 +25251,20 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   of the jail); copying them into the session's folder (it would change files behind a
   checkpoint's back; the agent can write what it wants to keep); reading from the
   filesystem over a running machine (a machine of its own has ended by then).
+
+## 2026-12-30 - Phase 501: why a job waits, with the machine's name
+
+- The Jobs page said "Waiting: no instance is ready: 06c792c1a6aa41c1a7665e022e65d225 is
+  still being set up". Nobody knows a machine by that. `waiting_reason` names it as the
+  bell does since Phase 487 (`db.machine_name`: its name, or its type), and calls it a
+  machine. The refusals about an ARM processor and too few GPUs do the same.
+- An agent gets the same sentence and finds the id in `list_instances`, by name or type.
+  Two machines of one type are told apart by the end of their ids.
+- The price note of Google's volumes, two texts about file access and the descriptions in
+  four templates said "instance" on a page as well. `readable.mjs` now reads the words of
+  every job on the Jobs page and not only of the first one.
+- `readable.mjs` found it, the first time that the page checks ran since Phase 496. Three
+  others failed as well, and there the check was wrong: two looked for words that had
+  changed, one waited for a job that could never start.
+- **Dropped:** replacing ids in the finished sentence, in one place: an id can be part of
+  another word, and whoever reads the code would not find where the name comes from.

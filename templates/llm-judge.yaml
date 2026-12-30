@@ -66,7 +66,7 @@ parameters:
   - name: port
     type: integer
     default: 8080
-    description: Loopback port of the vllm-serve job on this instance (ignored when judge_base_url is set)
+    description: Loopback port of the vllm-serve job on this machine (ignored when judge_base_url is set)
   - name: limit
     type: integer
     min: 0
@@ -75,11 +75,11 @@ parameters:
   - name: judge_base_url
     type: string
     default: ""
-    description: OpenAI-compatible base URL of the judge (e.g. https://api.example.com/v1). Empty = the model served on this instance. Must carry no credentials.
+    description: OpenAI-compatible base URL of the judge (e.g. https://api.example.com/v1). Empty = the model served on this machine. Must carry no credentials.
   - name: judge_model
     type: string
     default: ""
-    description: Judge model id. Empty = auto-discover the one model this instance is serving.
+    description: Judge model id. Empty = auto-discover the one model this machine is serving.
   - name: env_file
     type: string
     default: ""

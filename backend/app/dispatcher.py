@@ -613,7 +613,7 @@ CLOUD_SILENT_SECONDS = 600.0
 # A job whose launches got no answer that often is given up (Phase 298).
 LOST_ANSWERS = 3
 # How the detail of a job begins that no job behind it can pass (Phase 276).
-NO_FREE_SLOT = "waiting for a free instance slot"
+NO_FREE_SLOT = "waiting for a free machine slot"
 # And of one that a smaller job can pass: what it needs is held by other
 # machines, the spend limit or its volume (Phase 304).
 NO_ROOM = "waiting until another machine is ended"
@@ -2944,12 +2944,13 @@ class Dispatcher:
         stop_server, and say how far that is. Not while another job asks it
         (Phase 408)."""
         asks = self._who_else_asks(server, task, iid, queued)
+        name = self.db.machine_name(iid)
         if asks:
-            return f"{iid} runs {_job(server)}, which is stopped for it after {_job(asks)}"
+            return f"{name} runs {_job(server)}, which is stopped for it after {_job(asks)}"
         self._in_the_way[server["id"]] = task
         _, why_not = self._stops.get(server["id"], (0.0, ""))
-        return (f"{iid} runs {_job(server)}, which could not be stopped for it: {why_not}"
-                if why_not else f"{_job(server)} on {iid} is being stopped for it")
+        return (f"{name} runs {_job(server)}, which could not be stopped for it: {why_not}"
+                if why_not else f"{_job(server)} on {name} is being stopped for it")
 
     def _who_else_asks(self, server: dict, task: dict, iid: str,
                        queued: list[dict]) -> dict | None:
@@ -3123,7 +3124,7 @@ class Dispatcher:
         else:
             since = getattr(conn, "no_answer_since", None)
             minutes = int((time.monotonic() - since) // 60) if since else 0
-            why = (f"{instance_id} has not answered for "
+            why = (f"{self.db.machine_name(instance_id)} has not answered for "
                    f"{f'{minutes} min' if minutes else 'a moment'} "
                    f"({conn.last_error[:200] or 'no answer'})")
         return f"{why}. Whether the job still runs is not known until it answers"
@@ -3131,16 +3132,17 @@ class Dispatcher:
     def _not_usable(self, instance_id: str) -> str:
         """Why nothing starts on an instance that is not `connected` in the
         sense of _pick_dispatchable."""
+        name = self.db.machine_name(instance_id)
         if self._still_provisioning(instance_id):
-            return f"{instance_id} is still being set up"
+            return f"{name} is still being set up"
         conn = self.orchestrator.connections.get(instance_id)
         if conn is None:
             if instance_id in self._unlisted:
-                return (f"{instance_id} is not in its cloud's list any more; the "
+                return (f"{name} is not in its cloud's list any more; the "
                         f"job ends if that is so for "
                         f"{NOT_LISTED_SECONDS / 60:.0f} minutes")
-            return f"Manifold has no connection to {instance_id}"
-        return (f"the connection to {instance_id} is {conn.state.value}"
+            return f"Manifold has no connection to {name}"
+        return (f"the connection to {name} is {conn.state.value}"
                 + (f" ({conn.last_error[:200]})"
                    if getattr(conn, "last_error", "") else ""))
 
@@ -3149,15 +3151,16 @@ class Dispatcher:
         """Why a job for any instance has none. `busy`: what the ones it
         could run on are doing."""
         if busy:
-            return "no instance is free for it: " + _some(busy)
+            return "no machine is free for it: " + _some(busy)
         if connected:
-            return ("no instance takes jobs that name none: " + _some([
-                f"{iid} is there for one job only" if iid in auto_owned else
-                f"{iid} is a node of cluster {multi_node[iid]} (jobs run there "
-                f"with target_instance_id)" for iid in connected]))
+            return ("no machine takes jobs that name none: " + _some([
+                f"{self.db.machine_name(iid)} "
+                + ("is there for one job only" if iid in auto_owned else
+                   f"is a node of cluster {multi_node[iid]} (jobs run there "
+                   f"with target_instance_id)") for iid in connected]))
         coming = [self._not_usable(iid) for iid in self.orchestrator.connections]
-        return ("no instance is ready: " + _some(coming) if coming
-                else "no instance is connected")
+        return ("no machine is ready: " + _some(coming) if coming
+                else "no machine is connected")
 
     def _auto_managed_wait(self, task: dict) -> str | None:
         """Why an auto-managed job has no machine yet."""
@@ -3211,6 +3214,7 @@ class Dispatcher:
         here, where it is decided, or the two would drift apart.
         """
         self._waiting = waiting = {}
+        named = self.db.machine_name
         self._in_the_way, self._waits_for_you = {}, {}
         queued = self.db.queued_tasks()
         if not queued:
@@ -3239,7 +3243,7 @@ class Dispatcher:
         def no_room(iid: str, task: dict) -> str | None:
             """Why there is no GPU memory for `task` there (Phase 406)."""
             if iid in needs and self._takes_the_gpus(task, iid):
-                return (f"{iid} runs {_job(needs[iid])}, which needs GPU memory, and "
+                return (f"{named(iid)} runs {_job(needs[iid])}, which needs GPU memory, and "
                         f"this server would take all of it")
             needed = self._gpu_memory(task)
             if not needed or iid not in takes:
@@ -3255,8 +3259,8 @@ class Dispatcher:
                 return said
             if left is not None and not self._who_else_asks(takes[iid], task, iid, queued):
                 needs_you.setdefault(task["id"], []).append(iid)
-            return (f"{iid} runs {_job(takes[iid])}, which takes all GPU memory there, "
-                    f"and this job needs {needed:g} GB. It starts when that server is "
+            return (f"{named(iid)} runs {_job(takes[iid])}, which takes all GPU memory "
+                    f"there, and this job needs {needed:g} GB. It starts when that server is "
                     f"stopped")
 
         for task in self.db.running_tasks():
@@ -3274,15 +3278,15 @@ class Dispatcher:
                 return wrong
             if not server:
                 if iid in busy_batch:
-                    return f"{iid} runs {busy_batch[iid]}"
+                    return f"{named(iid)} runs {busy_batch[iid]}"
                 who = loading.get((iid, self._model_slot(task)))
-                return (f"the model it asks is still loading on {iid}: {who}"
+                return (f"the model it asks is still loading on {named(iid)}: {who}"
                         if who else no_room(iid, task))
             slots = server_slots.get(iid, {})
             for slot in sorted(self._server_slots(task) & slots.keys()):
                 what = ("" if slot == "portless" else
                         f" on port {slot.removeprefix('port:')}")
-                return f"{iid} runs {slots[slot]}{what}"
+                return f"{named(iid)} runs {slots[slot]}{what}"
             return no_room(iid, task)
 
         def hold(task: dict, iid: str, server: bool) -> None:
@@ -3308,7 +3312,7 @@ class Dispatcher:
             iid = self._dispatching_on.get(task["id"])
             if task["id"] in self._dispatching and iid:
                 hold(task, iid, self._is_server(task))
-                waiting[task["id"]] = f"it is being started on {iid}"
+                waiting[task["id"]] = f"it is being started on {named(iid)}"
 
         cluster_of, cluster_nodes = self._cluster_members()
         multi_node = self._multi_node(cluster_of, cluster_nodes)
@@ -3387,7 +3391,7 @@ class Dispatcher:
                     continue
                 if target and target in auto_owned:
                     waiting[task["id"]] = (
-                        f"{target} is there for one job only")
+                        f"{named(target)} is there for one job only")
                     continue
                 busy = []
                 open_to_it = [target] if target else [
@@ -3406,13 +3410,13 @@ class Dispatcher:
                     if iid in unfinished and not target and not serving_it:
                         # Docker may be missing there: the job would fail, and
                         # with it the jobs that wait for it (Phase 269).
-                        busy.append(f"the setup of {iid} did not finish, so only "
+                        busy.append(f"the setup of {named(iid)} did not finish, so only "
                                     f"jobs that name it run there")
                         continue
                     if with_files and not target and not serving_it and \
                             self.orchestrator.no_place_for_files(
                                 self.templates.get(task["template"]), iid):
-                        busy.append(f"{iid} has no filesystem, and this job "
+                        busy.append(f"{named(iid)} has no filesystem, and this job "
                                     f"keeps its files on one")
                         continue
                     why = held(iid, task, server)
@@ -3485,7 +3489,7 @@ class Dispatcher:
         for member in members:
             iid = member.get("target_instance_id")
             why = (self._not_usable(iid) if iid not in connected else
-                   f"{iid} is there for one job only" if iid in auto_owned
+                   f"{self.db.machine_name(iid)} is there for one job only" if iid in auto_owned
                    else held(iid, member, self._is_server(member)))
             if why:
                 return [], why

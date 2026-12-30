@@ -29,7 +29,7 @@ from urllib3.exceptions import NameResolutionError
 # A filesystem can hold a million files, and the page shows what it gets.
 LIST_LIMIT = 5000
 
-WITHOUT_IT = ("Files are still browsable whenever an instance mounting this filesystem is "
+WITHOUT_IT = ("Files are still browsable whenever a machine with this filesystem is "
               "running: use its Files panel, or the agent's list_persistent_files, which "
               "goes over SSH.")
 
@@ -143,7 +143,7 @@ class S3AdapterStorage(StorageClient):
         # Lambda's list of filesystems.
         if isinstance(getattr(exc, "kwargs", {}).get("error"), NameResolutionError):
             return StorageError("no_address", (
-                f"Lambda offers file access without a running instance in some regions only "
+                f"Lambda offers file access without a running machine in some regions only "
                 f"(docs.lambda.com/platform/regions), and {self._region} is not one of them. "
                 f"{WITHOUT_IT}"))
         return StorageError("silent", (

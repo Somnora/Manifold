@@ -449,12 +449,12 @@ async function volumes() {
   await visit(page, BASE, "/filesystems");
   await page.getByRole("button", { name: "Google Cloud", exact: true }).click();
   const kept = page.locator('option[value="kept"]');
-  ok(await says(page, /it is not saying you have none/) && await kept.count() === 0,
+  ok(await says(page, /so you may have some/) && await kept.count() === 0,
      "volumes that could not be read are not told as none");
   google.open();
   await page.clock.fastForward(11000);
   ok(await until(async () => await kept.count() === 1
-                 && !(await page.getByText(/it is not saying you have none/).count())),
+                 && !(await page.getByText(/so you may have some/).count())),
      "and are asked for again");
   await page.close();
 }

@@ -60,7 +60,7 @@ def test_the_job_waits_for_another_machine(rig):
     picked = [(task["template"], iid) for task, iid, _ in rig.dispatcher._pick_dispatchable()]
     assert picked == [("gpu-smoke", "i-arm")]       # its image is for both
     assert rig.dispatcher.waiting_reason(rig.queue.get(job)) == (
-        "no instance is free for it: i-arm has an ARM processor, and the image "
+        "no machine is free for it: gpu_1x_gh200 has an ARM processor, and the image "
         "of sdxl-generate is only for x86")
     on(rig, "i-x86", "gpu_1x_a10")
     assert ("sdxl-generate", "i-x86") in [

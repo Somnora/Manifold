@@ -45,7 +45,7 @@ def why(rig, task) -> str | None:
 def test_a_training_waits_for_the_server_to_be_stopped(rig):
     server, job = running(rig, "vllm-serve", MODEL), queued(rig, "axolotl-finetune")
     assert why(rig, job) == (
-        f"no instance is free for it: i-1 runs job {server} (vllm-serve), which takes all "
+        f"no machine is free for it: gpu_1x_a10 runs job {server} (vllm-serve), which takes all "
         f"GPU memory there, and this job needs 24 GB. It starts when that server is stopped")
     rig.queue.mark_finished(server, exit_code=0, output_paths=[], error=None)
     assert why(rig, job) is None
@@ -82,7 +82,7 @@ def test_which_jobs_need_memory(template, values, needed):
 def test_a_server_waits_for_a_training(rig):
     job, server = running(rig, "axolotl-finetune"), queued(rig, "vllm-serve", MODEL)
     assert why(rig, server) == (
-        f"no instance is free for it: i-1 runs job {job} (axolotl-finetune), which needs GPU "
+        f"no machine is free for it: gpu_1x_a10 runs job {job} (axolotl-finetune), which needs GPU "
         f"memory, and this server would take all of it")
     share = queued(rig, "vllm-serve", {**MODEL, "extra_args": "--gpu-memory-utilization 0.3"})
     assert why(rig, share) is None

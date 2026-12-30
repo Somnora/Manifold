@@ -666,7 +666,7 @@ export default function JobsPage() {
                     </p>
                   )}
                 {/* Gated on instances != null: before /instances has answered
-                    (or if it never does), "no instance is connected" is a
+                    (or if it never does), "no machine is connected" is a
                     guess - and one that steers toward renting a SECOND GPU
                     while the first may be running fine. */}
                 {!auto.enabled && instances != null && connected.length === 0 && (

@@ -52,7 +52,7 @@ def test_the_server_waits_for_a_machine_with_enough(rig):               # noqa: 
 
     assert picked() == {(small, "i-one")}
     assert rig.dispatcher.waiting_reason(rig.queue.get(large)) == (
-        "no instance is free for it: i-one has 1 GPU, and vllm-serve is to use 8 "
+        "no machine is free for it: gpu_1x_a10 has 1 GPU, and vllm-serve is to use 8 "
         "(tensor_parallel says how many the model is shared out over)")
     on(rig, "i-unknown", "some-type")       # nobody has said how many it has
     assert (large, "i-unknown") in picked()

@@ -62,7 +62,7 @@ def test_two_of_one_type_are_told_apart(client, machine):
 
 def test_one_that_was_started_elsewhere_has_only_its_id(client):
     db = client.app.state.orchestrator.db
-    assert db.machine_name("0920582cabcdef0123") == "instance 0920582cabcd"
+    assert db.machine_name("0920582cabcdef0123") == "machine 0920582cabcd"
 
 
 @pytest.mark.parametrize("ring", ["warning", "unreachable", "script"])

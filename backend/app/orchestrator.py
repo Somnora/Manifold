@@ -1970,7 +1970,8 @@ class Orchestrator:
             instance_type = launch.get("launched_type")
         if not (template and template.x86_only and is_arm(instance_type)):
             return None
-        return (f"{instance_id or instance_type} has an ARM processor, and the "
+        machine = self.db.machine_name(instance_id) if instance_id else instance_type
+        return (f"{machine} has an ARM processor, and the "
                 f"image of {template.name} is only for x86")
 
     def gpus_of(self, instance_id: str) -> int | None:
@@ -1992,8 +1993,8 @@ class Orchestrator:
         has = self.gpus_of(instance_id) if needed > 1 else None
         if has is None or has >= needed:
             return None
-        return (f"{instance_id} has {has} GPU{'s' * (has != 1)}, and {template.name} "
-                f"is to use {needed} (tensor_parallel says how many the model is "
+        return (f"{self.db.machine_name(instance_id)} has {has} GPU{'s' * (has != 1)}, "
+                f"and {template.name} is to use {needed} (tensor_parallel says how many the model is "
                 f"shared out over)")
 
     def no_place_for_files(self, template, instance_id: str) -> str | None:

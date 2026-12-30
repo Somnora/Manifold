@@ -27,7 +27,7 @@
 # says exactly what it looked for when it cannot find them. Pin a digest here
 # if you need a run to be reproducible a year from now.
 name: gguf-quantize
-description: Convert a merged model under <filesystem>/models into a quantized .gguf (Ollama/LM Studio format), written beside it. CPU work - chain it onto the instance that did the merge.
+description: Convert a merged model under <filesystem>/models into a quantized .gguf (Ollama/LM Studio format), written beside it. CPU work - chain it onto the machine that did the merge.
 image: ghcr.io/ggml-org/llama.cpp:full
 entrypoint: bash
 # The .gguf is written to the persistent NFS mount, and an image whose USER

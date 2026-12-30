@@ -896,7 +896,7 @@ async def test_the_group_is_picked_whole_and_only_on_a_ready_mesh(
 
     def reasons():
         return {h.dispatcher.waiting_reason(h.queue.get(i)) for i in ids}
-    assert reasons() == {f"the connection to {worker_iid} is reconnecting"}
+    assert reasons() == {f"the connection to {h.db.machine_name(worker_iid)} is reconnecting"}
     h.orch.connections[worker_iid].state = ConnectionState.CONNECTED
     # The mesh is no longer ready: nobody starts.
     h.db.update_cluster(cluster["id"], mesh_state="degraded")
@@ -917,7 +917,7 @@ async def test_untargeted_jobs_stay_off_cluster_nodes(tmp_path):
     assert h.dispatcher._pick_dispatchable() == []
     # It waited there for ever, and nothing said why (Phase 191).
     why = h.dispatcher.waiting_reason(h.queue.get(loose))
-    assert why.startswith("no instance takes jobs that name none: ") and \
+    assert why.startswith("no machine takes jobs that name none: ") and \
         f"is a node of cluster {cluster['id']}" in why
     # Aimed at a node by id, it runs there: that was asked for by name.
     node = cluster["nodes"][0]["lambda_instance_id"]
