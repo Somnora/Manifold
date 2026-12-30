@@ -56,8 +56,23 @@ def test_a_server_that_needs_the_code_from_the_repo_is_named():
         "vllm-serve", model_id="moonshotai/Kimi-K2-Thinking", **kimi)
 
 
+@pytest.mark.parametrize("template, name, given, right", [
+    ("vllm-serve", "reasoning_parser", "deepseek-r1", "deepseek_r1"),       # as SGLang does
+    ("sglang-serve", "reasoning_parser", "deepseek_r1", "deepseek-r1"),     # as vLLM does
+    ("vllm-serve", "tool_call_parser", "Qwen3-Coder", "qwen3_coder"),
+])
+def test_a_parser_in_the_spelling_of_the_other_engine_is_named(template, name, given, right):
+    """Phase 554. The engine takes only its own spelling and stops, on a machine
+    that is paid for by then."""
+    said = advice(template, model_id="somebody/something-7b", **{name: given})
+    assert f"writes {name}={given} as {right}, and" in said
+    assert advice(template, model_id="somebody/something-7b", **{name: right}) is None
+
+
 @pytest.mark.parametrize("template, parameters", [
     ("vllm-serve", {**QWEN, "reasoning_parser": "qwen3"}),
+    # One that we do not know can be new; the engine decides (Phase 308).
+    ("vllm-serve", {**QWEN, "reasoning_parser": "qwen9"}),
     ("vllm-serve", {**QWEN, "reasoning_parser": "deepseek_r1"}),    # a choice
     ("vllm-serve", {**QWEN, "extra_args": "--reasoning-parser qwen3"}),
     ("vllm-serve", {"model_id": "Qwen/Qwen3-4B-Instruct-2507"}),    # does not think

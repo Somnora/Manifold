@@ -863,11 +863,26 @@ def parsers_by_name(model_id: str) -> dict | None:
             for engine in ("vllm", "sglang")}
 
 
+def _spelled_here(engine: str, name: str, given: str) -> str | None:
+    """How this engine writes the parser that was asked for, when it is one of
+    ours in another spelling: SGLang has "deepseek-r1", vLLM "deepseek_r1"."""
+    ours = {getattr(recipe, f"{engine}_{name.replace('_call', '')}")
+            for recipe in (*RECIPES, FALLBACK_RECIPE)} - {""}
+    if name == "tool_call_parser":
+        ours |= {pair[engine == "sglang"] for pair in _READS_FORM.values()} - {None}
+
+    def bare(text: str) -> str:
+        return re.sub(r"[-_. ]", "", text).lower()
+    same = sorted(one for one in ours if bare(one) == bare(given))
+    return same[0] if len(same) == 1 and given not in ours else None
+
+
 def parser_advice(template, parameters: dict) -> dict:
     """{"advice": ...} for a server that is started without a parser of its
-    model's family, or without the repo code that it needs (Phase 384), else
-    {}. Said to whoever queues it and whoever looks at it (Phase 374). Another
-    parser that somebody chose is left alone."""
+    model's family, or without the repo code that it needs (Phase 384), or with a
+    parser's name as the other engine writes it (Phase 554), else {}. Said to
+    whoever queues it and whoever looks at it (Phase 374). Another parser that
+    somebody chose is left alone."""
     engine = {"vllm-serve": "vllm", "sglang-serve": "sglang"}.get(template.name)
     model = str(parameters.get("model_id") or "")
     needs = (parsers_by_name(model) or {}).get(engine) or {}
@@ -883,6 +898,14 @@ def parser_advice(template, parameters: dict) -> dict:
             lacks.append(f"{name}={needs[name]}")
             so.append(effect)
     said = []
+    for name in ("reasoning_parser", "tool_call_parser") if engine else ():
+        given = str(parameters.get(name) or "").strip()
+        if given and (right := _spelled_here(engine, name, given)):
+            title = {"vllm": "vLLM", "sglang": "SGLang"}[engine]
+            said.append(
+                f"{title} writes {name}={given} as {right}, and a server with a name that "
+                f"it does not know stops while it starts. End the job and queue it "
+                f"again with {name}={right}.")
     if needs and parameters.get("allow_remote_code") in (None, False, "", "false") \
             and needs_repo_code({}, match_recipe(model, None)[0]):
         said.append(

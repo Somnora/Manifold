@@ -26148,3 +26148,17 @@ them is not needed. Hiding it on the pages alone: agents read the same field.
 
 **Why:** "exit -1" in red looks like something the program said. No container can end
 with it.
+
+## 2026-12-30 - Phase 554: a parser in the other engine's spelling is named
+
+**Decided:** vLLM writes `deepseek_r1` and SGLang `deepseek-r1`, and each stops at the
+other's. Whoever queues or looks at such a server is told the right spelling
+(`parser_advice`). Only for names that we give ourselves and that differ in nothing
+but `-`, `_`, `.` or capitals.
+
+**Alternatives:** Refusing it, or refusing every name that we do not know: names come
+with each release, and a new one refused here could not be used at all (Phase 308).
+Correcting it without a word: the job would run with something else than was asked for.
+
+**Why:** The server ended with it, after its image was downloaded on a paid machine.
+Read in vLLM 0.36.0 and SGLang 1.0.1: neither has one parser under two spellings.
