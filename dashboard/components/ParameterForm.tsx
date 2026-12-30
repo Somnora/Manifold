@@ -34,6 +34,8 @@ export function ParameterForm({
   initialFiles,
   onModelChange,
   suggested,
+  said,
+  children,
 }: {
   template: Template;
   // `along`: the files that come from this computer with the job.
@@ -55,6 +57,10 @@ export function ParameterForm({
   // What the family of the chosen model needs in some fields. Only offered:
   // somebody's own version of a model can need something else.
   suggested?: Record<string, string>;
+  // What became of the last click on the button, shown under it.
+  said?: React.ReactNode;
+  // What else is asked before the button: where it runs, and what that costs.
+  children?: React.ReactNode;
 }) {
   const [values, setValues] = useState<Record<string, string>>(
     () => ({ ...initialValues }),
@@ -298,6 +304,7 @@ export function ParameterForm({
         {template.parameters.some((p) => p.names_file) && (
           <MoreFiles files={others} onChange={setOthers} />
         )}
+        {children}
         <div className="pt-2">
           <button
             type="submit"
@@ -314,6 +321,7 @@ export function ParameterForm({
               </button>
             </span>
           )}
+          {said}
         </div>
       </form>
 

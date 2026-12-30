@@ -478,7 +478,7 @@ const install = async (status) => {
   await page.getByLabel("What should this model learn to do").fill("tag film shots");
   // The training file is on this computer. It was chosen here and is sent with
   // the job, as the config is: neither needs a machine that runs already.
-  await page.locator("[data-along]", { hasText: "or name one" }).last().locator('input[type="file"]')
+  await page.locator("[data-along]", { hasText: "if it is not there yet" }).last().locator('input[type="file"]')
     .setInputFiles({ name: "kept-tags.jsonl", mimeType: "application/json", buffer: Buffer.from("{}\n") });
   ok(await page.getByLabel("Training file").inputValue() === "kept-tags.jsonl", "a training file is chosen on this computer");
   await page.getByRole("button", { name: "Draft config" }).click();
@@ -495,11 +495,22 @@ const install = async (status) => {
     ...await Promise.all(["config_path", "output_dir"].map((name) => page.locator(`[name="${name}"]`).inputValue()))];
   ok(String(form) === "axolotl-finetune,distill-kept-tags.yaml,kept-tags-lora",
      `the draft is filled into the training job (${form})`);
+  // Where each part of the form begins, from the top of the page.
+  const parts = await Promise.all([page.locator('[name="config_path"]'),
+    page.getByText("Where it runs", { exact: true }), page.getByText("Estimated cost", { exact: true }),
+    page.getByRole("button", { name: "Queue job" })].map(async (part) => Math.round((await part.boundingBox()).y)));
+  ok(parts.every((y, i) => i === 0 || y > parts[i - 1]) && parts[3] - parts[2] < 150,
+     `what it does, where it runs, what that costs, and then the button (${parts})`);
   await page.getByRole("button", { name: "Queue job" }).click();
   const job = await until(async () => (await call("/tasks")).tasks.find((t) => t.template === "axolotl-finetune"));
   ok(job.parameters.config_path === "distill-kept-tags.yaml", "and it can be queued as it is");
   ok(job.files?.map((f) => f.path).join() === "configs/distill-kept-tags.yaml,synthesized/kept-tags.jsonl",
      `with the config and the training file (${job.files?.map((f) => f.path)})`);
+  ok(await page.getByText("Training config file: distill-kept-tags.yaml").waitFor().then(() => true, () => false),
+     "its card says in words what was chosen");
+  ok(await page.getByText(/Its files are on .*, in outputs\b/).first().waitFor({ timeout: 60000 })
+       .then(() => true, () => false) && await page.getByText(/cache\/huggingface/).count() === 0,
+     "and where its files are, without the folder for downloads");
   await page.close();
 }
 

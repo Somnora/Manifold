@@ -25178,3 +25178,23 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   (`<name>-before-<time>`): a repeat would then move files that others use.
 - A file that the job only named, and did not bring, is not in the record. It is used as
   it is, as before.
+
+## 2026-12-30 - Phase 497: the job form asks in the order in which somebody thinks
+
+- The form began with where a job runs and what that costs. The script it is about came
+  below that, and the button further down still. Now: what it does, where it runs, whether
+  its results are copied, what it costs, and the button. What became of the click stands
+  under the button; it was below the config, out of sight in most windows.
+- **How:** these parts are children of `ParameterForm`, so the page has one form and the
+  tab key goes through it from top to bottom. They are made again when a preset fills in
+  the form. That loses nothing: what was chosen is kept by the page.
+- **A job's card** showed every setting as `name=value`, up to 21 for a model server,
+  because the form sends the template's own values too. It shows the chosen ones now, in
+  the words of the form. A template that is gone cannot be compared with, so then all of
+  them are shown.
+- Its "Outputs" listed the cache for downloaded models. The card names the filesystem and
+  the folders without it. The run record still has the whole list.
+- "exit 0" is gone from jobs that succeeded: their badge says it.
+- "Run records (0)" is not shown any more, and the list says what a record is for.
+- **Dropped:** folding the config preview away. It is there to be read before money is
+  spent.

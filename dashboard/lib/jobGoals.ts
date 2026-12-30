@@ -107,6 +107,32 @@ const WORDS: Record<string, string> = {
   num: "number of", pct: "percent", rdma: "RDMA", url: "address",
 };
 
+/** The settings that somebody chose for a job: not those that its template has
+ *  anyway. The form sends all of them, 21 for a model server. */
+export function chosenFor(
+  parameters: Record<string, unknown>,
+  template: Template | undefined,
+): [string, string][] {
+  const usual = new Map(
+    template?.parameters.map((p) => [p.name, String(p.default ?? "")]),
+  );
+  return Object.entries(parameters)
+    .map(([name, value]): [string, string] => [name, String(value ?? "")])
+    .filter(([name, value]) => value !== "" && (name === "model_id" || value !== usual.get(name)));
+}
+
+/** Where a job left its files, by filesystem. The folder for downloads
+ *  (cache/) holds nothing that somebody looks for. */
+export function wroteTo(paths: string[]): { filesystem: string; folders: string[] }[] {
+  const found = new Map<string, string[]>();
+  for (const path of paths) {
+    const [, filesystem, folder] = path.match(/^\/lambda\/nfs\/([^/]+)\/?(.*)$/) ?? [];
+    if (!filesystem || /^cache(\/|$)/.test(folder)) continue;
+    found.set(filesystem, [...(found.get(filesystem) ?? []), ...(folder ? [folder] : [])]);
+  }
+  return [...found].map(([filesystem, folders]) => ({ filesystem, folders }));
+}
+
 /** A field in words: `cache_type` becomes "Cache type". */
 export function fieldTitle(name: string): string {
   if (FIELDS[name]) return FIELDS[name];

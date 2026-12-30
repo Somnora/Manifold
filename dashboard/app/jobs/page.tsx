@@ -38,7 +38,7 @@ import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 import { forget, keepFiles, type Along, type Picked } from "@/lib/jobFiles";
-import { jobsByGoal, jobTitle } from "@/lib/jobGoals";
+import { chosenFor, fieldTitle, jobsByGoal, jobTitle, wroteTo } from "@/lib/jobGoals";
 
 // Accept a pasted HuggingFace URL or a bare id, and trim stray whitespace /
 // trailing punctuation (a trailing ";" once caused a serve failure).
@@ -453,6 +453,12 @@ export default function JobsPage() {
     }
   }
 
+  const said = (
+    <>
+      {notice && <p className="mt-3 text-xs text-emerald-700">{notice}</p>}
+      {error && <p className="mt-3 text-xs text-red-700">{error}</p>}
+    </>
+  );
   const active = (tasks ?? []).filter(isActiveJob);
   const history = (tasks ?? []).filter((t) => !isActiveJob(t));
 
@@ -556,141 +562,6 @@ export default function JobsPage() {
                 ))}
               </div>
 
-              {/* Rent a GPU just for this job (launch -> run -> sync ->
-                  terminate), or leave off to run on a connected instance. */}
-              <AutoManageControls
-                value={auto}
-                template={selected}
-                isServer={serverTemplates.has(selected)}
-                onChange={setAuto}
-              />
-
-              {/* Manual jobs: which running instance takes this job. With
-                  one instance this is informational; with several it is the
-                  multi-GPU router. */}
-              {!auto.enabled && connected.length > 0 && (
-                <label className="block text-xs font-medium text-zinc-600">
-                  Run on
-                  <select
-                    className="mt-1 w-full min-w-0 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
-                    value={targetInstance}
-                    onChange={(e) => setTargetInstance(e.target.value)}
-                  >
-                    <option value="">
-                      first free instance ({connected.length} connected)
-                    </option>
-                    {connected.map((i: Instance) => (
-                      <option
-                        key={i.id}
-                        value={i.id}
-                        disabled={noPlaceFor(template, i)}
-                      >
-                        {i.name} · {i.gpu_description || i.instance_type} ·{" "}
-                        {i.region}
-                        {noPlaceFor(template, i) ? " · no filesystem" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {!auto.enabled &&
-                (target ? noPlaceFor(template, target) : nowhere(template)) && (
-                  <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                    {target
-                      ? `${target.name} has no filesystem, so this job cannot run there.`
-                      : "No connected instance has a filesystem, so this job cannot run on them. It waits if one that has a filesystem is starting, and fails otherwise."}{" "}
-                    A filesystem cannot be attached later: launch an instance
-                    with one
-                    {template.role === "server"
-                      ? "."
-                      : ", or choose a new GPU for this job above."}
-                  </p>
-                )}
-              {offersToStop && (
-                <label className="flex items-start gap-2 text-xs text-zinc-600">
-                  <input
-                    type="checkbox"
-                    checked={stopServer}
-                    onChange={(e) => setStopServer(e.target.checked)}
-                    className="mt-0.5 rounded border-zinc-300"
-                  />
-                  <span>
-                    Stop a model server there if it leaves no GPU memory for
-                    this job. It is stopped when it is this job&apos;s turn, even
-                    if somebody is chatting with it. Otherwise the job waits
-                    until you stop it.
-                  </span>
-                </label>
-              )}
-              <CopyResults
-                template={template}
-                to={resultsTo}
-                ownMachine={auto.enabled}
-                checked={copiesResults}
-                onChange={setCopyResults}
-              />
-              {/* Gated on instances != null: before /instances has answered
-                  (or if it never does), "no instance is connected" is a
-                  guess - and one that steers toward renting a SECOND GPU
-                  while the first may be running fine. */}
-              {!auto.enabled && instances != null && connected.length === 0 && (
-                <p className="rounded border border-zinc-200 bg-zinc-100 px-3 py-2 text-xs text-zinc-500">
-                  No machine is connected: this job will wait in the queue
-                  until one is (launch one on Instances)
-                  {serverTemplates.has(selected)
-                    ? ". Or deploy the model from the Models page, which can rent the GPU too."
-                    : ", or choose a new GPU for this job above."}
-                </p>
-              )}
-
-              {/* Run after (Phase 77): chain this job behind others. It
-                  stays queued until every checked job succeeds, and settles
-                  as "skipped" if one of them fails. A GPU that is
-                  only for this job is not rented until the parents finish. */}
-              {depCandidates.length > 0 && (
-                <div className="rounded border border-zinc-200 bg-zinc-50 p-3">
-                  <p className="text-xs font-medium text-zinc-600">
-                    Run after
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-zinc-500">
-                    Waits until every checked job succeeds; if one fails,
-                    this job is skipped instead of run.
-                    {auto.enabled &&
-                      " The GPU is not rented until they finish."}
-                  </p>
-                  <div className="mt-2 space-y-1">
-                    {depCandidates.map((t) => (
-                      <label
-                        key={t.id}
-                        className="flex items-center gap-2 text-xs text-zinc-700"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={dependsOn.includes(t.id)}
-                          onChange={() => toggleDep(t.id)}
-                          className="rounded border-zinc-300"
-                        />
-                        <span className="font-medium">{jobTitle(t.template)}</span>
-                        <span className="font-mono text-zinc-400">{t.id}</span>
-                        <StatusBadge status={t.status} />
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Advisory pre-launch estimate: what a run of this template is
-                  likely to cost. With a GPU of its own it is about that one. */}
-              {estimatedAt && (
-                <EstimateWidget
-                  template={template.name}
-                  instanceType={
-                    auto.enabled && auto.gpu_type ? auto.gpu_type : undefined
-                  }
-                  provider={estimatedAt}
-                />
-              )}
-
               {isVllm && presets.length > 0 && (
                 <div className="mb-4 rounded border border-zinc-100 bg-zinc-50 p-2.5">
                   <p className="mb-2 text-xs font-medium text-zinc-600">
@@ -721,19 +592,6 @@ export default function JobsPage() {
                 </div>
               )}
 
-              {shownFit && (shownFit.verdict === "no" || shownFit.verdict === "tight") && (
-                <p
-                  className={`rounded border px-3 py-2 text-xs ${
-                    shownFit.verdict === "no"
-                      ? "border-red-200 bg-red-50 text-red-700"
-                      : "border-amber-200 bg-amber-50 text-amber-700"
-                  }`}
-                >
-                  {shownFit.note} Estimated from the model name, so treat it as a
-                  sanity check, not a guarantee.
-                </p>
-              )}
-
               <ParameterForm
                 key={`${template.name}:${seed?.at ?? ""}:${training?.at ?? ""}`}
                 template={template}
@@ -753,11 +611,158 @@ export default function JobsPage() {
                     ? { model_id: seed.model_id, ...seed.parameters }
                     : training?.values
                 }
-              />
+                said={said}
+              >
+                {/* What it does comes first. Then where, and what that
+                    costs: right above the button that starts it. */}
+                {/* Rent a GPU just for this job (launch -> run -> sync ->
+                    terminate), or leave off to run on a connected instance. */}
+                <AutoManageControls
+                  value={auto}
+                  template={selected}
+                  isServer={serverTemplates.has(selected)}
+                  onChange={setAuto}
+                />
+
+                {/* Manual jobs: which running instance takes this job. With
+                    one instance this is informational; with several it is the
+                    multi-GPU router. */}
+                {!auto.enabled && connected.length > 0 && (
+                  <label className="block text-xs font-medium text-zinc-600">
+                    Run on
+                    <select
+                      className="mt-1 w-full min-w-0 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
+                      value={targetInstance}
+                      onChange={(e) => setTargetInstance(e.target.value)}
+                    >
+                      <option value="">
+                        first free instance ({connected.length} connected)
+                      </option>
+                      {connected.map((i: Instance) => (
+                        <option
+                          key={i.id}
+                          value={i.id}
+                          disabled={noPlaceFor(template, i)}
+                        >
+                          {i.name} · {i.gpu_description || i.instance_type} ·{" "}
+                          {i.region}
+                          {noPlaceFor(template, i) ? " · no filesystem" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {!auto.enabled &&
+                  (target ? noPlaceFor(template, target) : nowhere(template)) && (
+                    <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                      {target
+                        ? `${target.name} has no filesystem, so this job cannot run there.`
+                        : "No connected instance has a filesystem, so this job cannot run on them. It waits if one that has a filesystem is starting, and fails otherwise."}{" "}
+                      A filesystem cannot be attached later: launch an instance
+                      with one
+                      {template.role === "server"
+                        ? "."
+                        : ", or choose a new GPU for this job above."}
+                    </p>
+                  )}
+                {/* Gated on instances != null: before /instances has answered
+                    (or if it never does), "no instance is connected" is a
+                    guess - and one that steers toward renting a SECOND GPU
+                    while the first may be running fine. */}
+                {!auto.enabled && instances != null && connected.length === 0 && (
+                  <p className="rounded border border-zinc-200 bg-zinc-100 px-3 py-2 text-xs text-zinc-500">
+                    No machine is connected: this job will wait in the queue
+                    until one is (launch one on Instances)
+                    {serverTemplates.has(selected)
+                      ? ". Or deploy the model from the Models page, which can rent the GPU too."
+                      : ", or choose a new GPU for this job above."}
+                  </p>
+                )}
+                {shownFit && (shownFit.verdict === "no" || shownFit.verdict === "tight") && (
+                  <p
+                    className={`rounded border px-3 py-2 text-xs ${
+                      shownFit.verdict === "no"
+                        ? "border-red-200 bg-red-50 text-red-700"
+                        : "border-amber-200 bg-amber-50 text-amber-700"
+                    }`}
+                  >
+                    {shownFit.note} Estimated from the model name, so treat it as a
+                    sanity check, not a guarantee.
+                  </p>
+                )}
+                {offersToStop && (
+                  <label className="flex items-start gap-2 text-xs text-zinc-600">
+                    <input
+                      type="checkbox"
+                      checked={stopServer}
+                      onChange={(e) => setStopServer(e.target.checked)}
+                      className="mt-0.5 rounded border-zinc-300"
+                    />
+                    <span>
+                      Stop a model server there if it leaves no GPU memory for
+                      this job. It is stopped when it is this job&apos;s turn, even
+                      if somebody is chatting with it. Otherwise the job waits
+                      until you stop it.
+                    </span>
+                  </label>
+                )}
+                {/* Run after (Phase 77): chain this job behind others. It
+                    stays queued until every checked job succeeds, and settles
+                    as "skipped" if one of them fails. A GPU that is
+                    only for this job is not rented until the parents finish. */}
+                {depCandidates.length > 0 && (
+                  <div className="rounded border border-zinc-200 bg-zinc-50 p-3">
+                    <p className="text-xs font-medium text-zinc-600">
+                      Run after
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-zinc-500">
+                      Waits until every checked job succeeds; if one fails,
+                      this job is skipped instead of run.
+                      {auto.enabled &&
+                        " The GPU is not rented until they finish."}
+                    </p>
+                    <div className="mt-2 space-y-1">
+                      {depCandidates.map((t) => (
+                        <label
+                          key={t.id}
+                          className="flex items-center gap-2 text-xs text-zinc-700"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={dependsOn.includes(t.id)}
+                            onChange={() => toggleDep(t.id)}
+                            className="rounded border-zinc-300"
+                          />
+                          <span className="font-medium">{jobTitle(t.template)}</span>
+                          <span className="font-mono text-zinc-400">{t.id}</span>
+                          <StatusBadge status={t.status} />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <CopyResults
+                  template={template}
+                  to={resultsTo}
+                  ownMachine={auto.enabled}
+                  checked={copiesResults}
+                  onChange={setCopyResults}
+                />
+                {/* Advisory pre-launch estimate: what a run of this template is
+                    likely to cost. With a GPU of its own it is about that one. */}
+                {estimatedAt && (
+                  <EstimateWidget
+                    template={template.name}
+                    instanceType={
+                      auto.enabled && auto.gpu_type ? auto.gpu_type : undefined
+                    }
+                    provider={estimatedAt}
+                  />
+                )}
+              </ParameterForm>
             </>
           )}
-          {notice && <p className="mt-3 text-xs text-emerald-700">{notice}</p>}
-          {error && <p className="mt-3 text-xs text-red-700">{error}</p>}
+          {!template && said}
           {Object.entries(templateErrors).map(([file, message]) => (
             <p key={file} className="mt-3 text-xs text-amber-700">
               {file}: {message}
@@ -831,6 +836,7 @@ export default function JobsPage() {
               <TaskCard
                 key={t.id}
                 task={t}
+                template={templates.find((one) => one.name === t.template)}
                 servesApi={apiServerTemplates.has(t.template)}
                 onRemove={removeTask}
                 onCancel={cancelTask}
@@ -867,6 +873,7 @@ export default function JobsPage() {
               <TaskCard
                 key={t.id}
                 task={t}
+                template={templates.find((one) => one.name === t.template)}
                 servesApi={apiServerTemplates.has(t.template)}
                 onRemove={removeTask}
                 onCancel={cancelTask}
@@ -880,12 +887,18 @@ export default function JobsPage() {
             )}
           </div>
         </div>
+        {/* Every job has a record, so without one there is nothing to say. */}
+        {capsules && capsules.length > 0 && (
         <div>
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-zinc-500">
-            Run records {capsules && `(${capsules.length})`}
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+            Run records ({capsules.length})
           </h2>
+          <p className="mb-3 mt-1 text-xs text-zinc-500">
+            What each job was sent with and what came of it. They stay when the history is
+            cleared, and a job can be run again from its record.
+          </p>
           <div className="space-y-2">
-            {(capsules ?? []).map((c) => (
+            {capsules.map((c) => (
               <button
                 key={c.id}
                 onClick={() => void openCapsule(c.id)}
@@ -893,7 +906,7 @@ export default function JobsPage() {
               >
                 <span className="flex items-center gap-2">
                   <Badge label={c.status} tone={c.status === "succeeded" ? "green" : "zinc"} />
-                  <span className="font-medium text-zinc-700">{c.template_name}</span>
+                  <span className="font-medium text-zinc-700">{jobTitle(c.template_name)}</span>
                   <span className="font-mono text-violet-600">{c.id}</span>
                   {/* "removed" already says the task row is gone. */}
                   {!c.task_present && c.status !== "removed" && (
@@ -915,6 +928,7 @@ export default function JobsPage() {
             ))}
           </div>
         </div>
+        )}
         </div>
       </section>
       {capsule && (
@@ -1094,12 +1108,15 @@ const CANCELLABLE = ["queued", "waiting", "launching", "ready"];
 
 function TaskCard({
   task,
+  template,
   servesApi,
   onRemove,
   onCancel,
   onCapsule,
 }: {
   task: Task;
+  // Undefined: it is not loaded yet, or somebody deleted it.
+  template: Template | undefined;
   // This job's template is a server that publishes a model API.
   servesApi: boolean;
   onRemove: (id: string) => void;
@@ -1131,6 +1148,7 @@ function TaskCard({
   const wasCancelled =
     task.status === "failed" && task.error === "cancelled by user";
 
+  const chosen = chosenFor(task.parameters, template);
   const auto = task.auto_manage;
   const lc = task.lifecycle;
   // In-flight auto-managed jobs must not be removed (their instance is still
@@ -1217,11 +1235,10 @@ function TaskCard({
           {/* No exit code on a cancel: 137 is just what SIGKILL looks like,
               and rendering it red re-frames the user's own click as a
               crash. The code is still in Logs for anyone who wants it. */}
-          {task.exit_code !== null && finished && !wasCancelled && (
+          {/* Nor on a success, which says the same. */}
+          {task.exit_code !== null && task.exit_code !== 0 && finished && !wasCancelled && (
             <span
-              className={`font-mono ${
-                task.exit_code === 0 ? "text-zinc-400" : "text-red-600"
-              }`}
+              className="font-mono text-red-600"
               title="Container exit code (the honest signal; see Logs)"
             >
               exit {task.exit_code}
@@ -1317,12 +1334,15 @@ function TaskCard({
         </div>
       )}
 
-      {Object.keys(task.parameters).length > 0 && (
-        /* break-all: model ids and paths have no spaces to wrap at. */
-        <p className="mt-1 break-all font-mono text-xs text-zinc-500">
-          {Object.entries(task.parameters)
-            .map(([k, v]) => `${k}=${v}`)
-            .join("  ")}
+      {chosen.length > 0 && (
+        /* break-words: model ids and paths have no spaces to wrap at. */
+        <p className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-zinc-500">
+          {chosen.map(([name, value]) => (
+            <span key={name} title={name} className="min-w-0 break-words">
+              {fieldTitle(name)}:{" "}
+              <span className="font-mono text-zinc-600">{value}</span>
+            </span>
+          ))}
         </p>
       )}
       {task.error && (
@@ -1367,12 +1387,25 @@ function TaskCard({
           {task.files.length > 5 && ` and ${task.files.length - 5} more`}
         </p>
       )}
-      {task.status === "succeeded" && task.output_paths.length > 0 && (
-        <p className="mt-2 text-xs text-zinc-500">
-          Outputs:{" "}
-          <span className="font-mono">{task.output_paths.join(", ")}</span>
-        </p>
-      )}
+      {task.status === "succeeded" &&
+        wroteTo(task.output_paths).map(({ filesystem, folders }) => (
+          <p
+            key={filesystem}
+            className="mt-2 break-words text-xs text-zinc-500"
+            title={task.output_paths.join("\n")}
+          >
+            Its files are on{" "}
+            <Link href="/storage" className="text-teal-700 hover:underline">
+              {filesystem}
+            </Link>
+            {folders.length > 0 && (
+              <>
+                , in <span className="font-mono text-zinc-600">{folders.join(", ")}</span>
+              </>
+            )}
+            .
+          </p>
+        ))}
       {task.results && <ResultsLine results={task.results} status={task.status} />}
 
       {showLogs && (

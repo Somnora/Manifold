@@ -113,7 +113,7 @@ export function BringAlong({
               {reading ? "Reading the folder..." : "Choose a folder"}
             </button>
           )}
-          <span>from this computer, or name one that is on the filesystem already.</span>
+          <span>from this computer, if it is not there yet.</span>
         </p>
       )}
       {problem && <p className="mt-1 text-red-600">{problem}</p>}
@@ -176,7 +176,7 @@ export function MoreFiles({
         <button type="button" className={button} onClick={() => input.current?.click()}>
           Bring other files
         </button>
-        <span>that the job reads, such as the data its config names.</span>
+        <span>that the job reads, such as its data.</span>
       </p>
     </div>
   );
