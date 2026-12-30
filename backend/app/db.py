@@ -4282,7 +4282,8 @@ class Database:
     def start_harness_run(self, session_id: str,
                           from_statuses: tuple[str, ...]) -> int | None:
         """Claim the session for a new run: status -> running, run_seq + 1,
-        steps_this_run -> 0, status_reason cleared, in ONE compare-and-set.
+        steps_this_run -> 0, status_reason and last_error cleared (they were
+        about the run before), in ONE compare-and-set.
         Returns the new run_seq, or None when the session was not in one of
         `from_statuses` (another run holds it, or it is gone)."""
         from_statuses = self._check_harness_statuses(from_statuses,
@@ -4294,6 +4295,7 @@ class Database:
         rows = self._execute(
             f"""UPDATE harness_sessions
                    SET status = 'running', status_reason = NULL,
+                       last_error = NULL,
                        run_seq = run_seq + 1, steps_this_run = 0,
                        updated_at = ?
                  WHERE id = ? AND status IN ({self._harness_marks(from_statuses)})

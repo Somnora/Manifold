@@ -224,7 +224,9 @@ async def test_resume_gives_a_paused_run_a_new_count(tmp_path, runtimes):  # noq
     model.push(READ_MISSING, Reply(content="found another way"))
     await runtime.resume(sid, **ADMIN)
     row = await wait_run_end(runtime, sid)
-    assert (row["status"], row["status_reason"]) == ("completed", None)
+    # What stopped the run before is over: last_error is about this one.
+    assert (row["status"], row["status_reason"], row["last_error"]) == (
+        "completed", None, None)
     # The history still shows the failures, so the model knows what it did;
     # the hint counts only this run's.
     assert HINT not in last_message(model.payloads[-1])

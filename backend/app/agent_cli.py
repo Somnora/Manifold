@@ -349,7 +349,7 @@ def describe_swarm(swarm: dict) -> list[str]:
             said.append(f"{node['tokens_used']} tokens")
         if node.get("unmerged_files"):
             said.append(f"{node['unmerged_files']} file(s) not merged yet")
-        # A later run that went well does not clear last_error.
+        # Before Phase 479 a later run that went well did not clear last_error.
         if node.get("last_error") and node.get("status") in ("failed", "paused"):
             said.append(str(node["last_error"]))
         if node.get("diff_error"):

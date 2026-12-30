@@ -116,4 +116,8 @@ def _why(said: deque[str]) -> str:
     reason = errors[-1].removeprefix("ERROR:").strip()
     if reason.startswith("("):              # (gcloud.auth.application-default.login)
         reason = reason.partition(")")[2].strip()
+    # What it says when the person pressed Cancel on Google's page.
+    if "missing_code" in reason or "access_denied" in reason:
+        return ("Google gave no permission: the sign-in was cancelled on its "
+                "page, or not finished there.")
     return f"gcloud said: {reason[:300]}"

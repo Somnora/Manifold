@@ -78,6 +78,15 @@ async def test_it_asks_gcloud_for_the_login_that_manifold_uses(gcloud, tmp_path)
     assert asked.split() == ["auth", "application-default", "login"]
 
 
+async def test_a_cancelled_sign_in_is_said_in_plain_words(gcloud):
+    login = GoogleLogin(lambda: None)
+    await login.start(gcloud(
+        'echo "ERROR: (gcloud.auth.application-default.login) (missing_code) '
+        'Missing code parameter in response." >&2; exit 1'))
+    assert await ended(login) == "failed"
+    assert "cancelled" in login.problem and "missing_code" not in login.problem
+
+
 async def test_what_gcloud_gives_as_the_reason_is_said(gcloud):
     done = []
     login = GoogleLogin(lambda: done.append(1))

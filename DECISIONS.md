@@ -24837,3 +24837,16 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   computer, and one bridge is one agent's session.
 - **Not chosen:** a list of files as an argument. The tool list is nearly full,
   and a folder does it.
+
+## 2026-12-29 - Phase 479: an error that is over
+
+- A session kept the sentence of an earlier stop in `last_error` after a later
+  run had gone well. The pages and `manifold-agent` knew that and looked at the
+  status first. An agent that asks for the session over MCP did not, and read an
+  error on a session that had completed.
+- **What:** a new run clears it, in the same write that clears `status_reason`.
+  What stopped the earlier run stays in the session's events and in its turns.
+- Sessions that had completed before the update keep theirs until their next
+  run, so the pages still look at the status first.
+- A Google sign-in that was cancelled is said in plain words now, and no longer
+  as "(missing_code) Missing code parameter in response".

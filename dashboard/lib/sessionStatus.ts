@@ -70,8 +70,8 @@ const PAUSED: Record<string, Omit<SessionStop, "tone">> = {
   },
 };
 
-// Reasons whose sentence is in last_error. It is not cleared by a later
-// run, so under any other reason it would describe an older stop.
+// Reasons whose sentence is in last_error. Before Phase 479 a later run did not
+// clear it, so under any other reason it may describe an older stop.
 const EXPLAINED = new Set([
   "repeated_failure",
   "tool_call_not_run",
