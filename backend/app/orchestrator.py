@@ -6465,8 +6465,8 @@ class Orchestrator:
                 # hostname (a tailscale box joins the tailnet under it, and
                 # Manifold dials the name the cloud reports) and the name
                 # stamped below. The same as plan.name except where the
-                # cloud needs its own (Shadeform: fitting, unique per
-                # create).
+                # cloud needs its own (Shadeform and Google: fitting,
+                # unique per create).
                 namer = getattr(cloud, "create_name", None)
                 create_name = namer(plan.name) if callable(namer) \
                     else plan.name

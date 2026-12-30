@@ -25991,3 +25991,22 @@ owner's log has 5,000 after five months.
 
 **Why:** "What did the agent do on that machine" could not be answered: the
 entries name it by 32 characters, and nothing found one from last week.
+
+## 2026-12-30 - Phase 544: a machine at Google gets a name that Google takes
+
+**Decided:** What a launch sends to Google as the machine's name is made to fit
+its rule (small letters, digits and dashes, at most 63, a letter first), with 8
+characters behind it that no other create has. Names that Manifold makes from
+its own ids (`manifold-<launch>`, `manifold-c-<workspace>-n0`) are sent as they
+are. The page goes on to show the name that was typed. The made-up Google of
+the tests and the demo refuses what the real one refuses.
+
+**Alternatives:** Refusing a name that does not fit: a deployment calls its
+machine `serve-<model>`, and nobody typed that. Changing how deployments call
+their machines: a name typed at a launch had the same fault. Only making it fit:
+a second machine for the same model, or "My box" beside "my-box", would ask for
+a name that is taken, and a launch without an answer could find the other one.
+
+**Why:** Almost every model's name has a capital or a dot in it, so no model
+could be deployed on a machine at Google, and the tests did not say so. For
+Shadeform the same was found and fixed in Phase 117.

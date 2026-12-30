@@ -131,9 +131,28 @@ def _is_full(text: str) -> bool:
             or "does not have enough resources" in text)
 
 
+# What Google takes as the name of a machine, which is its id there as well.
+_A_NAME = re.compile(r"[a-z]([-a-z0-9]{0,61}[a-z0-9])?")
+
+
+def instance_name(name: str) -> str:
+    """The name ONE create call sends (Phase 544). Manifold's own names, which
+    hold the launch's or the workspace's id, are sent as they are. Any other is
+    made to fit and gets 8 characters that no other create has: "serve-Qwen3-8B",
+    as a deployment calls its machine, has capitals, which Google refuses, and a
+    second machine for the same model would have the first one's name."""
+    if name.startswith("manifold-") and _A_NAME.fullmatch(name):
+        return name
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).lstrip("-0123456789")
+    return f"{base[:54].rstrip('-') or 'manifold'}-{uuid.uuid4().hex[:8]}"
+
+
 class GCPProvider(CloudProvider):
     # This serves as the base for Real/Mock GCP providers
     default_zone = ""
+
+    def create_name(self, name: str) -> str:
+        return instance_name(name)
 
     def place_for(self, region: str, spec: CloudInstanceTypeSpec) -> str:
         """Google makes a machine in a zone. Of a region without one ("us-east1",
@@ -239,6 +258,9 @@ class MockGCPProvider(GCPProvider):
         ts = self._types.get(instance_type)
         if not ts:
             raise ValueError(f"Unknown instance type: {instance_type}")
+        if name and not _A_NAME.fullmatch(name):    # as Google does
+            raise ProviderError(f"Google refused to launch: Invalid value for field "
+                                f"'resource.name': '{name}'.")
         self.instances[instance_id] = CloudInstanceInfo(
             id=instance_id,
             provider="gcp",
@@ -725,11 +747,11 @@ class RealGCPProvider(GCPProvider):
                 "ssh.private_key_path in config.yaml points at a readable "
                 "key pair.")
         compute = await asyncio.to_thread(self._compute)
-        instance_name = name or f"manifold-{uuid.uuid4().hex[:10]}"
+        called = name or instance_name("manifold")
 
         def create(image: str):
             inst = compute.Instance()
-            inst.name = instance_name
+            inst.name = called
             inst.machine_type = (
                 f"zones/{zone}/machineTypes/{entry.machine_type}")
             inst.labels = {self.LABEL_KEY: "true"}
@@ -787,14 +809,14 @@ class RealGCPProvider(GCPProvider):
                 if _answer_lost(exc):
                     raise ProviderCreateUnconfirmed(
                         "Google's answer to the launch did not arrive.",
-                        instance_name=instance_name) from exc
+                        instance_name=called) from exc
                 raise
             # Wait the operation out: quota and capacity failures surface on
             # the OPERATION, not the insert call, and returning an id for a
             # machine that will never exist would leave a launch row polling
             # forever.
             _wait_for(op)
-            return instance_name
+            return called
 
         try:
             for image in self.IMAGES:
@@ -814,14 +836,14 @@ class RealGCPProvider(GCPProvider):
             # The name was free, or Google would have refused it: a machine of
             # that name is this one. Its boot is watched from here on.
             with contextlib.suppress(Exception):
-                if await self._find(instance_name) is not None:
+                if await self._find(called) is not None:
                     logger.info("%s is not finished (%s), but Google lists it",
-                                instance_name, exc)
-                    return instance_name
+                                called, exc)
+                    return called
             raise ProviderCreateUnconfirmed(
                 f"Google took the launch, and Manifold did not see how it ended "
                 f"({str(exc)[:200].rstrip('.')}).",
-                instance_name=instance_name) from exc
+                instance_name=called) from exc
         except Exception as exc:
             text = str(exc)
             upper = text.upper()

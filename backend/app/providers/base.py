@@ -259,7 +259,7 @@ class CloudProvider(ABC):
 
     def create_name(self, name: str) -> str:
         """The instance name ONE create call sends for a launch named
-        `name`. Unchanged by default (Lambda, GCP).
+        `name`. Unchanged by default (Lambda).
 
         The launch pipeline asks once per create, BEFORE the call, and
         uses the answer three ways (Phase 117 review, round three): it is
@@ -271,8 +271,8 @@ class CloudProvider(ABC):
         looked up by the name its machine would carry.
 
         A provider that sends a different name than it is given (Shadeform
-        makes names fit its rule and unique per create) overrides this and
-        then sends exactly the name it handed out here.
+        and Google: made to fit their rules, and unique per create) overrides
+        this and then sends exactly the name it handed out here.
         """
         return name
 
