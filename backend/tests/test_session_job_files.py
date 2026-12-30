@@ -87,7 +87,7 @@ async def test_with_a_machine_of_its_own(session, monkeypatch):
     ({"scripts/train.py": "trian.py"}, "trian.py does not exist"),
     ({"scripts/train.py": "../secret.txt"}, "outside"),
     ({"scripts/train.py": "/etc/hosts"}, "outside"),
-    ({"scripts/src": "src"}, "is a directory"),
+    ({"scripts/src": "src"}, "nothing of src would be sent"),
     ({"scripts/train.py": ".git/config"}, "never reads"),
     ({"../train.py": "train.py"}, "is no place on the filesystem"),
     ({"/data/train.py": "train.py"}, "is no place on the filesystem"),

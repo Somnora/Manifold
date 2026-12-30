@@ -47,7 +47,25 @@ def place(path: str) -> str:
                          "like datasets/rows.jsonl")
     if any(ord(c) < 32 or ord(c) == 127 for c in path):
         raise ValueError("it has a character in it that no path should have")
-    return posixpath.normpath(path)
+    where = posixpath.normpath(path)
+    if where == ".":
+        raise ValueError("that is the root of the filesystem itself")
+    return where
+
+
+# Where the bundled templates read and write (a test compares them).
+SHARED = frozenset({"cache", "configs", "data", "datasets", "models", "outputs", "scripts",
+                    "smoke", "specs", "synthesized", "transcripts"})
+
+
+def folder_place(path: str) -> str:
+    """The same for a folder. What has its name there already gets another one,
+    and that must not be a folder that every job uses."""
+    where = place(path)
+    if where in SHARED:
+        raise ValueError(f"all jobs share the folder {where}, and this one would take its "
+                         f"place. Give it a name in there, like {where}/project")
+    return where
 
 
 def earlier_name(path: str) -> str:

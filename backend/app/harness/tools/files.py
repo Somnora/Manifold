@@ -554,14 +554,14 @@ async def _same_name(ctx: ToolContext, path: str) -> str:
             + (" and others" if more else ""))
 
 
-async def file_to_read(ctx: ToolContext, path: str):
+async def file_to_read(ctx: ToolContext, path: str, *, or_folder: bool = False):
     """The facts of a file in the workspace that the harness may read, or a
     ToolProblem that says why this is none."""
     facts = await ctx.adapter.resolve_facts(path)
     _refuse_git_dir(ctx, path, facts)
     if not facts.exists:
         raise ToolProblem(f"{display_name(path)} does not exist{await _same_name(ctx, path)}")
-    if facts.is_dir:
+    if facts.is_dir and not or_folder:
         raise ToolProblem(f"{display_name(path)} is a directory; use glob_files to "
                           f"list it")
     return facts

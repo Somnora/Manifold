@@ -25283,3 +25283,23 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   Workbench found this; the check itself was right.
 - "This machine" for the person's own computer is gone from the names of local models and
   four refusals (Phase 498 had missed them).
+
+## 2026-12-30 - Phase 503: a session's whole folder goes with its job
+
+- Phase 499 sent single files. A project with a `model.py` beside its `train.py` needed each
+  one named, and one that was forgotten showed as an import error on a machine that costs
+  money. `files` of `run_job` takes a folder now: `{"scripts/": "."}`. It travels as one
+  archive, the way a folder from the Jobs page does (Phase 491), so the dispatcher needed
+  nothing new.
+- **What goes is what `glob_files` lists**, so what git ignores stays here, and so do links
+  and `.env` files, which not every project ignores. An ignored `data/` is often just what
+  the job reads, so what stays is named on the card and in the answer. Sending ignored files
+  as well was the other choice: it would have sent virtual environments, checkpoints and
+  keys unasked.
+- 64 MB and 500 files at most, read one by one: on a GPU machine each is a question over SSH.
+  A folder that is larger names its largest file.
+- **A folder cannot take the place of a shared one.** What has the name of an arriving folder
+  is moved aside, and `{"datasets": "data"}` would have moved every dataset of the filesystem.
+  `folder_place` refuses the folders that the bundled templates use, and the root itself, for
+  the Jobs page and the API too. A test compares the list with the templates.
+- Not built: finding out which modules a script imports, to warn about one that is not sent.

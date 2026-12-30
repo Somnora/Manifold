@@ -110,7 +110,7 @@ from . import folder_download
 from . import google_login
 from .asked_again import AskedAgain, advice, wait_for_detached
 from . import localmodels
-from .job_files import JobFiles, NotComplete, place
+from .job_files import JobFiles, NotComplete, folder_place, place
 from . import model_keys
 from . import uploads
 from . import volumes
@@ -5508,7 +5508,7 @@ def create_app(
         files = []
         for asked in req.files:
             try:
-                path = place(asked.path)
+                path = folder_place(asked.path) if asked.folder else place(asked.path)
             except ValueError as exc:
                 raise HTTPException(
                     422, f"Nothing was queued: the file for {asked.path!r} has no "

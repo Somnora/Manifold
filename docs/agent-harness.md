@@ -389,13 +389,19 @@ other jobs used it up in between, the job fails and nothing is launched.
 A job reads its script and its data from the filesystem of its machine, not from
 the session's folder. With `files` in `run_job` the agent sends them along:
 `{"scripts/train.py": "train.py"}` is the place on the filesystem and the file in
-the session's folder. The card names each file with its size, and they are read
-after your yes, as they are then. No machine has to run for that: Manifold keeps
+the session's folder. A folder goes as well: `{"scripts/": "."}` puts all of the
+session's folder `project` into `scripts/project`. The card names each file with
+its size, and they are read after your yes, as they are then. No machine has to run for that: Manifold keeps
 them until the job starts. A file that was in that place before is kept under
 another name.
 
-- At most 50 files a job and 64 MB a file, single files and no folders. A larger
-  one goes with the job on the Jobs page.
+- At most 50 files or folders a job, and 64 MB for each. A larger one goes with
+  the job on the Jobs page. A folder has at most 500 files.
+- Of a folder, these are not sent: what git ignores, `.git`, `.env` and its like,
+  and links. The card and the agent's answer name them, because an ignored `data/`
+  is often what the job would have read.
+- A folder cannot take the place of one that all jobs use, like `scripts` or
+  `datasets`: it needs a name in there.
 - Only what the agent may read in its folder: nothing from outside it, nothing
   from `.git`.
 - When a job names `scripts/train.py`, the folder has a `train.py` and the agent

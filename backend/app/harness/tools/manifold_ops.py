@@ -40,6 +40,7 @@ import logging
 import os
 import posixpath
 import stat
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from app import job_results, needs_files, own_machine, spend
@@ -62,9 +63,10 @@ from app.harness.tools import (
     audit_tool,
     session_id,
 )
+from app.harness.tools import job_folder
 from app.harness.tools.files import READ_CAP_BYTES, file_to_read
 from app.harness.workspace import WorkspaceError, looks_binary
-from app.job_files import place
+from app.job_files import folder_place, place
 from app.lambda_api import LambdaAPIError
 from app.model_compiler import parser_advice
 from app.orchestrator import (HomeFilesAtRisk, LaunchRejected, TerminationBlocked,
@@ -137,7 +139,8 @@ ARG_PROPERTIES: dict[str, dict] = {
     "files": {"type": "object",
               "description": 'What the job reads from this session\'s folder, as '
                              '{"scripts/train.py": "train.py"}: the place on its '
-                             'filesystem, and the file here. No upload is needed before.'},
+                             'filesystem, and the file or folder here. No upload is needed '
+                             'before. Of a folder, what git ignores is not sent.'},
     "copy_results": {"type": "boolean",
                      "description": "Copy what it wrote to the user's computer when it "
                                     "has succeeded."},
@@ -299,13 +302,30 @@ def over_spend_limit(db, spend_of_session, own: str,
 # -- a job's files from the session's folder (Phase 499) -------------------------------
 
 FILES_MAX = 50
-# Read into memory, one after the other.
+# Read into memory, one after the other. The same for all of a folder.
 FILE_MAX_BYTES = 64 * 1024 * 1024
 
 
-async def _files_to_bring(ctx: ToolContext, args: dict) -> dict[str, tuple[str, int]]:
-    """{place on the filesystem: (path in the folder, bytes)} of what comes with
-    this job, or a ToolProblem before a person is asked for it."""
+@dataclass(frozen=True)
+class _Brought:
+    """One file or folder that comes with a job."""
+
+    path: str                               # in the session's folder
+    bytes: int
+    folder: job_folder.Folder | None = None
+
+    def on_the_card(self, where: str) -> str:
+        if self.folder is None:
+            return (f"{display_name(self.path)} ({describe_size(self.bytes)}) as "
+                    f"{display_name(where)}")
+        name = ("this session's whole folder" if self.folder.root == "."
+                else f"{display_name(self.folder.root)}/")
+        return f"{name} ({self.folder.said()}) as {display_name(where)}/"
+
+
+async def _files_to_bring(ctx: ToolContext, args: dict) -> dict[str, _Brought]:
+    """What comes with this job, by its place on the filesystem, or a
+    ToolProblem before a person is asked for it."""
     files = args.get("files") or {}
     if not files:
         return {}
@@ -320,22 +340,34 @@ async def _files_to_bring(ctx: ToolContext, args: dict) -> dict[str, tuple[str, 
             not ctx.services.db.filesystem_of(target)):
         raise ToolProblem(f"{ctx.services.db.machine_name(target)} was launched without a "
                           f"filesystem to put files on")
-    bring: dict[str, tuple[str, int]] = {}
+    bring: dict[str, _Brought] = {}
     for asked, path in files.items():
         if not isinstance(path, str) or not path:
             raise ToolProblem(f"files: {asked!r} needs the path of a file in this session's "
                               f"folder")
+        facts = await file_to_read(ctx, path, or_folder=True)
+        if not (facts.is_file or facts.is_dir):
+            raise ToolProblem(f"{display_name(path)} is not a regular file")
+        name = posixpath.basename(facts.real if facts.is_dir else path)
         try:
-            where = place(asked + posixpath.basename(path) if asked.endswith("/") else asked)
+            where = (folder_place if facts.is_dir else place)(
+                asked + name if asked.endswith("/") else asked)
         except ValueError as exc:
             raise ToolProblem(f"files: {asked!r} is no place on the filesystem: {exc}") from exc
-        if where in bring:
-            raise ToolProblem(f"two files are for {where}")
-        if not (await file_to_read(ctx, path)).is_file:
-            raise ToolProblem(f"{display_name(path)} is not a regular file")
+        for other in bring:
+            if where == other:
+                raise ToolProblem(f"two files are for {where}")
+            # A folder takes the place of what was there, so the order would count.
+            if where.startswith(other + "/") or other.startswith(where + "/"):
+                raise ToolProblem(f"{where} and {other} are inside one another. Give each a "
+                                  f"place of its own")
+        if facts.is_dir:
+            folder = await job_folder.look(ctx, path, facts.real, FILE_MAX_BYTES)
+            bring[where] = _Brought(path.rstrip("/"), folder.bytes, folder)
+            continue
         _, size = await ctx.adapter.read_bytes(path, max_bytes=0)
         _refuse_too_large(path, size)
-        bring[where] = (path, size)
+        bring[where] = _Brought(path, size)
     return bring
 
 
@@ -370,15 +402,22 @@ async def _refuse_what_stays_behind(ctx: ToolContext, template, coerced: dict,
                     f"filesystem is meant, add files: {{}}")
 
 
-async def _kept_files(ctx: ToolContext, args: dict) -> list[dict]:
-    """The files as they are now, kept by Manifold until the job has them."""
-    kept = []
-    for where, (path, _) in (await _files_to_bring(ctx, args)).items():
-        try:
-            data, size = await ctx.adapter.read_bytes(path, max_bytes=FILE_MAX_BYTES)
-        except (WorkspaceError, OSError) as exc:
-            raise ToolProblem(f"nothing was queued: {exc}") from exc
-        _refuse_too_large(path, size)
+async def _kept_files(ctx: ToolContext, args: dict) -> tuple[list[dict], dict[str, str]]:
+    """The files as they are now, kept by Manifold until the job has them, and
+    what of which folder does not go."""
+    kept, not_sent = [], {}
+    for where, one in (await _files_to_bring(ctx, args)).items():
+        path = one.path
+        if one.folder:
+            data = await job_folder.pack(ctx, one.folder, FILE_MAX_BYTES)
+            if one.folder.stays:
+                not_sent[path] = job_folder.names(one.folder.stays)
+        else:
+            try:
+                data, size = await ctx.adapter.read_bytes(path, max_bytes=FILE_MAX_BYTES)
+            except (WorkspaceError, OSError) as exc:
+                raise ToolProblem(f"nothing was queued: {exc}") from exc
+            _refuse_too_large(path, size)
 
         async def pieces(data=data):
             for at in range(0, len(data), 1 << 20):
@@ -386,14 +425,14 @@ async def _kept_files(ctx: ToolContext, args: dict) -> list[dict]:
                 await asyncio.sleep(0)      # the backend has others to answer
 
         try:
-            one = await ctx.services.dispatcher.job_files.keep(pieces(), len(data))
+            facts = await ctx.services.dispatcher.job_files.keep(pieces(), len(data))
         except OSError as exc:
             if not disk_is_full(exc):
                 raise
             raise ToolProblem(f"the computer that Manifold runs on has no room to keep "
                               f"{display_name(path)} until the job starts") from exc
-        kept.append({**one, "path": where})
-    return kept
+        kept.append({**facts, "path": where, **({"folder": True} if one.folder else {})})
+    return kept, not_sent
 
 
 # -- prepare ---------------------------------------------------------------------------
@@ -425,8 +464,8 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
                               f"end at which copy_results could copy what it wrote")
         await _refuse_what_stays_behind(ctx, template, coerced, args)
         coming = {"brings": [
-            f"{display_name(path)} ({describe_size(size)}) as {display_name(where)}"
-            for where, (path, size) in (await _files_to_bring(ctx, args)).items()],
+            one.on_the_card(where)
+            for where, one in (await _files_to_bring(ctx, args)).items()],
                   "copy_results": bool(args.get("copy_results"))}
     rents = op == "launch_gpu" or (op == "run_job" and args.get("auto_manage"))
     if rents:
@@ -602,10 +641,12 @@ async def _run_job(ctx, args, principal):
     services.orchestrator.guard_mesh_task(
         template=template, parameters=coerced, target_instance_id=target,
         group=None, stage="harness", created_by=principal)
-    files = await _kept_files(ctx, args)
+    files, not_sent = await _kept_files(ctx, args)
     results = {"results": "copied to the user's computer when it has succeeded; "
                           "get_job_results lists and reads them"
                } if args.get("copy_results") else {}
+    if not_sent:
+        results["not_sent"] = not_sent
     if args.get("auto_manage"):
         _refuse_over_spend_limit(ctx)
         task_id = await own_machine.queue_for_an_agent(
