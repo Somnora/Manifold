@@ -173,7 +173,7 @@ await withSshBackend("job-files", async ({ page, folder, base, shot }) => {
   // The first job, which is the last in the list, brought train.py.
   await page.getByRole("button", { name: "Record", exact: true }).last().click();
   const record = page.getByRole("dialog");
-  await record.getByText("Came with it").waitFor();
+  await record.getByText("Came with it", { exact: true }).waitFor();
   ok(await record.getByText("scripts/train.py", { exact: true }).count() === 1
        && await record.getByRole("button", { name: "Run it again" }).isEnabled(),
      "its record names what came with it, and offers to run it again");
