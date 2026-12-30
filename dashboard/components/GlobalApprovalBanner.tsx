@@ -153,7 +153,7 @@ export function GlobalApprovalBanner() {
         className={`flex h-8 items-center gap-1.5 rounded border px-2.5 text-xs font-medium transition-colors ${chip}`}
       >
         <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
-        <span className={hasPending ? "" : "hidden xl:inline"}>Approvals</span>
+        Approvals
         <span className="font-mono text-[11px]">{waiting ?? "—"}</span>
       </button>
 

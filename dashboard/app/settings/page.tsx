@@ -18,6 +18,7 @@ import { LocalFoldersCard } from "@/components/LocalFolders";
 import { ModelKeys } from "@/components/ModelKeys";
 import { PolicyCard } from "@/components/PolicyCard";
 import { GuideLink } from "@/components/GuideLink";
+import { PageTitle } from "@/components/PageTitle";
 import { PolicySettings } from "@/components/PolicySettings";
 import { PrincipalsPanel } from "@/components/PrincipalsPanel";
 import { ResearchKeysPanel } from "@/components/ResearchKeysPanel";
@@ -59,6 +60,12 @@ function SettingsTabs() {
        not the default stretch: unequal cards must not inherit each other's
        height (a grid stretches its columns to one height). */
     <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+      <div className="lg:col-span-2">
+        <PageTitle name="Settings">
+          Your clouds and keys, the limits on what a machine may cost, and what
+          Manifold asks you before it does it.
+        </PageTitle>
+      </div>
       {error && (
         <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 lg:col-span-2">
           {error}

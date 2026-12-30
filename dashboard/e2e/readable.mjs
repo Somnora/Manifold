@@ -77,6 +77,12 @@ for (const [name, path, asksFor, ...opened] of [
 ]) {
   await visit(page, `${BASE}${path}`, asksFor);
   await readable(name);
+  // The first page shows the machines at once and has no title.
+  if (path !== "/") {
+    const titles = await page.getByRole("heading", { level: 1 }).allInnerTexts();
+    ok(titles.length === 1 && titles[0].includes(name.split(":")[0]),
+       `${name}: the page says its name (${titles.join(", ")})`);
+  }
   for (const [what, act] of opened) {
     await act();
     await readable(`${name}, ${what}`);

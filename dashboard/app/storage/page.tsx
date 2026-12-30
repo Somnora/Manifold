@@ -12,6 +12,7 @@ import { formatBytes, formatDate } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { useGoogle, useLambda } from "@/lib/useClouds";
 import { NeedsCloud } from "@/components/LambdaOnlyNote";
+import { PageTitle } from "@/components/PageTitle";
 import { VolumesPanel } from "@/components/VolumesPanel";
 
 export default function StoragePage() {
@@ -19,13 +20,10 @@ export default function StoragePage() {
   const google = useGoogle();
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-zinc-900">Storage</h1>
-        <p className="mt-0.5 max-w-3xl text-sm text-zinc-500">
-          Files here stay when a GPU machine ends. Storage belongs to one place: only
-          machines that you launch there can use it.
-        </p>
-      </div>
+      <PageTitle name="Storage">
+        Files here stay when a GPU machine ends. Storage belongs to one place: only
+        machines that you launch there can use it.
+      </PageTitle>
       {lambda === false && (
         <NeedsCloud what="Filesystems whose files one can browse here come from" />
       )}

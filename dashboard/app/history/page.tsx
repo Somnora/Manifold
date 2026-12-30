@@ -5,6 +5,7 @@ import { api, type Launch, type Utilization } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { StatusBadge } from "@/components/Badge";
 import { AuditLog } from "@/components/AuditLog";
+import { PageTitle } from "@/components/PageTitle";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { SpendSummaryPanel } from "@/components/SpendSummary";
 import { formatDate, formatDuration, formatMoney } from "@/lib/format";
@@ -29,6 +30,9 @@ export default function ActivityPage() {
 
   return (
     <div className="space-y-4">
+      <PageTitle name="Activity">
+        What your machines cost, what was done and by whom, and a log of finished work.
+      </PageTitle>
       <div className="flex overflow-hidden rounded border border-zinc-300 text-xs self-start w-fit">
         {(
           [

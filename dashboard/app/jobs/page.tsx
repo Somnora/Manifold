@@ -33,6 +33,7 @@ import {
   type AutoManageState,
 } from "@/components/AutoManageControls";
 import { LifecyclePipeline } from "@/components/LifecyclePipeline";
+import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatDate, formatDuration } from "@/lib/format";
 import { jobsByGoal, jobTitle } from "@/lib/jobGoals";
@@ -417,6 +418,12 @@ export default function JobsPage() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(360px,460px)_1fr]">
+      <div className="lg:col-span-2">
+        <PageTitle name="Jobs">
+          Work that a GPU machine does for you: run a model, make training data, train.
+          What it writes to your storage stays when the machine ends.
+        </PageTitle>
+      </div>
       <section>
         <h2
           ref={formRef}

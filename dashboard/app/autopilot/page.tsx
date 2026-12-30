@@ -13,6 +13,7 @@ import {
 import { ApprovalsPanel } from "@/components/ApprovalsPanel";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ONCE, usePolling } from "@/lib/usePolling";
+import { PageTitle } from "@/components/PageTitle";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { formatDate } from "@/lib/format";
 
@@ -146,18 +147,19 @@ export default function AutopilotPage() {
 
   return (
     <div className="space-y-6">
+      <PageTitle name="Autopilot">
+        Give it a goal, and a model launches GPU machines, runs jobs and reads the
+        results by itself until it is done. To work on code and files with an agent, use
+        the{" "}
+        <Link href="/workbench" className="text-teal-700 hover:underline">
+          Workbench
+        </Link>
+        .
+      </PageTitle>
       <section className="rounded-lg border border-zinc-200 bg-white p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-            Start a run
-          </h2>
-          <Link
-            href="/workbench"
-            className="rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-700 hover:bg-teal-100"
-          >
-            Open in Workbench →
-          </Link>
-        </div>
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+          Start a run
+        </h2>
         {brainList == null ? (
           /* Before /brains has answered - or when it cannot - "No brain
              available" plus the setup tutorial is a manufactured claim.
@@ -247,20 +249,19 @@ export default function AutopilotPage() {
               minLength={4}
             />
             <p className="text-[11px] text-zinc-400">
-              The goal IS the agent&apos;s briefing - it starts knowing your
-              instances, templates, and guards, and nothing else. Good goals
-              name the outcome, the data&apos;s location on the filesystem, and
-              the bounds: &ldquo;Synthesize 500 Q&amp;A pairs from{" "}
-              <span className="font-mono">datasets/scrape.jsonl</span> using
-              the cheapest GPU that fits, save to{" "}
-              <span className="font-mono">outputs/qa/</span>, terminate when
-              done.&rdquo; If no template fits the work, the agent can author
-              a custom one mid-run (it stays in your Jobs page afterwards).
+              It knows your machines, your job templates and your limits, and
+              nothing else. Say what should come out, where the data is and when
+              to stop: &ldquo;Write 500 question and answer pairs from{" "}
+              <span className="font-mono">datasets/scrape.jsonl</span> on the
+              cheapest GPU that fits, save them to{" "}
+              <span className="font-mono">outputs/qa/</span>, and end the
+              machine.&rdquo; When no template fits, it can write one, which then
+              stays on your Jobs page.
             </p>
             <div className="rounded border border-zinc-200 bg-zinc-50 p-2.5">
               <div className="flex items-baseline justify-between">
                 <p className="text-xs font-medium text-zinc-600">
-                  Project brief (saved; included in every Autopilot run, and in agent sessions as the guide describes)
+                  Project brief (saved, and read at the start of every run)
                 </p>
                 {briefNote && (
                   <span
@@ -289,9 +290,9 @@ export default function AutopilotPage() {
                 onBlur={saveBrief}
               />
               <p className="mt-1 text-[11px] text-zinc-400">
-                Persistent context for the agent: the goal above becomes one
-                step in this project instead of an isolated command. Leave
-                blank for none.
+                What stays the same from one goal to the next, so that you do not
+                have to repeat it. New sessions in the Workbench read it too; those
+                on this computer only if an admin was the last to save it.
               </p>
             </div>
             <div className="rounded border border-zinc-200 bg-zinc-50 p-2.5">

@@ -362,6 +362,11 @@ for (let i = 0; i < 40 && !asked; i++) await sleep(100);
 ok(asked?.instance_type === "gpu_1x_a100_pcie" && asked?.region === "us-west-2" && asked?.provider === "lambda",
    `a launch that found no GPU can be waited for (${JSON.stringify(asked)})`);
 await shot("no-gpu");
+launches = [{ ...gone, provider: "gcp", status: "booting", error: null, phase: "waiting_for_active",
+  boot_elapsed_seconds: 60, boot_timeout_seconds: 2400 }];
+await open();
+ok(await page.getByText("Booting on Google Cloud").waitFor({ timeout: 10000 }).then(() => true, () => false),
+   "a machine that starts names its own cloud");
 await page.unroute(`${BASE}/launches`);
 await page.unroute(`${BASE}/watches`);
 answer = { instances: [box], clouds_not_answering: [], turned_off: [] };

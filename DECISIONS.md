@@ -24866,3 +24866,23 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   when a guide or its heading is gone.
 - **Not chosen:** packing the guides into the app. They would need a page of their
   own to be shown on, and would be as old as the app.
+
+## 2026-12-29 - Phase 481: each page says what it is for
+
+- Looked at every page of the demo at the app's smallest window (900 by 600).
+  Nothing is cut off or runs out of the window. What stood out were the words.
+- **What:** Jobs, Autopilot, Activity and Settings had no title. Now each page
+  has one with a sentence below it that says what one does there (`PageTitle`).
+  Not the first page: it is there to show the machines, and the title would push
+  them down. The Workbench keeps its bare title, its start screen explains it.
+- Autopilot and the Workbench are easily mistaken for each other. Autopilot's
+  sentence says what each is for, in place of a button "Open in Workbench" that
+  opened nothing of what was on the page.
+- The number of waiting approvals stood in the header without its word in windows
+  under 1280 pixels: a green dot and a 0.
+- The table of models leaves out a column in which no model has a value. For
+  somebody with two command-line models, four of eight columns were dashes. A dash
+  still stands where one model has a value and another has none.
+- A starting machine said "Booting on Lambda" for every cloud.
+- `readable.mjs` checks the titles, `harness-workbench.mjs` the columns and
+  `silent-cloud.mjs` the cloud's name.

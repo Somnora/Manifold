@@ -28,6 +28,7 @@ import { HubDownload } from "@/components/HubDownload";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
 import { StartRunner, type RunnerChoice } from "@/components/StartRunner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
+import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatMoney } from "@/lib/format";
 import { requestName, servesRequests } from "@/lib/approvalCard";
@@ -102,6 +103,16 @@ export default function ModelsHubPage() {
       metricsByModel[row.resolved_model] = row;
     }
   }
+  const speedOf = (b: Brain) =>
+    b.observed_tok_per_sec ?? metricsByModel[b.model]?.avg_tokens_per_sec ?? null;
+  const firstWordOf = (b: Brain) => metricsByModel[b.model]?.avg_ttft_ms ?? null;
+  // A column in which no model has a value is left out: it would only hold dashes.
+  const known = {
+    context: (brains ?? []).some((b) => b.context_length != null),
+    firstWord: (brains ?? []).some((b) => firstWordOf(b) != null),
+    speed: (brains ?? []).some((b) => speedOf(b) != null),
+    price: (brains ?? []).some((b) => b.hourly_cost_usd != null),
+  };
 
   async function stopRunner(id: string) {
     setActionErr("");
@@ -124,15 +135,10 @@ export default function ModelsHubPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-900">
-            Models
-          </h1>
-          <p className="mt-0.5 text-sm text-zinc-500">
-            Every model you can use: on GPU machines, on this computer, or from a
-            company&rsquo;s API.
-          </p>
-        </div>
+        <PageTitle name="Models">
+          Every model you can use: on GPU machines, on this computer, or from a
+          company&rsquo;s API.
+        </PageTitle>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -218,10 +224,18 @@ export default function ModelsHubPage() {
                   <tr>
                     <th className="px-4 py-2 font-medium">Model</th>
                     <th className="px-3 py-2 font-medium">Runs on</th>
-                    <th className="px-3 py-2 text-right font-medium" title="How many tokens it can read at once">Context</th>
-                    <th className="px-3 py-2 text-right font-medium" title="Time until the first word of an answer">First word</th>
-                    <th className="px-3 py-2 text-right font-medium" title="Tokens written per second">Tokens/s</th>
-                    <th className="px-3 py-2 text-right font-medium">$/hr</th>
+                    {known.context && (
+                      <th className="px-3 py-2 text-right font-medium" title="How many tokens it can read at once">Context</th>
+                    )}
+                    {known.firstWord && (
+                      <th className="px-3 py-2 text-right font-medium" title="Time until the first word of an answer">First word</th>
+                    )}
+                    {known.speed && (
+                      <th className="px-3 py-2 text-right font-medium" title="Tokens written per second">Tokens/s</th>
+                    )}
+                    {known.price && (
+                      <th className="px-3 py-2 text-right font-medium">$/hr</th>
+                    )}
                     <th className="px-3 py-2 font-medium">Status</th>
                     <th className="px-4 py-2 text-right font-medium">
                       Actions
@@ -230,10 +244,8 @@ export default function ModelsHubPage() {
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
                   {(brains ?? []).map((b: Brain) => {
-                    const m = metricsByModel[b.model];
-                    const tps =
-                      b.observed_tok_per_sec ?? m?.avg_tokens_per_sec ?? null;
-                    const ttft = m?.avg_ttft_ms ?? null;
+                    const tps = speedOf(b);
+                    const ttft = firstWordOf(b);
                     const instId =
                       b.kind === "instance"
                         ? b.ref.replace(/^instance:/, "").split(":")[0]
@@ -268,25 +280,33 @@ export default function ModelsHubPage() {
                             </span>
                           )}
                         </td>
-                        <td
-                          className="px-3 py-2.5 text-right font-mono text-zinc-600"
-                          title={b.raise_context ?? undefined}
-                        >
-                          {b.context_length != null
-                            ? `${Math.round(b.context_length / 1024)}K`
-                            : "—"}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-zinc-600">
-                          {ttft != null ? `${Math.round(ttft)}ms` : "—"}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-zinc-600">
-                          {tps != null ? `${tps.toFixed(1)}` : "—"}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-zinc-600">
-                          {b.hourly_cost_usd != null
-                            ? formatMoney(b.hourly_cost_usd)
-                            : "—"}
-                        </td>
+                        {known.context && (
+                          <td
+                            className="px-3 py-2.5 text-right font-mono text-zinc-600"
+                            title={b.raise_context ?? undefined}
+                          >
+                            {b.context_length != null
+                              ? `${Math.round(b.context_length / 1024)}K`
+                              : "—"}
+                          </td>
+                        )}
+                        {known.firstWord && (
+                          <td className="px-3 py-2.5 text-right font-mono text-zinc-600">
+                            {ttft != null ? `${Math.round(ttft)}ms` : "—"}
+                          </td>
+                        )}
+                        {known.speed && (
+                          <td className="px-3 py-2.5 text-right font-mono text-zinc-600">
+                            {tps != null ? `${tps.toFixed(1)}` : "—"}
+                          </td>
+                        )}
+                        {known.price && (
+                          <td className="px-3 py-2.5 text-right font-mono text-zinc-600">
+                            {b.hourly_cost_usd != null
+                              ? formatMoney(b.hourly_cost_usd)
+                              : "—"}
+                          </td>
+                        )}
                         <td className="px-3 py-2.5">
                           {b.ready ? (
                             <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-800">

@@ -197,6 +197,15 @@ await page.getByRole("button", { name: "Refresh" }).first().click();
 await page.getByRole("row", { name: /org\/served/ }).waitFor();
 ok(String(await actions(/org\/served/)).startsWith("Workbench,Connect,Terminal") &&
    await page.getByText("No models serving yet").count() === 0, "a served model has them all");
+const columns = async () => (await page.getByRole("columnheader").allInnerTexts()).join().toLowerCase();
+ok(await columns() === "model,runs on,status,actions",
+   `a column that no model has a value for is left out (${await columns()})`);
+brains[0].hourly_cost_usd = 1.29;
+await page.getByRole("button", { name: "Refresh" }).first().click();
+await page.getByRole("columnheader", { name: "$/hr" }).waitFor();
+ok(/\$1\.29/.test(await page.getByRole("row", { name: /org\/served/ }).innerText()) &&
+   /—/.test(await page.getByRole("row", { name: /cli:codex/ }).innerText()),
+   "one that a model has a value for is there, with a dash for the others");
 
 // The dialog of a served model could load an adapter, and showed neither that
 // it was there nor a way to take it out again.

@@ -20,7 +20,7 @@ import {
   SpendTotalLink,
 } from "@/components/SpendSummary";
 import { knownBurn } from "@/lib/fleet";
-import { formatMoney } from "@/lib/format";
+import { cloudName, formatMoney } from "@/lib/format";
 
 const IN_FLIGHT = ["launching", "retrying", "booting"];
 const RECENT_FAILURE_WINDOW_MS = 15 * 60 * 1000;
@@ -338,7 +338,7 @@ function PendingLaunchCard({
       {booting && (
         <div className="mt-2">
           <div className="flex items-center justify-between text-xs text-amber-800">
-            <span>Booting on Lambda</span>
+            <span>Booting on {cloudName(launch.provider ?? LAMBDA_PROVIDER)}</span>
             <span className="tabular-nums">
               {mmss(launch.boot_elapsed_seconds!)} /{" "}
               {mmss(launch.boot_timeout_seconds!)}
