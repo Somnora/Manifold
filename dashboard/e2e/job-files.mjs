@@ -132,15 +132,15 @@ await withSshBackend("job-files", async ({ page, folder, base, shot }) => {
   ok(await back.count() === 0, "a server, which has no end, does not offer it");
   await choose("script-run", "script");
   ok(!(await back.isChecked()), "a job on a machine that goes on copies nothing by itself");
-  const there = page.getByRole("radio", { name: /On a machine that is running/ });
+  const running = page.getByRole("radio", { name: /On a machine that is running/ });
   const own = page.getByRole("radio", { name: /only for this job/ });
-  ok(await there.isChecked() && !(await own.isChecked()), "no GPU is rented for a job unasked");
+  ok(await running.isChecked() && !(await own.isChecked()), "no GPU is rented for a job unasked");
   await own.check();
   ok(await back.isChecked() && await page.getByText("Its machine is ended after that").isVisible(),
      "one with a machine of its own does, and says what that costs");
   await back.scrollIntoViewIfNeeded();
   await shot("own-machine");
-  await there.check();
+  await running.check();
   ok(await page.getByLabel("Region").count() === 0, "back on a running machine nothing is asked about a new one");
   await back.check();
   await named("script").fill("train.py");
@@ -170,4 +170,12 @@ await withSshBackend("job-files", async ({ page, folder, base, shot }) => {
   await page.getByText("It is not there any more.").waitFor();
   ok(shown.length === 2, "or says why not");
   await shot("results");
+  // The first job, which is the last in the list, brought train.py.
+  await page.getByRole("button", { name: "Record", exact: true }).last().click();
+  const record = page.getByRole("dialog");
+  await record.getByText("Came with it").waitFor();
+  ok(await record.getByText("scripts/train.py", { exact: true }).count() === 1
+       && await record.getByRole("button", { name: "Run it again" }).isEnabled(),
+     "its record names what came with it, and offers to run it again");
+  await shot("record");
 });
