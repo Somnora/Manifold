@@ -234,7 +234,7 @@ async function estimate() {
   const page = await newPage();
   const answer = await refuse(page, "/estimate", { detail: "No prices." });
   await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Check that the GPU works" }).click();
+  await page.getByRole("button", { name: "Check that the GPU works", exact: true }).click();
   ok(await says(page, "No estimate: No prices."), "an estimate that failed is not \"estimating\" for ever");
   answer.open();
   await page.clock.fastForward(11000);

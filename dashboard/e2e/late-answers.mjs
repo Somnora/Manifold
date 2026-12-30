@@ -207,8 +207,9 @@ async function capacityWatch() {
   const button = page.getByRole("button", { name: "Watch", exact: true });
   const form = page.locator("form", { has: button });
   const opens = page.getByRole("button", { name: "Watch for a GPU" });
-  await until(async () => { await opens.click({ timeout: 500 }).catch(() => {}); return button.isVisible(); });
-  await until(() => button.isEnabled());
+  // On GitHub twenty pages open at the same time, and one took more than five seconds.
+  await until(async () => { await opens.click({ timeout: 500 }).catch(() => {}); return button.isVisible(); }, 30000);
+  await until(() => button.isEnabled(), 15000);
   await form.getByLabel("Launch it at once").check();
   // Two clicks made two watches, which would have launched two machines.
   await button.dblclick();

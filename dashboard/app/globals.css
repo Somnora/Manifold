@@ -113,6 +113,8 @@
 
 body {
   font-family: var(--font-sans);
+  /* A path or a name without a space breaks instead of widening the page. */
+  overflow-wrap: break-word;
   /* A faint teal aurora at the top of the canvas: the "possibility" glow. */
   background-image: radial-gradient(
     60rem 22rem at 50% -8rem,

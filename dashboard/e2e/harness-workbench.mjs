@@ -144,7 +144,7 @@ ok(cards.includes("$ npm test -- --runInBand"), "an agent's card shows its comma
 ok(!/[{}]|harness|run_shell|launch_gpu|cwd|sandbox:|mutating|card-|run-1/.test(cards),
    "no card shows raw JSON or a name from the code", cards);
 ok(/Run a command on this computer\s+An agent asks\./.test(cards) &&
-   /Launch a GPU machine gpu_1x_a10\s+Autopilot asks\. train the student/.test(cards),
+   /Launch a GPU machine 1x A10 \(24 GB PCIe\)\s+Autopilot asks\. train the student/.test(cards),
    "each says in words who wants to do what", cards);
 ok(/In the folder:\s*\/work\/demo/.test(cards) && /Region:\s*us-west-1/.test(cards) &&
    /Cloud:\s*Lambda/.test(cards) && cards.includes("Runs directly on the computer that Manifold runs on."),

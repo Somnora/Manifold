@@ -26310,3 +26310,20 @@ break there.
 **Why:** A walk as a new user, with a cloud that is full: the card said "gpu_1x_a10" (the
 words had been asked for before the first catalog was read, and again a minute later),
 "none of those types" about one type, and the form below went on calling it free.
+
+## 2026-12-30 - Phase 564: what the twelve browser checks find on one backend
+
+**Decided:**
+- Every page breaks a word that is longer than its line (`overflow-wrap: break-word` on
+  `body`). An error message with a long filesystem name had made the Storage page wider
+  than a window of 900 on GitHub, where letters are a little wider than on a Mac.
+- `long-texts.mjs` uses words of 165 letters instead of 99, so that this is found on a Mac
+  too, and names a word that sticks out of a box which is itself inside the window.
+- The checks press the button of a job by its exact name: a job that an earlier check ran
+  is a button as well ("succeeded Check that the GPU works").
+
+**Alternatives:** `break-words` on the box of that message: the next message has the same
+fault. `overflow-wrap: anywhere`: it also lets columns shrink to one letter.
+
+**Why:** Run one by one, all of these checks passed on this Mac. GitHub runs them one after
+the other against the same backend.

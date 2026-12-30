@@ -302,7 +302,7 @@ const install = async (status) => {
   ]) {
     atLambda = 0;
     await page.goto(`${BASE}/${path}`, { waitUntil: "domcontentloaded" });
-    if (path === "jobs") await main.getByRole("button", { name: "Check that the GPU works" }).click();
+    if (path === "jobs") await main.getByRole("button", { name: "Check that the GPU works", exact: true }).click();
     await main.getByText(said).waitFor();
     await page.waitForTimeout(700);
     ok(await main.getByText("No Lambda API key").count() === 0 && atLambda === 0,
@@ -433,7 +433,7 @@ const install = async (status) => {
   ok(cheapest(name), `the workspace form proposes the cheapest GPU (${name})`);
 
   await visit(page, `${BASE}/jobs`, "/templates");
-  await page.getByRole("button", { name: "Check that the GPU works" }).click();
+  await page.getByRole("button", { name: "Check that the GPU works", exact: true }).click();
   name = await proposes(page.locator("div", { hasText: "Estimated cost" }).last()
     .locator("xpath=.."));
   ok(cheapest(name), `a job's cost is estimated for a GPU (${name})`);

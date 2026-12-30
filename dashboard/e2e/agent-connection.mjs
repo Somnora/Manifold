@@ -73,7 +73,7 @@ const panel = p.locator("#connect-agent");
 ok(await panel.isVisible(), "Settings has a 'Connect an agent' card");
 const panelText = await panel.innerText();
 ok(
-  /no mcp call has ever reached this backend/i.test(panelText),
+  /no agent has used manifold yet/i.test(panelText),
   "the card states the never-connected fact in words",
 );
 ok(

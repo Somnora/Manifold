@@ -22,7 +22,7 @@ const ok = (cond, msg) => {
 
 // As long as a careless person or a program makes them, and a path has no place
 // where a line could end.
-const WORD = "_without_any_room_to_end_the_line".repeat(3);
+const WORD = "_without_any_room_to_end_the_line".repeat(5);
 const SENTENCE = " and it goes on, because nobody thought of a page".repeat(8) + ` /workspace/${WORD}`;
 const TEXTS = new Set(["description", "error", "message", "detail", "purpose", "note", "summary",
   "status_detail", "lifecycle_detail", "waiting_reason", "last_error", "goal", "reason", "body", "content"]);
@@ -69,9 +69,19 @@ for (const width of [900, 1280]) {
           if (getComputedStyle(p).overflowX !== "visible") return false;
         return true;
       });
-      return [document.documentElement.scrollWidth - innerWidth,
+      const wide = document.documentElement.scrollWidth - innerWidth;
+      // A word can stick out of a box that is itself inside the window.
+      if (wide > 0 && !out.length) {
+        const words = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        while (words.nextNode()) {
+          range.selectNodeContents(words.currentNode);
+          if (range.getBoundingClientRect().right > innerWidth + 1) out.push(words.currentNode.parentElement);
+        }
+      }
+      return [wide,
         out.filter((e) => !out.some((other) => other !== e && e.contains(other)))
-          .slice(0, 5).map((e) => e.outerHTML.slice(0, 160))];
+          .slice(0, 5).map((e) => e.outerHTML.slice(0, 260))];
     });
     ok(wide <= 0 && !over.length,
        `${what} stays inside a window of ${width}${wide > 0 ? `: ${wide} too wide` : ""}${over.map((e) => `\n        ${e}`).join("")}`);
