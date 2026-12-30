@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { Badge } from "@/components/Badge";
@@ -14,23 +14,12 @@ type Entry = {
   detail: string;
 };
 
-// An entry is an "agent action" if an agent (or autopilot) caused it, or if
-// it is a job the dispatcher pushed on an agent's behalf. Everything else the
-// BACKEND itself did on its own schedule (reconnect, reconcile, idle) is
-// "system". User/API actions (chat, file ops) are neither, so they appear
-// only under "All".
-function isAgent(e: Entry): boolean {
-  return (
-    e.actor === "mcp" ||
-    e.actor === "autopilot" ||
-    e.action === "task_dispatch"
-  );
-}
-function isSystem(e: Entry): boolean {
-  return e.actor === "backend" && e.action !== "task_dispatch";
-}
-
+// The backend says which entries belong to "agent" and "system" (db.py), so
+// that a filter goes through the whole log and not only through what is here.
 type Filter = "all" | "agent" | "system";
+
+// An hour of an agent's work is several hundred entries.
+const PAGE = 200;
 
 // A run of adjacent entries that share (actor, action) collapses into one row
 // with a count and a time range — so N honest backend restarts read as
@@ -55,16 +44,22 @@ function groupConsecutive(entries: Entry[]): Group[] {
 // Everything agents (and the backend itself) have done, newest first.
 // MCP entries carry {args, note, result} as JSON in detail.
 export function AuditLog() {
-  const { data, error } = usePolling(() => api.audit(), 3000);
   const [filter, setFilter] = useState<Filter>("all");
+  const [limit, setLimit] = useState(PAGE);
+  const { data, error, refresh } = usePolling(
+    () =>
+      api
+        .auditTrail(filter === "all" ? null : filter, limit)
+        .then((r) => ({ ...r, limit })),
+    3000,
+    filter,
+  );
+  useEffect(() => {
+    if (limit > PAGE) refresh();
+  }, [limit, refresh]);
 
-  const entries = useMemo(() => (data ?? []) as Entry[], [data]);
-  const filtered = useMemo(() => {
-    if (filter === "agent") return entries.filter(isAgent);
-    if (filter === "system") return entries.filter(isSystem);
-    return entries;
-  }, [entries, filter]);
-  const groups = useMemo(() => groupConsecutive(filtered), [filtered]);
+  const entries = useMemo(() => (data?.entries ?? []) as Entry[], [data]);
+  const groups = useMemo(() => groupConsecutive(entries), [entries]);
 
   const tabs: { key: Filter; label: string }[] = [
     { key: "all", label: "All" },
@@ -76,7 +71,7 @@ export function AuditLog() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-zinc-500">
-          Every MCP tool call and backend safety action, newest first. Agents
+          What agents, people and Manifold itself did, newest first. Agents
           cannot act outside this log: all tool calls flow through the same
           guarded backend as the dashboard.
         </p>
@@ -84,7 +79,10 @@ export function AuditLog() {
           {tabs.map((t) => (
             <button
               key={t.key}
-              onClick={() => setFilter(t.key)}
+              onClick={() => {
+                setFilter(t.key);
+                setLimit(PAGE);
+              }}
               className={`px-3 py-1 ${
                 filter === t.key
                   ? "bg-zinc-900 text-white"
@@ -127,15 +125,32 @@ export function AuditLog() {
                   colSpan={4}
                   className="px-4 py-8 text-center text-sm text-zinc-500"
                 >
-                  {entries.length === 0
-                    ? "No activity yet. Register the MCP server (docs/mcp-setup.md) and let an agent loose."
-                    : "No entries match this filter."}
+                  {!data
+                    ? error
+                      ? "The log could not be loaded."
+                      : "Loading\u2026"
+                    : filter === "all"
+                      ? "No activity yet. Register the MCP server (docs/mcp-setup.md) and let an agent loose."
+                      : "No entries match this filter."}
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+
+      {data?.older && (
+        <p className="flex items-center gap-3 text-sm text-zinc-500">
+          These are the newest {entries.length} entries.
+          <button
+            onClick={() => setLimit((n) => n + PAGE)}
+            disabled={data.limit < limit}
+            className="rounded border border-zinc-300 px-2 py-1 text-xs hover:bg-zinc-50 disabled:opacity-50"
+          >
+            {data.limit < limit ? "Asking\u2026" : "Show older"}
+          </button>
+        </p>
+      )}
     </div>
   );
 }
@@ -161,7 +176,7 @@ function CollapsedRow({ group }: { group: Group }) {
           </span>
         </td>
         <td className="px-4 py-2 text-xs text-zinc-500">
-          {group.count} identical events collapsed
+          {group.count} in a row
           <button
             onClick={() => setExpanded((v) => !v)}
             className="ml-2 rounded border border-zinc-300 px-1.5 py-0.5 text-[11px] hover:bg-white"

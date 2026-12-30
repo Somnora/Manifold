@@ -481,7 +481,42 @@ async function askedAgain() {
   await page.close();
 }
 
-const checks = [askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
+// Only the newest 200 entries of the audit trail were ever shown, and nothing
+// said so: an evening of an agent's work is four times as many.
+async function auditTrail() {
+  const page = await newPage();
+  const asked = [];
+  let refused = false;
+  const entry = (id) => ({ id, at: "2026-12-29T12:00:00+00:00", actor: "owner",
+    action: id % 2 ? "file_upload" : "instance_command", detail: `entry ${id} of the log` });
+  await page.route((url) => url.pathname === "/audit", (route) => {
+    const ask = new URL(route.request().url()).searchParams;
+    asked.push(ask.toString());
+    if (refused) return route.fulfill({ status: 503, json: { detail: "No answer." } });
+    const limit = Number(ask.get("limit"));
+    const all = Array.from({ length: ask.get("kind") ? 3 : 250 }, (_, n) => entry(250 - n));
+    return route.fulfill({ json: { entries: all.slice(0, limit), older: all.length > limit } });
+  });
+  await visit(page, `${BASE}/history?tab=audit`, "/audit");
+  ok(await says(page, "These are the newest 200 entries."), "the audit trail says that it goes on");
+  const oldest = page.getByText("entry 1 of the log", { exact: true });
+  ok(await oldest.count() === 0, "and does not show the oldest entry yet");
+  refused = true;
+  await page.getByRole("button", { name: "Show older" }).click();
+  ok(await says(page, "No answer.") && await page.getByText("entry 250 of the log").count() === 1,
+     "what is there stays when the older entries cannot be loaded");
+  refused = false;
+  await page.clock.fastForward(3000);
+  ok(await oldest.waitFor().then(() => true, () => false),
+     "and they come as soon as there is an answer");
+  ok(await page.getByText("These are the newest").count() === 0, "with all of it here nothing is offered");
+  await page.getByRole("button", { name: "System" }).click();
+  ok(await until(() => asked.at(-1) === "limit=200&kind=system"),
+     "a filter asks the whole log, not what is on the page");
+  await page.close();
+}
+
+const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

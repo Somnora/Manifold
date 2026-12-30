@@ -1882,6 +1882,19 @@ export const api = {
       `/audit?limit=${limit}${actor ? `&actor=${encodeURIComponent(actor)}` : ""}`,
     ).then((r) => r.entries),
 
+  // The newest `limit` entries of one kind, and whether there are older ones.
+  auditTrail: (kind: "agent" | "system" | null, limit: number) =>
+    request<{
+      entries: {
+        id: number;
+        at: string;
+        actor: string;
+        action: string;
+        detail: string;
+      }[];
+      older: boolean;
+    }>(`/audit?limit=${limit}${kind ? `&kind=${kind}` : ""}`),
+
   // An instance can serve several models, one per loopback port (Phase
   // 114). With no `port` the top-level fields describe the FIRST endpoint;
   // pass a port (from `endpoints`) to ask about that one instead.

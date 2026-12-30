@@ -2365,16 +2365,28 @@ class Database:
             logger.warning("not in the audit log (%s): %s %s %s",
                            exc, actor, action, detail)
 
-    def list_audit(self, actor: str | None = None, limit: int = 200) -> list[dict]:
+    # What an agent did, or a job sent for one; and what Manifold did by itself.
+    # A person's own actions are in neither.
+    _AUDIT_KINDS = {
+        "agent": "(actor IN ('mcp', 'autopilot', 'harness') OR action = 'task_dispatch')",
+        "system": "(actor = 'backend' AND action != 'task_dispatch')",
+    }
+
+    def list_audit(self, actor: str | None = None, limit: int = 200, *,
+                   kind: str | None = None, before: int | None = None) -> list[dict]:
+        """The newest rows first; `before` leaves out that row's id and all after it."""
+        where, values = ["1"], []
         if actor:
-            rows = self._execute(
-                "SELECT * FROM audit_log WHERE actor = ? ORDER BY id DESC LIMIT ?",
-                (actor, limit),
-            ).fetchall()
-        else:
-            rows = self._execute(
-                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
-            ).fetchall()
+            where.append("actor = ?")
+            values.append(actor)
+        if kind is not None:
+            where.append(self._AUDIT_KINDS[kind])
+        if before is not None:
+            where.append("id < ?")
+            values.append(before)
+        rows = self._execute(
+            f"SELECT * FROM audit_log WHERE {' AND '.join(where)} "
+            f"ORDER BY id DESC LIMIT ?", (*values, limit)).fetchall()
         return [dict(r) for r in rows]
 
     # -- tasks -----------------------------------------------------------------

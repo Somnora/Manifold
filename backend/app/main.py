@@ -7651,8 +7651,14 @@ def create_app(
         return {"recorded": True}
 
     @app.get("/audit")
-    async def list_audit(actor: str | None = None, limit: RowCount = 200):
-        return {"entries": db.list_audit(actor=actor, limit=limit)}
+    async def list_audit(actor: str | None = None, limit: RowCount = 200,
+                         kind: Literal["agent", "system"] | None = None):
+        """The newest `limit` entries, and whether there are older ones: a
+        list that ends without a word looks like all of it (Phase 475)."""
+        entries = db.list_audit(actor=actor, limit=limit, kind=kind)
+        last = entries[-1]["id"] if entries else None
+        return {"entries": entries,
+                "older": bool(db.list_audit(actor=actor, limit=1, kind=kind, before=last))}
 
     @app.get("/project-brief")
     async def get_project_brief():

@@ -24743,3 +24743,24 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - **Not done yet:** connecting before "active". Without an address there is
   nothing to connect to, and Phase 147 names the danger: a host key that
   cloud-init replaces after our first connection would lock Manifold out.
+
+## 2026-12-29 - Phase 475: the whole audit trail
+
+- **Seen:** the Activity page showed the newest 200 entries and did not say so.
+  One evening of an agent's work wrote 756, so the launch it began with could
+  not be found there, and of 4,938 entries in a real log 4,738 were out of
+  reach. "Agent actions" and "System" only sorted those 200, so a safety action
+  of an hour ago was "No entries match this filter".
+- **What:** `GET /audit` says whether there are `older` entries, and `kind`
+  picks what agents did or what Manifold did by itself out of the whole log. The
+  page says how many it shows and offers older ones, 200 at a time.
+- Which entries count as an agent's is decided in `db.py` now, once. An agent
+  session's own (`harness`) are among them; they were missing.
+- Entries of one kind behind each other were called "identical events". Twenty
+  commands are not: "20 in a row".
+- **Why the page asks for more and does not fetch the older part by itself:** new
+  entries push the list down all the time, and between two parts there would be a
+  gap that nobody sees.
+- **Not done:** an agent's call stands there twice, as the call (`run_command`)
+  and as what it did (`instance_command`). Only their order says that they belong
+  together, and the log does not guess (Phase 100).
