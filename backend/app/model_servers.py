@@ -41,14 +41,18 @@ def address(text: str) -> str:
     """What stands before /models and /chat/completions: "http://10.0.0.5:8000/v1"
     for "10.0.0.5:8000"."""
     text = text.strip()
-    parts = urlsplit(text if "://" in text else f"http://{text}")
+    none = NotAnAddress("This is no address of a server. One looks like "
+                        "http://192.168.1.20:8000 or https://models.example.com/v1.")
+    try:
+        parts = urlsplit(text if "://" in text else f"http://{text}")
+    except ValueError:                  # "http://[abc", of which only the end is missing
+        raise none from None
     try:
         host, _port = parts.hostname, parts.port
     except ValueError:
         raise NotAnAddress("The port in this address is no number up to 65535.") from None
-    if parts.scheme not in ("http", "https") or not host or re.search(r"\s", text):
-        raise NotAnAddress("This is no address of a server. One looks like "
-                           "http://192.168.1.20:8000 or https://models.example.com/v1.")
+    if parts.scheme not in ("http", "https") or not host or re.search(r"[\s\x00-\x1f]", text):
+        raise none
     if parts.username is not None or parts.password is not None:
         raise NotAnAddress("Leave the login out of the address. A key has a field of its own.")
     if parts.query or parts.fragment:

@@ -216,6 +216,7 @@ def test_what_somebody_types_becomes_the_address(typed, kept):
 
 @pytest.mark.parametrize("typed, why", [
     ("ftp://box/v1", "no address"), ("my box:8000", "no address"), ("http://", "no address"),
+    ("http://[fd00::5", "no address"), ("http://bo\x00x", "no address"),
     ("box:99999", "port"), ("http://me:pw@box:8000", "login"),
     ("http://box:8000/v1?key=abc", "field of its own"),
     ("http://169.254.169.254/v1", "No model server"), ("0.0.0.0:8000", "No model server"),
