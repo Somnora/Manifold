@@ -126,7 +126,7 @@ def test_launch_progress_booting_has_countdown():
     assert out["boot_elapsed_seconds"] == 300
     assert out["boot_timeout_seconds"] == 2400
     assert out["boot_remaining_seconds"] == 2100
-    assert "i-boot" in out["phase_detail"]
+    assert out["phase_detail"] == "The machine starts: 5 min of at most 40 min"
 
 
 def test_launch_progress_reports_provisioning_once_ssh_is_up():
@@ -144,8 +144,8 @@ def test_launch_progress_reports_provisioning_once_ssh_is_up():
 
     assert out["phase"] == "waiting_for_active"      # no new vocabulary
     assert out["settled"] is False
-    assert "i-gce" in out["phase_detail"]
-    assert "180s of 1200s" in out["phase_detail"]
+    assert out["phase_detail"].endswith("Its setup runs (the GPU driver and Docker): "
+                                        "3 min of at most 20 min")
     assert "boot_remaining_seconds" not in out
     assert "boot_elapsed_seconds" not in out
 

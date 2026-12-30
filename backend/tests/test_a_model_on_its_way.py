@@ -8,12 +8,12 @@ from tests.test_cross_cloud_placement import deploy_client, plan_all, three_clou
 
 
 @pytest.mark.parametrize("launch, words", [
-    ({"status": "retrying"}, "No capacity yet; backing off and retrying"),
+    ({"status": "retrying"}, "None is free at the moment; Manifold asks again"),
     ({"status": "booting", "launched_at": "2026-12-29T12:00:00+00:00"},
-     "waited 60s of 2400s"),
+     "The machine starts: 60 s of at most 40 min"),
     ({"status": "booting", "launched_at": "2026-12-29T12:00:00+00:00",
       "connected_at": "2026-12-29T12:00:30+00:00", "lambda_instance_id": "i-1"},
-     "SSH is up on i-1; installing drivers and runtime (30s of 900s)"),
+     "Its setup runs (the GPU driver and Docker): 30 s of at most 15 min"),
 ])
 def test_a_waiting_server_says_how_far_its_machine_is(monkeypatch, launch, words):
     """It said "its launch 66bc8c80c0d3 is not active yet", for up to 40 minutes."""
@@ -23,7 +23,7 @@ def test_a_waiting_server_says_how_far_its_machine_is(monkeypatch, launch, words
         settings=SimpleNamespace(launch=SimpleNamespace(
             boot_timeout_seconds=2400, provisioning_timeout_seconds=900)))
     said = dispatcher_module.Dispatcher._machine_to_come(me, {"target_launch_id": "l-1"})
-    assert said.startswith("its machine is not ready yet (launch l-1): ") and words in said
+    assert said.startswith("its machine is not ready yet. ") and words in said
 
 
 def test_only_a_server_serves(tmp_path):

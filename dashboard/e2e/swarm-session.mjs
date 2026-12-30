@@ -197,7 +197,12 @@ await check({
   await solved.getByText("passed", { exact: true }).waitFor();
   await solved.getByRole("button", { name: "Open" }).click();
   const capsule = page.getByRole("dialog");
-  await capsule.getByText(/^Every step \(\d+\)$/).waitFor();
+  await capsule.getByText("Every step", { exact: true }).waitFor();
+  // Its steps stood there as raw JSON (Phase 528).
+  ok(await capsule.getByTestId("tool-line").count() > 0
+     && await capsule.getByRole("button", { name: "Fork from here" }).count() === 0
+     && !(await capsule.innerText()).includes('"step_index"'),
+     "its steps are shown as in the Workbench");
   await capsule.getByText(`+    ${FIX}`).first().waitFor();
   ok(true, "an opened capsule shows the turns and the patch");
   await shot("8-capsule");

@@ -3230,7 +3230,8 @@ export type AgentCapsule = Omit<
   AgentCapsuleSummary,
   "trajectory_turns" | "final_git_patch_chars"
 > & {
-  trajectory: Record<string, unknown>[];
+  // What a tool printed may be cut: then `original_chars` says how long it was.
+  trajectory: (HarnessTurn & { truncated?: boolean; original_chars?: number })[];
   final_git_patch: string | null;
 };
 

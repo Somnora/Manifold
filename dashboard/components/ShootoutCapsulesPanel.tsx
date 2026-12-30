@@ -14,6 +14,7 @@ import {
 import { usePolling } from "@/lib/usePolling";
 import { LocalFolderField } from "@/components/LocalFolders";
 import { MachineSelect, useMachine } from "@/components/MachineSelect";
+import { AgentSteps } from "@/components/AgentSteps";
 import { ModalPortal } from "@/components/ModalPortal";
 import { statusWords } from "@/lib/sessionStatus";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -143,12 +144,12 @@ function CapsuleWindow({
           <div>
             <h3
               id="inspect-capsule-title"
-              className="font-mono text-sm font-semibold text-zinc-900"
+              className="text-sm font-semibold text-zinc-900"
             >
-              Run record {id}
+              Run record of {formatDate(listed.created_at)}
             </h3>
-            <p className="font-mono text-[11px] text-zinc-500">
-              sha256: {verified.capsule_sha256}
+            <p className="break-all font-mono text-[11px] text-zinc-500">
+              {id} · sha256: {verified.capsule_sha256}
             </p>
           </div>
           <button
@@ -192,12 +193,16 @@ function CapsuleWindow({
           )}
           {whole && (
             <div>
-              <p className="font-semibold text-zinc-700">
-                Every step ({whole.trajectory.length})
-              </p>
-              <pre className="mt-1 max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] text-zinc-700">
-                {JSON.stringify(whole.trajectory, null, 2)}
-              </pre>
+              <p className="font-semibold text-zinc-700">Every step</p>
+              <div className="mt-1 space-y-3">
+                <AgentSteps turns={whole.trajectory} />
+              </div>
+              <details className="mt-3 text-zinc-500">
+                <summary className="cursor-pointer">The steps exactly as they are kept</summary>
+                <pre className="mt-1 max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] text-zinc-700">
+                  {JSON.stringify(whole.trajectory, null, 2)}
+                </pre>
+              </details>
             </div>
           )}
         </div>
@@ -474,7 +479,6 @@ export function ShootoutCapsulesPanel() {
                 <thead className="bg-zinc-50 text-left uppercase tracking-wide text-zinc-500">
                   <tr>
                     <th className="px-3 py-2">Choose</th>
-                    <th className="px-3 py-2">Record</th>
                     <th className="px-3 py-2">Goal</th>
                     <th className="px-3 py-2">Model</th>
                     <th className="px-3 py-2">Check</th>
@@ -495,14 +499,13 @@ export function ShootoutCapsulesPanel() {
                           aria-label={`Select run record ${c.id}`}
                         />
                       </td>
-                      <td className="px-3 py-2 font-mono text-zinc-700">
-                        <div>{c.id}</div>
-                        <div className="text-[10px] text-zinc-400">
-                          {formatDate(c.created_at)}
+                      <td className="max-w-md px-3 py-2">
+                        <div className="truncate text-zinc-800" title={c.goal_prompt || undefined}>
+                          {c.goal_prompt || "—"}
                         </div>
-                      </td>
-                      <td className="max-w-xs truncate px-3 py-2 text-zinc-800">
-                        {c.goal_prompt || "—"}
+                        <div className="font-mono text-[10px] text-zinc-400">
+                          {formatDate(c.created_at)} · {c.id}
+                        </div>
                       </td>
                       <td className="px-3 py-2 font-mono text-zinc-600">
                         {c.model_ref}

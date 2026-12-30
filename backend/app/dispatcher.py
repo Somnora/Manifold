@@ -3694,8 +3694,7 @@ class Dispatcher:
             self.db.get_launch(task["target_launch_id"]) or {},
             self.settings.launch.boot_timeout_seconds, utcnow(),
             self.settings.launch.provisioning_timeout_seconds)
-        return (f"its machine is not ready yet (launch {task['target_launch_id']}): "
-                f"{launch['phase_detail'] or launch['phase']}")
+        return f"its machine is not ready yet. {launch['phase_detail'] or launch['phase']}"
 
     def _launch_bound_target(self, task: dict) -> str | None:
         """The instance a launch-bound task runs on, or None while its
@@ -5274,9 +5273,8 @@ class Dispatcher:
                     # starts when the box becomes usable.
                     self._note_activity(
                         instance_id, "booting", True,
-                        "still provisioning (installing drivers and "
-                        "runtime); the idle timeout does not start until "
-                        "the launch is active")
+                        "its setup still runs; the idle timeout starts "
+                        "when it is ready")
                     continue
                 if instance_id in auto_owned:
                     self._note_activity(

@@ -498,17 +498,17 @@ SETTLED_LAUNCH_STATUSES = frozenset({"active", "failed", "terminated"})
 # an empty error string.
 _LAUNCH_PHASES = {
     "launching": ("requesting_capacity",
-                  "Asking the cloud for a matching instance"),
+                  "Asking the cloud for a machine"),
     "retrying":  ("retrying_capacity",
-                  "No capacity yet; backing off and retrying"),
+                  "None is free at the moment; Manifold asks again"),
     "booting":   ("waiting_for_active",
-                  "Instance created; waiting for it to boot and get an IP"),
+                  "The machine is there and starts"),
     # Not "SSH is up" any more: SSH being up is the milestone BEFORE this
     # one, and saying so here was how a launch announced itself ready six
     # minutes early on GCE (Phase 110).
     "active":    ("ready", "Set up and ready to use"),
-    "failed":    ("failed", "Launch did not complete"),
-    "terminated": ("terminated", "Instance has been terminated"),
+    "failed":    ("failed", "The launch failed"),
+    "terminated": ("terminated", "The machine has ended"),
 }
 
 
@@ -538,13 +538,11 @@ def launch_progress(launch: dict, boot_timeout_seconds: float,
     enriched["settled"] = status in SETTLED_LAUNCH_STATUSES
     if status == "booting" and launch.get("connected_at"):
         elapsed = _interval_seconds(launch["connected_at"], now_iso)
-        inst = launch.get("lambda_instance_id") or "instance"
-        detail = f"SSH is up on {inst}; installing drivers and runtime"
+        detail = "It answers. Its setup runs (the GPU driver and Docker)"
         if elapsed is not None:
-            elapsed = max(0.0, elapsed)
-            budget = ("" if provisioning_timeout_seconds is None
-                      else f" of {round(provisioning_timeout_seconds)}s")
-            detail += f" ({round(elapsed)}s{budget})"
+            detail += f": {_span(round(max(0.0, elapsed)))}"
+            if provisioning_timeout_seconds is not None:
+                detail += f" of at most {_span(provisioning_timeout_seconds)}"
     elif status == "booting" and launch.get("launched_at"):
         try:
             elapsed = (datetime.fromisoformat(now_iso)
@@ -558,10 +556,8 @@ def launch_progress(launch: dict, boot_timeout_seconds: float,
             enriched["boot_elapsed_seconds"] = round(elapsed)
             enriched["boot_timeout_seconds"] = round(boot_timeout_seconds)
             enriched["boot_remaining_seconds"] = round(remaining)
-            inst = launch.get("lambda_instance_id") or "instance"
-            detail = (f"{inst} booting; waited {round(elapsed)}s of "
-                      f"{round(boot_timeout_seconds)}s "
-                      f"(~{round(remaining)}s left before timeout)")
+            detail = (f"The machine starts: {_span(round(elapsed))} of at most "
+                      f"{_span(boot_timeout_seconds)}")
     elif status == "active" and launch.get("error"):
         # It runs, and "ready to use" is what nobody knows (Phase 267).
         enriched["phase"] = "setup_incomplete"

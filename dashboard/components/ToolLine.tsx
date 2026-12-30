@@ -34,7 +34,7 @@ export function ToolLine({
 }: {
   name: string;
   given?: string;
-  result?: HarnessTurn;
+  result?: HarnessTurn & { truncated?: boolean; original_chars?: number };
 }) {
   const [open, setOpen] = useState(false);
   const { does, to } = toolInWords(name, given ?? "");
@@ -86,6 +86,11 @@ export function ToolLine({
           <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded border border-zinc-200 bg-white p-2 font-mono text-[11px] text-zinc-700">
             {result.content || "(empty output)"}
           </pre>
+          {result.truncated && (
+            <p className="px-2 text-[11px] text-amber-700">
+              Cut in this record: it was {result.original_chars?.toLocaleString()} characters long.
+            </p>
+          )}
           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words px-2 font-mono text-[11px] text-zinc-500">
             {name} {given}
           </pre>

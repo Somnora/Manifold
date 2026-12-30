@@ -319,7 +319,9 @@ function PendingLaunchCard({
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-xs text-zinc-500">attempt {launch.attempts}</span>
+          {launch.attempts > 1 && (
+            <span className="text-xs text-zinc-500">asked {launch.attempts} times</span>
+          )}
           {canCancel && (
             <button
               onClick={cancel}

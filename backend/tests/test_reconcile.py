@@ -215,8 +215,8 @@ async def test_a_booting_row_whose_instance_vanished_is_closed(
 
     row = db.get_launch(lid)
     assert row["status"] == "failed"
-    assert "still provisioning" in row["error"]
-    assert "not terminated by Manifold" in row["error"]
+    assert "while it was still starting" in row["error"]
+    assert "Manifold did not terminate it" in row["error"]
     assert row["terminated_at"] is not None
     assert row["resolved_at"] is not None
     assert any(e["action"] == "external_termination_detected"

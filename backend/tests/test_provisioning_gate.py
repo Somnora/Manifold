@@ -766,7 +766,7 @@ async def test_the_idle_sweep_leaves_a_provisioning_box_alone(harness):
     status = harness.dispatcher.activity_status("i-prov")
     assert status["state"] == "booting"
     assert status["busy"] is True
-    assert "provisioning" in status["reason"]
+    assert "its setup still runs" in status["reason"]
 
 
 async def test_two_sweeps_at_once_redial_only_once(tmp_path, db):

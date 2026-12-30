@@ -25747,3 +25747,25 @@ parts failed on the new pages. Each time the check was out of date, not the
 page: a changed word, a box that goes away when it is unchecked, a list that
 is asked for again after a change of tabs. One part changes settings that
 others read, so it runs after them.
+
+## 2026-12-30 - Phase 528: how far a launch is, and what a run did, in words
+
+**Decided:** The line under a launch says "It answers. Its setup runs (the GPU
+driver and Docker): 3 min of at most 20 min", where it said "SSH is up on
+<id>; installing drivers and runtime (180s of 1200s)". The same sentence is
+in `phase_detail` for agents and in the reason why a job waits. The id is not
+in it any more: whoever needs it has it beside it, as `lambda_instance_id` or
+`target_launch_id`. How often a cloud was asked is shown from the second time.
+
+The window of a run record shows its steps as the Workbench does, by the same
+component (`AgentSteps`), and says of a tool's output how long it was when the
+record holds a part only. What is kept can still be read letter by letter
+below: the checksum is made from that. The list begins with what the agent was
+asked, not with the record's id.
+
+**Alternatives:** A field of its own for the page beside `phase_detail`. Two
+sentences about one thing drift apart, and an agent reads minutes as well as a
+person does. The fields with seconds stay for whoever counts.
+
+**Why:** Both stood on pictures of the pages after the words had been changed
+everywhere else. Nobody reads JSON to learn what an agent did.
