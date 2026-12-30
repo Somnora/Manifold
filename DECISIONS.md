@@ -25597,3 +25597,24 @@ percent of its width, the limits that dragging has.
 **Alternatives:** Asking "really?" when a terminal's tab is closed while something runs in
 it: worth doing, but the page does not know that today; the backend would have to look.
 
+## 2026-12-30 - Phase 519: what stands on a page is so
+
+**Found by reading the last pages again:**
+- The bell said "Nothing yet" when its list could not be loaded, and "Mark read" and "Clear"
+  failed without a word.
+- A model that was downloaded and then deleted still stood there as "on this computer",
+  without a button to download it again, until Manifold was restarted.
+- In the graph of the jobs a queued one was on "local", a machine that does not exist, and an
+  opened job kept the state it had at the click.
+- "Where it went" showed eight rows and did not say that there were more.
+- "New template" and "Edit" replaced what somebody had written in the editor.
+
+**Decided:** Whether a model is here is asked of the library and not of the list of downloads.
+The editor asks only when its text differs from what was opened or saved. The graph is fitted
+to its box when jobs come or go, no longer when one changes its state: that moved the picture
+away from whoever was reading it.
+
+**Alternatives:** Keeping several drafts in the editor: more than one text box needs. Showing
+all rows of the spending: with a type and a price per row the list gets long, and the sum of
+the rest is what somebody needs to add it up.
+

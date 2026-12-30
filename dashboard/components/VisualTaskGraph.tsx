@@ -85,7 +85,13 @@ function TaskNode({ data }: { data: { task: Task } }) {
       </div>
 
       <div className="mt-2 flex items-center justify-between text-[10px] text-zinc-500 border-t border-zinc-200 pt-1.5">
-        <span>{task.instance_id ? task.instance_id.slice(0, 10) : "local"}</span>
+        <span>
+          {task.instance_id
+            ? task.instance_id.slice(0, 10)
+            : task.status === "queued"
+              ? "no machine yet"
+              : "no machine"}
+        </span>
         <span className="uppercase font-semibold tracking-wider text-zinc-600">
           {task.status}
         </span>
@@ -214,13 +220,19 @@ function Canvas({
 
   // Which jobs are on screen, not how often we polled: the list is rebuilt
   // every 4s with fresh object identities, and re-fitting on identity alone
-  // would yank the viewport out from under anyone reading it.
-  const signature = computed.nodes.map((n) => n.id).join(",") +
-    "|" + tasks.map((t) => t.status).join("");
+  // would yank the viewport out from under anyone reading it. So would a job
+  // that only changed its state.
+  const signature = computed.nodes.map((n) => n.id).join(",");
+  const states = tasks.map((t) => `${t.status} ${t.instance_id}`).join(",");
 
   useEffect(() => {
+    // Not at every poll: a node that is set again is hidden until it is measured.
     setNodes(computed.nodes);
     setEdges(computed.edges);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature, states]);
+
+  useEffect(() => {
     // Re-fit AFTER React Flow has measured the new nodes. `fitView` as a
     // prop only fires once at mount, so a graph that grows by polling
     // silently drifts off screen - which is what left this panel showing a
@@ -229,8 +241,7 @@ function Canvas({
       fitView({ padding: PADDING, duration: 250 }),
     );
     return () => cancelAnimationFrame(frame);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature]);
+  }, [signature, fitView]);
 
   const onNodeClick = useCallback(
     (_: React.MouseEvent, node: Node) => {
@@ -292,9 +303,11 @@ function Canvas({
 }
 
 export function VisualTaskGraph() {
-  const { data: history } = usePolling(api.tasks, 4000);
-  const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const { data: history, error } = usePolling(api.tasks, 4000);
+  // The job as it is now, and not as it was when somebody clicked on it.
+  const [selected, setSelected] = useState("");
   const tasks = useMemo(() => history || [], [history]);
+  const selectedTask = tasks.find((t) => t.id === selected);
 
   const chained = tasks.filter((t) => (t.depends_on ?? []).length > 0).length;
 
@@ -330,12 +343,15 @@ export function VisualTaskGraph() {
       <div className="mt-4 h-[460px] w-full rounded-lg border border-zinc-200 bg-zinc-950 relative overflow-hidden shrink-0">
         {tasks.length === 0 ? (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-zinc-500">
-            No jobs yet. Queue one on the Jobs page; chain jobs with &ldquo;Run
-            after&rdquo; and the arrows appear here.
+            {history
+              ? "No jobs yet. Queue one above; with \u201cRun after\u201d the arrows appear here."
+              : error
+                ? `The jobs could not be loaded: ${error}`
+                : "Loading the jobs..."}
           </div>
         ) : (
           <ReactFlowProvider>
-            <Canvas tasks={tasks} onSelect={setSelectedTask} />
+            <Canvas tasks={tasks} onSelect={(t) => setSelected(t.id)} />
           </ReactFlowProvider>
         )}
       </div>
@@ -345,11 +361,11 @@ export function VisualTaskGraph() {
         <div className="mt-4 rounded-lg border border-zinc-200 bg-zinc-50 p-4 shrink-0">
           <div className="flex items-center justify-between border-b border-zinc-200 pb-2 mb-3">
             <h3 className="text-xs font-semibold text-zinc-900">
-              Output of {jobTitle(selectedTask.template)}{" "}
+              {jobTitle(selectedTask.template)}{" "}
               <span className="font-mono">({selectedTask.id})</span>
             </h3>
             <button
-              onClick={() => setSelectedTask(null)}
+              onClick={() => setSelected("")}
               className="text-xs text-zinc-500 hover:text-zinc-900"
             >
               Close
@@ -357,23 +373,23 @@ export function VisualTaskGraph() {
           </div>
           <div className="grid grid-cols-2 gap-4 text-xs">
             <div>
-              <span className="text-zinc-500 block mb-1">Parameters:</span>
+              <span className="text-zinc-500 block mb-1">Its settings</span>
               <pre className="rounded bg-zinc-950 p-2 text-zinc-600 font-mono text-[11px] overflow-x-auto max-h-32">
                 {JSON.stringify(selectedTask.parameters, null, 2)}
               </pre>
             </div>
             <div>
-              <span className="text-zinc-500 block mb-1">Status &amp; Execution:</span>
+              <span className="text-zinc-500 block mb-1">How it went</span>
               <div className="rounded bg-zinc-950 p-2 text-zinc-600 font-mono text-[11px] space-y-1">
                 <div>
                   Status: <span className="text-emerald-700">{selectedTask.status}</span>
                 </div>
-                <div>Exit Code: {selectedTask.exit_code ?? "N/A"}</div>
+                <div>Exit code: {selectedTask.exit_code ?? "none"}</div>
                 <div>
                   Started:{" "}
                   {selectedTask.started_at
                     ? new Date(selectedTask.started_at).toLocaleTimeString()
-                    : "N/A"}
+                    : "not yet"}
                 </div>
               </div>
             </div>

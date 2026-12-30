@@ -12,6 +12,12 @@ const EXAMPLES = [
   "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
 ];
 const GB = 1e9; // the unit of size_gb and memory_gb
+const STATE = {
+  running: "downloading",
+  succeeded: "done",
+  failed: "failed",
+  cancelled: "cancelled",
+};
 
 // A model from Hugging Face into the library on this computer. The files of a
 // repository are listed to choose from: before, only somebody who knew the
@@ -60,9 +66,18 @@ export function HubDownload() {
     }
   }
 
+  // What is in the library now. A file that was downloaded and then deleted
+  // still counted as here, and could not be downloaded again.
+  const { data: library } = usePolling(
+    () => api.localModels(),
+    5000,
+    `${pulls?.filter((p) => p.status === "succeeded").length ?? 0}`,
+  );
+  const nameOf = (file: string) => file.split("/").pop() ?? file;
   // The newest pull of that file, by the name it gets in the library.
-  const pullOf = (file: string) =>
-    pulls?.find((p) => p.name === file.split("/").pop());
+  const pullOf = (file: string) => pulls?.find((p) => p.name === nameOf(file));
+  const inLibrary = (file: string) =>
+    library?.models.some((m) => m.name.toLowerCase() === nameOf(file).toLowerCase());
   const memory = found?.memory_gb ?? null;
 
   return (
@@ -156,7 +171,9 @@ export function HubDownload() {
           >
             {found.files.map((f) => {
               const pull = f.file ? pullOf(f.file) : undefined;
-              const here = f.in_library || pull?.status === "succeeded";
+              const here =
+                (f.file && inLibrary(f.file)) ??
+                (f.in_library || pull?.status === "succeeded");
               const tooLarge =
                 memory != null && f.size_gb != null && f.size_gb > memory;
               return (
@@ -226,8 +243,8 @@ export function HubDownload() {
               <div>
                 <span className="font-semibold text-zinc-900">{p.name}</span>{" "}
                 <span className="text-zinc-500">
-                  {p.source === "sftp" ? "(from an instance) " : ""}·{" "}
-                  {p.status} · {formatBytes(p.bytes_done)}
+                  {p.source === "sftp" ? "(from a machine) " : ""}·{" "}
+                  {STATE[p.status]} · {formatBytes(p.bytes_done)}
                   {p.total_bytes ? ` / ${formatBytes(p.total_bytes)}` : ""}
                   {p.speed_mbps != null ? ` · ${p.speed_mbps} MB/s` : ""}
                 </span>

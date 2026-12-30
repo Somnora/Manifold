@@ -62,7 +62,8 @@ const LABEL: Record<NotificationKind, string> = {
 export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
-  const { data, refresh } = usePolling(() => api.notifications(), 4000);
+  const { data, error, refresh } = usePolling(() => api.notifications(), 4000);
+  const [refused, setRefused] = useState("");
   const items: Notification[] = data?.notifications ?? [];
   const unread = data?.unread ?? 0;
 
@@ -83,14 +84,14 @@ export function NotificationBell() {
     };
   }, [open]);
 
-  async function markAllRead() {
-    await api.markNotificationsRead();
-    refresh();
-  }
-
-  async function clear() {
-    await api.clearNotifications();
-    refresh();
+  async function change(what: () => Promise<unknown>) {
+    setRefused("");
+    try {
+      await what();
+      refresh();
+    } catch (err) {
+      setRefused(err instanceof Error ? err.message : String(err));
+    }
   }
 
   return (
@@ -128,7 +129,7 @@ export function NotificationBell() {
             <div className="flex gap-2 text-xs">
               {unread > 0 && (
                 <button
-                  onClick={markAllRead}
+                  onClick={() => change(api.markNotificationsRead)}
                   className="text-zinc-500 hover:text-zinc-800"
                 >
                   Mark read
@@ -136,7 +137,7 @@ export function NotificationBell() {
               )}
               {items.length > 0 && (
                 <button
-                  onClick={clear}
+                  onClick={() => change(api.clearNotifications)}
                   className="text-zinc-400 hover:text-zinc-700"
                 >
                   Clear
@@ -145,6 +146,11 @@ export function NotificationBell() {
             </div>
           </div>
 
+          {(refused || error) && (
+            <p className="break-words border-b border-zinc-200 px-3 py-2 text-xs text-red-700">
+              {refused || `The newest could not be loaded: ${error}`}
+            </p>
+          )}
           <div className="max-h-96 overflow-y-auto">
             {items.map((n) => (
               <div
@@ -173,10 +179,11 @@ export function NotificationBell() {
                 )}
               </div>
             ))}
-            {items.length === 0 && (
+            {items.length === 0 && (data || !error) && (
               <p className="px-3 py-8 text-center text-xs text-zinc-400">
-                Nothing yet. Approvals, finished jobs and saved files are
-                listed here.
+                {data
+                  ? "Nothing yet. Approvals, finished jobs and saved files are listed here."
+                  : "Loading..."}
               </p>
             )}
           </div>

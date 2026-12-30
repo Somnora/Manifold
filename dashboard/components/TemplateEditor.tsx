@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Template } from "@/lib/api";
 import { ask } from "@/components/Ask";
 import { GuideLink } from "@/components/GuideLink";
@@ -46,21 +46,30 @@ export function TemplateEditor({
 
   const custom = templates.filter((t) => t.custom);
 
-  function startNew() {
-    setEditing(null);
-    setYaml(STARTER);
+  // The text as it was opened or saved. Anything else is somebody's work, and
+  // one click on another template took it away.
+  const [kept, setKept] = useState(STARTER);
+  const written = useRef(false);
+  useEffect(() => {
+    written.current = yaml !== kept;
+  });
+  const show = useCallback(async (name: string | null, text: string) => {
+    if (
+      written.current &&
+      !(await ask({
+        title: "Drop what you wrote?",
+        text: "The template in the editor has changes that are not saved.",
+        action: "Drop it",
+      }))
+    )
+      return;
+    setEditing(name);
+    setYaml(text);
+    setKept(text);
     setOpen(true);
     setError("");
     setNotice("");
-  }
-
-  function startEdit(t: Template | { name: string; yaml: string }) {
-    setEditing(t.name);
-    setYaml(t.yaml || "");
-    setOpen(true);
-    setError("");
-    setNotice("");
-  }
+  }, []);
 
   // Listen for 'editCustomTemplate' event to edit an ad-hoc or promoted template.
   // This allows ParameterForm (or other components) to trigger the editor with pre-rendered YAML.
@@ -68,12 +77,12 @@ export function TemplateEditor({
     const handler = (e: Event) => {
       const customEvent = e as CustomEvent;
       if (customEvent.detail && customEvent.detail.yaml) {
-        startEdit({ name: customEvent.detail.name || "promoted-template", yaml: customEvent.detail.yaml });
+        void show(customEvent.detail.name || "promoted-template", customEvent.detail.yaml);
       }
     };
     window.addEventListener("editCustomTemplate", handler);
     return () => window.removeEventListener("editCustomTemplate", handler);
-  }, []);
+  }, [show]);
 
   async function save() {
     setBusy(true);
@@ -83,6 +92,7 @@ export function TemplateEditor({
       const saved = await api.saveCustomTemplate(yaml);
       setNotice(`Saved '${saved.name}' - it is live in the template list now.`);
       setEditing(saved.name);
+      setKept(yaml);
       onChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -106,6 +116,7 @@ export function TemplateEditor({
       if (editing === name) {
         setEditing(null);
         setYaml(STARTER);
+        setKept(STARTER);
       }
       onChanged();
     } catch (err) {
@@ -121,7 +132,7 @@ export function TemplateEditor({
         </h3>
         <div className="flex gap-2">
           <button
-            onClick={startNew}
+            onClick={() => show(null, STARTER)}
             className="rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
           >
             New template
@@ -152,7 +163,7 @@ export function TemplateEditor({
               </span>
               <span className="flex shrink-0 gap-2 text-xs">
                 <button
-                  onClick={() => startEdit(t)}
+                  onClick={() => show(t.name, t.yaml || "")}
                   className="text-zinc-600 hover:text-zinc-900"
                 >
                   Edit

@@ -130,6 +130,9 @@ ok((await form.innerText()).includes(FILE) && sent.at(-1)[0] !== "DELETE",
    "deleting asks first");
 await form.getByRole("button", { name: "Delete" }).click();
 ok(await until(() => sent.at(-1)[0] === "DELETE"), "and then does it");
+models = [];
+ok(await until(async () => await row.getByRole("button", { name: "Download" }).count() === 1),
+   "and it can be downloaded again", await row.innerText());
 
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");

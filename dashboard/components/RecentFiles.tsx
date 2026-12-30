@@ -87,6 +87,7 @@ export function RecentFiles({ instanceId }: { instanceId: string }) {
             className="w-32 rounded border border-zinc-300 bg-white px-2 py-1 font-mono text-xs"
             value={dest}
             onChange={(e) => setDest(e.target.value)}
+            aria-label="Folder to upload to"
             title="Destination on the persistent filesystem (or absolute path)"
           />
           <input
@@ -140,7 +141,7 @@ export function RecentFiles({ instanceId }: { instanceId: string }) {
             >
               <span className="flex min-w-0 items-center gap-2">
                 <Badge
-                  label={f.root}
+                  label={f.root === "persistent" ? "filesystem" : "scratch"}
                   tone={f.root === "persistent" ? "green" : "amber"}
                 />
                 <span className="truncate">{f.path}</span>

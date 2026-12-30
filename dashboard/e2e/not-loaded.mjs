@@ -488,6 +488,47 @@ async function notSaved() {
   await page.close();
 }
 
+// "Nothing yet" stood there when nobody had answered.
+async function bell() {
+  const page = await newPage();
+  const list = await refuse(page, "/notifications");
+  await visit(page, `${BASE}/storage`, "/notifications");
+  await page.getByRole("button", { name: /^Notifications/ }).click();
+  ok(await says(page, /The newest could not be loaded: The cloud did not answer/)
+     && await page.getByText("Nothing yet. Approvals").count() === 0,
+     "notifications that could not be loaded are not told as none");
+  list.open();
+  await page.clock.fastForward(5000);
+  ok(await until(async () => !(await page.getByText("The newest could not be loaded").count())),
+     "and are asked for again");
+  await page.close();
+}
+
+// A job in the graph: where it is, and how it is now.
+async function graph() {
+  const page = await newPage();
+  const job = { id: "t-graph", template: "gpu-smoke", parameters: {}, status: "queued",
+    depends_on: [], deps: [], output_paths: [], instance_id: null, created_at: "2026-12-30T10:00:00Z",
+    started_at: null, finished_at: null, exit_code: null, error: null, auto_manage: false,
+    lifecycle: null, lifecycle_events: {}, serves: null };
+  let now = job;
+  await page.route((url) => url.pathname === "/tasks", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { tasks: [now] } }) : route.fallback());
+  await visit(page, `${BASE}/jobs`, "/tasks");
+  await page.getByRole("button", { name: "Show as a graph" }).click();
+  const node = page.locator(".react-flow__node");
+  ok(await until(async () => await node.count() === 1 && /no machine yet/.test(await node.innerText())),
+     "a job that waits for a machine is not called local");
+  await node.click();
+  const drawer = page.getByText("How it went").locator("..");
+  ok(await until(async () => /Status: queued/.test(await drawer.innerText())), "a click shows the job");
+  now = { ...job, status: "running", instance_id: "i-graph", started_at: "2026-12-30T10:01:00Z" };
+  await page.clock.fastForward(5000);
+  ok(await until(async () => /Status: running/.test(await drawer.innerText())),
+     "and follows it, instead of keeping how it was at the click");
+  await page.close();
+}
+
 // Which key opens a machine is known before one is paid for.
 async function sshKey() {
   const page = await newPage();
@@ -624,7 +665,7 @@ async function auditTrail() {
   await page.close();
 }
 
-const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved];
+const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

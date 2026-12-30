@@ -156,8 +156,8 @@ export default function InstancesPage() {
             <span className="mt-1 block font-medium">
               Everything below is a snapshot from{" "}
               {lastSuccess.toLocaleTimeString()}, NOT live. Machines may
-              have changed (or been terminated) since; check the Lambda
-              console for current billing truth until the backend is back.
+              have changed (or been terminated) since. Until Manifold answers
+              again, only your cloud&apos;s own console shows what is billing.
             </span>
           )}
         </p>

@@ -94,6 +94,35 @@ async function jobs() {
   await deployed(task);
 }
 
+// One click on another template took away what somebody had written.
+async function writtenTemplate() {
+  const page = await newPage();
+  const templates = await (await page.request.get(`${BASE}/templates`)).json();
+  templates.templates.push({ ...templates.templates[0], name: "my-recipe", custom: true,
+                             yaml: "name: my-recipe" });
+  await answer(page, "/templates", templates);
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  const edit = page.getByRole("listitem").filter({ hasText: "my-recipe" })
+    .getByRole("button", { name: "Edit" });
+  const text = page.getByLabel("YAML Template Editor");
+  await page.getByRole("button", { name: "New template" }).click();
+  await edit.click();
+  ok(await until(async () => await text.inputValue() === "name: my-recipe"),
+     "a template that nobody changed is replaced without a question");
+  await text.fill("name: hours-of-work");
+  await edit.click();
+  const question = page.getByRole("dialog");
+  ok(await question.waitFor({ timeout: 2000 }).then(() => true, () => false),
+     "what was written is asked about first");
+  await page.keyboard.press("Escape");
+  ok(await until(async () => !(await question.count())) && await text.inputValue() === "name: hours-of-work",
+     "and a no keeps it");
+  await edit.click();
+  await question.getByRole("button", { name: "Drop it" }).click();
+  ok(await until(async () => await text.inputValue() === "name: my-recipe"), "a yes drops it");
+  await page.close();
+}
+
 // Cancelling the job of a deploy left its launch running without a word.
 async function deployed(task) {
   const page = await newPage();
@@ -374,7 +403,7 @@ async function storage() {
   ok(/What is on it is not known\./.test(unknown), `and a volume that nobody looked at (${unknown})`);
 }
 
-const checks = [jobs, settings, anotherAccount, modelKeys, workspace, somebodyElses, storage];
+const checks = [jobs, writtenTemplate, settings, anotherAccount, modelKeys, workspace, somebodyElses, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

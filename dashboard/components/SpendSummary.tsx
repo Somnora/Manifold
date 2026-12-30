@@ -22,6 +22,8 @@ import { SpendChart } from "@/components/SpendChart";
 // already carries the live per-hour number at 10s.
 const SPEND_POLL_MS = 30_000;
 
+const SHOWN = 8; // rows of "Where it went"
+
 export function useSpendSummary() {
   // getTimezoneOffset() is minutes WEST of UTC; the backend wants EAST.
   return usePolling(
@@ -304,7 +306,7 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
             </div>
           </div>
           <ul className="mt-3 space-y-2">
-            {rows.slice(0, 8).map((r) => (
+            {rows.slice(0, SHOWN).map((r) => (
               <li key={r.key} className="text-sm">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="font-mono text-xs text-zinc-700">
@@ -328,6 +330,12 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
               </li>
             ))}
           </ul>
+          {rows.length > SHOWN && (
+            <p className="mt-2 text-xs text-zinc-500">
+              And {rows.length - SHOWN} more, together{" "}
+              {formatMoney(rows.slice(SHOWN).reduce((sum, r) => sum + r.usd, 0))}.
+            </p>
+          )}
           <p className="mt-3 text-[11px] text-zinc-400">
             Grouped by{" "}
             {groupBy === "instance_type"
