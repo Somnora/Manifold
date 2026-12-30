@@ -56,12 +56,12 @@ GOOGLE_REGIONS = {
 PLACES = {**REGION_NAMES, **GOOGLE_REGIONS}
 
 
-def place(code: str) -> str:
+def region_place(code: str) -> str:
     """The place alone, or the code when nobody here knows it."""
     return PLACES.get(code) or PLACES.get(zone_to_region(code), code)
 
 
 def with_place(code: str) -> str:
     """"Iowa, USA (us-central1-a)", as the pages say it."""
-    said = place(code)
+    said = region_place(code)
     return code if said == code else f"{said} ({code})"

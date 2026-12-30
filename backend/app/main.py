@@ -151,7 +151,7 @@ from .orchestrator import (
     idle_timeout_within_bounds,
     max_lifetime_bounds,
 )
-from .places import PLACES, place
+from .places import PLACES, region_place
 from .preferences import (GATEABLE_ACTIONS, PreferenceStore,
                           wrong_preferences)
 from . import spend
@@ -3370,7 +3370,7 @@ def create_app(
             # The one that somebody named when they connected the cloud.
             usual = getattr(orchestrator.providers.get_provider(provider), "default_zone", "")
             return {"regions": [
-                {"code": z, "name": place(z), **({"usual": True} if z == usual else {})}
+                {"code": z, "name": region_place(z), **({"usual": True} if z == usual else {})}
                 for z in sorted(zones)]}
         """The full region universe with human names, so the launch form can
         show every region and grey out the ones a chosen GPU can't use.
@@ -3380,7 +3380,7 @@ def create_app(
         Lambda client is unconfigured, we still return the static NA set."""
         return {
             "regions": [
-                {"code": c, "name": place(c)}
+                {"code": c, "name": region_place(c)}
                 for c in await orchestrator.lambda_regions()
             ]
         }

@@ -3,7 +3,7 @@ gave when they connected Google is the one that the forms propose."""
 
 from app.dispatcher import _places
 from app.lambda_api import REGION_NAMES
-from app.places import GOOGLE_REGIONS, PLACES, place, with_place
+from app.places import GOOGLE_REGIONS, PLACES, region_place, with_place
 from app.providers import MockGCPProvider
 from app.providers.gcp_catalog import zone_to_region
 
@@ -13,16 +13,16 @@ def google_regions(client):
 
 
 def test_a_zone_is_called_by_its_place():
-    assert place("us-central1-a") == "Iowa, USA"
-    assert place("us-central1") == "Iowa, USA"
+    assert region_place("us-central1-a") == "Iowa, USA"
+    assert region_place("us-central1") == "Iowa, USA"
     assert with_place("asia-east1-a") == "Taiwan (asia-east1-a)"
     # Lambda's keep their names: "us-east-1" is no zone of Google's us-east1.
-    assert place("us-east-1") == REGION_NAMES["us-east-1"]
+    assert region_place("us-east-1") == REGION_NAMES["us-east-1"]
 
 
 def test_an_unknown_region_keeps_its_code():
     for code in ("us-north-9", "mars-north1-a", "hyperstack:montreal-canada-2", ""):
-        assert place(code) == code
+        assert region_place(code) == code
         assert with_place(code) == code
 
 
