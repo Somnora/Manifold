@@ -843,7 +843,8 @@ def nothing_came_of(launch: dict) -> str | None:
     error = launch.get("error") or ""
     if found_no_gpu(launch):
         return "somebody else was faster"
-    if re.search("Manifold was restarted before|interrupted by a backend restart", error):
+    if re.search("restarted before a machine was created|interrupted by a backend restart",
+                 error):
         return "Manifold was restarted during the launch"
     if "nothing was sent" in error:
         return "the cloud could not be reached"

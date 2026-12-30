@@ -153,6 +153,17 @@ def test_any_other_end_is_final_or_open(fields):
     assert nothing_came_of(fields) is None
 
 
+async def test_a_start_of_which_no_machine_was_written_down_is_not_repeated(rig):
+    """The cloud had answered, so a machine may run that nobody knows of."""
+    launch_id = rig.launch("i-none", filesystem="manifold-data")
+    rig.db.update_launch(launch_id, status="booting", lambda_instance_id=None)
+    rig.client.instances.clear()
+    await rig.orch.resume_pending_launches()
+    launch = rig.db.get_launch(launch_id)
+    assert launch["status"] == "failed" and nothing_came_of(launch) is None
+    await rig.orch.shutdown()
+
+
 async def ended(rig, launch_id: str) -> dict:
     for _ in range(300):
         launch = rig.db.get_launch(launch_id)
