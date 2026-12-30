@@ -1484,8 +1484,6 @@ class Dispatcher:
         self._group_hold: dict[str, float] = {}
         # {task id: why the last pick left it in the queue} (waiting_reason).
         self._waiting: dict[str, str | None] = {}
-        # What a cloud calls its machines: (cloud, type) to words, as last read.
-        self._described: dict[tuple[str, str], str] = {}
         # Machines that jobs wait for and that no cloud lists, since when.
         self._unlisted: dict[str, float] = {}
         self._group_tokens: dict[str, list] = {}
@@ -6361,14 +6359,8 @@ class Dispatcher:
         which cloud they mean."""
         specs = await self.orchestrator.providers.get_provider(
             provider).list_instance_types()
-        self._described.update(
-            {(provider, spec.name): spec.description for spec in specs})
+        self.db.note_machine_types(provider, {s.name: s.description for s in specs})
         return {spec.name: spec for spec in specs}
-
-    def _gpu(self, provider: str, name: str) -> str:
-        """A machine type for a person: "1x A10 (24 GB PCIe)", not "gpu_1x_a10".
-        The type itself while its cloud's catalog has not been read."""
-        return self._described.get((provider, name)) or name
 
     async def _capacity_status(self, gpu_type: str, region: str,
                                provider: str = "lambda") -> bool | None:
@@ -6427,7 +6419,7 @@ class Dispatcher:
         as capacity watches); re-parking after a lost launch race passes
         quiet=True."""
         first_park = not quiet and job["lifecycle"] != "waiting"
-        what = (f"{self._gpu(self._job_provider(job), job['gpu_type'])} is free "
+        what = (f"{self.db.gpu_words(job.get('provider'), job['gpu_type'])} is free "
                 f"in {_places([job['region']])}")
         self._transition(
             job, "waiting", detail=f"no {what}; it launches as soon as one is",
@@ -6457,7 +6449,7 @@ class Dispatcher:
             self.notifier.notify_once(
                 "capacity_available", "A job waits: its cloud cannot be asked",
                 f"{_job(job)} wants a "
-                f"{self._gpu(self._job_provider(job), job['gpu_type'])}. {said} The "
+                f"{self.db.gpu_words(job.get('provider'), job['gpu_type'])}. {said} The "
                 f"job starts by itself once that works again.", ref=f"{job['id']}:cloud")
 
     async def _auto_launch(self, job: dict) -> bool:
@@ -6532,7 +6524,7 @@ class Dispatcher:
             self._wait_for_cloud(job, _what_it_said(exc), silent_since)
             return False
         self._transition(job, "launching", launch_id=launch["id"],
-                         detail=f"launching {self._gpu(provider, job['gpu_type'])} "
+                         detail=f"launching {self.db.gpu_words(provider, job['gpu_type'])} "
                                 f"in {_places([job['region']])}")
         return True
 
@@ -7254,8 +7246,7 @@ class Dispatcher:
 
     def _watched(self, watch: dict, got: str | None = None) -> str:
         """What it looks for, in words: "1x A10 (24 GB PCIe) in Virginia, USA (us-east-1)"."""
-        gpu = self._gpu(watch.get("provider") or "lambda",
-                        got or watch["instance_type"])
+        gpu = self.db.gpu_words(watch.get("provider"), got or watch["instance_type"])
         return (f"{gpu} in "
                 f"{_places([watch['region']]) if watch['region'] else 'any region'}")
 

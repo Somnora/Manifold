@@ -98,9 +98,13 @@ export default function InstancesPage() {
   // The GPU somebody wants to be told about; with empty names when they said
   // only that theirs is not free.
   const [wanted, setWanted] = useState<Wanted | null>(null);
-  // What a watch found, and somebody wants to launch now.
+  // What a watch found or a launch that failed asked for, to launch it now.
   const [choice, setChoice] = useState<Choice | null>(null);
   const form = useRef<HTMLElement>(null);
+  function fillIn(chosen: Choice) {
+    setChoice(chosen);
+    form.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
 
   // What comes of a launch stands above the form that started it, where
   // somebody at the form may not see it.
@@ -246,6 +250,14 @@ export default function InstancesPage() {
               key={l.id}
               launch={l}
               onWatch={setWanted}
+              onAgain={() =>
+                fillIn({
+                  provider: l.provider || LAMBDA_PROVIDER,
+                  type: l.requested_type,
+                  region: l.region,
+                  filesystem: l.filesystem ?? "",
+                })
+              }
               onDismiss={() => setDismissed((prev) => new Set(prev).add(l.id))}
             />
           ))}
@@ -282,15 +294,14 @@ export default function InstancesPage() {
         <WatchPanel
           key={`${setupChanges} ${wanted?.type} ${wanted?.region}`}
           want={wanted}
-          onLaunch={(found) => {
-            setChoice({
+          onLaunch={(found) =>
+            fillIn({
               provider: found.provider || LAMBDA_PROVIDER,
               type: found.instance_type,
               region: found.region ?? "",
-              filesystem: found.filesystem ?? "",
-            });
-            form.current?.scrollIntoView({ block: "start", behavior: "smooth" });
-          }}
+              filesystem: found.filesystem,
+            })
+          }
         />
         <ClusterPanel key={`w${setupChanges}`} />
       </section>
@@ -327,7 +338,7 @@ function PendingLaunchCard({
         <div className="flex items-center gap-2">
           <StatusBadge status={launch.status} />
           <span className="text-sm font-medium">
-            {launch.requested_type} in {launch.region}
+            {launch.requested_gpu ?? launch.requested_type} in {launch.region}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -354,10 +365,12 @@ function PendingLaunchCard({
 function FailedLaunchCard({
   launch,
   onDismiss,
+  onAgain,
   onWatch,
 }: {
   launch: Launch;
   onDismiss: () => void;
+  onAgain: () => void;
   onWatch: (wanted: Wanted) => void;
 }) {
   return (
@@ -366,7 +379,7 @@ function FailedLaunchCard({
         <div className="flex items-center gap-2">
           <StatusBadge status="failed" />
           <span className="text-sm font-medium">
-            {launch.requested_type} in {launch.region}
+            {launch.requested_gpu ?? launch.requested_type} in {launch.region}
           </span>
           <span className="text-xs text-zinc-500">
             after {launch.attempts} attempt{launch.attempts === 1 ? "" : "s"}
@@ -384,16 +397,25 @@ function FailedLaunchCard({
           <WithLinks text={launch.error} />
         </p>
       )}
-      {launch.found_no_gpu && (launch.provider ?? LAMBDA_PROVIDER) === LAMBDA_PROVIDER && (
+      <div className="mt-2 flex flex-wrap gap-2 text-xs font-medium text-red-800">
         <button
-          onClick={() =>
-            onWatch({ type: launch.requested_type, region: launch.region })
-          }
-          className="mt-2 rounded border border-red-300 bg-white px-3 py-1 text-xs font-medium text-red-800 hover:bg-red-100"
+          onClick={onAgain}
+          title="Puts its GPU, region and filesystem into the form below. Limits, purpose and a setup script are to be given again."
+          className="rounded border border-red-300 bg-white px-3 py-1 hover:bg-red-100"
         >
-          Tell me when one is free
+          Fill in the form again
         </button>
-      )}
+        {launch.found_no_gpu && (launch.provider ?? LAMBDA_PROVIDER) === LAMBDA_PROVIDER && (
+          <button
+            onClick={() =>
+              onWatch({ type: launch.requested_type, region: launch.region })
+            }
+            className="rounded border border-red-300 bg-white px-3 py-1 hover:bg-red-100"
+          >
+            Tell me when one is free
+          </button>
+        )}
+      </div>
     </div>
   );
 }

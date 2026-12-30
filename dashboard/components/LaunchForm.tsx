@@ -282,13 +282,15 @@ async function offersOf(provider: string) {
 // GPUs come and go within minutes, and the app stays open for days.
 const OFFERS_MS = 60_000;
 
-// What somebody chose elsewhere on the page: a watch found it free.
+// What somebody chose elsewhere on the page: what a watch found, or a launch
+// that failed.
 export type Choice = {
   provider: string;
   type: string;
   // "": wherever it is free.
   region: string;
-  filesystem: string;
+  // "": none. null: nobody said, and the form proposes one.
+  filesystem: string | null;
 };
 // The region that stands in the form, and for which GPU.
 const NOWHERE = { type: "", code: "" };
@@ -421,8 +423,8 @@ export function LaunchForm({
     setInstanceType(choice.type);
     setRegionPick({ of: choice.provider, code: choice.region });
     setHeld(choice.region ? { type: choice.type, code: choice.region } : NOWHERE);
-    if (choice.filesystem)
-      setStoragePick({ of: choice.provider, name: choice.filesystem });
+    if (choice.filesystem !== null)
+      setStoragePick({ of: choice.provider, name: choice.filesystem || SCRATCH_ONLY });
   }
   useEffect(() => {
     if (!choice) return;

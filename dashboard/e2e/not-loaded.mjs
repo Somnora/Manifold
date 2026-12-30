@@ -743,6 +743,12 @@ async function whatIsFree() {
     created_at: "2026-12-29T12:00:00+00:00", last_checked: "2026-12-29T13:00:00+00:00",
     triggered_at: "2026-12-29T13:00:00+00:00", instance_type: "dear", region: "r2", provider: "lambda",
     filesystem: null, auto_launch: 0, detail: null }] }));
+  // One that failed, and wanted no filesystem.
+  await answer("/launches", () => ({ launches: [{ id: "l-0", provider: "lambda", status: "failed",
+    created_at: new Date().toISOString(), requested_type: "dear", requested_gpu: "2 dollar GPU",
+    launched_type: null, region: "r3", filesystem: "", connection_mode: "direct-ssh",
+    hourly_rate_cents: 200, attempts: 5, error: "No capacity.", found_no_gpu: true, settled: true,
+    lambda_instance_id: null, launched_at: null, active_at: null, terminated_at: null }] }));
   const sent = [];
   await page.route((url) => url.pathname === "/instances", (route) => {
     if (route.request().method() !== "POST") return route.fallback();
@@ -790,6 +796,13 @@ async function whatIsFree() {
   await until(async () => (await stands()) === "dear r2 files-r2" && await launch.isEnabled());
   ok((await stands()) === "dear r2 files-r2" && await launch.isEnabled(),
      `"Launch it" on a watch fills the form in (${await stands()})`);
+  ok(await says(page, "2 dollar GPU in r3"), "a launch that failed names its GPU in words");
+  await page.getByRole("button", { name: "Fill in the form again" }).click();
+  await until(async () => (await stands()).startsWith("dear r3"));
+  ok((await stands()) === "dear r3 __scratch_only__" && await launch.isEnabled(),
+     `and fills the form in, without a filesystem as before (${await stands()})`);
+  await page.getByRole("button", { name: "Launch it" }).click();
+  await until(async () => (await stands()) === "dear r2 files-r2");
   await launch.click();
   await until(() => sent.length);
   ok(sent[0]?.instance_type === "dear" && sent[0]?.region === "r2" && sent[0]?.filesystem === "files-r2" &&

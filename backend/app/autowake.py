@@ -1072,8 +1072,8 @@ class Autowake:
             self._notify(
                 "approval_requested",
                 f"Model alias {name} wants to launch a GPU",
-                f"{row['instance_type']} in {row['region']} "
-                f"({cloud_name(row['provider'])}"
+                f"{self._db.gpu_words(row['provider'], row['instance_type'])} in "
+                f"{row['region']} ({cloud_name(row['provider'])}"
                 + (f", ${rate:.2f} per hour" if rate is not None else "")
                 + f") to serve {row['model_id']}. Nothing "
                 f"is launched until you decide; it is denied after "

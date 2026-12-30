@@ -26253,3 +26253,22 @@ its own codes, and a guess can be wrong. Until a catalog was read, the code stan
 
 **Why:** Of the five messages about a watch one said "1x A10 is free" since Phase 556 and
 the others "gpu_1x_a10 is free in us-east-1".
+
+## 2026-12-30 - Phase 561: a failed launch fills in the form again
+
+**Decided:** The card of a failed launch has a button "Fill in the form again": its GPU,
+region and filesystem go into the launch form, also "no filesystem". The person looks at
+it and launches. The cards of launches and the list of machines under Costs name the GPU
+in the words of its cloud. Those words are kept in a table of their own
+(`machine_types`), filled whenever a catalog is read, so they are there after a restart
+and while a cloud does not answer. This replaces the dispatcher's memory of Phase 560.
+
+**Alternatives:** A button that launches at once: money, on terms that nobody looked at
+again, and a GPU that was not free a minute ago. Filling in the setup script too: a
+launch's record never hands out its script. Limits and purpose are not filled in either;
+the button's hint says so. Adding the description to each launch's row: old launches would
+have none.
+
+**Why:** On the owner's Mac all nine failed launches were followed by another one within
+a quarter of an hour, three of them for the same GPU. The form had to be filled in by hand,
+beside a card that said "gpu_1x_a10 in us-west-2".

@@ -2842,6 +2842,8 @@ def create_app(
         """
         if provider == "lambda":
             types = await lambda_client.list_instance_types()
+            db.note_machine_types(
+                provider, {name: t.description for name, t in types.items()})
             return {
                 name: {
                     "description": t.description,
@@ -2873,6 +2875,7 @@ def create_app(
             raise HTTPException(503, str(exc))
         except ProviderError as exc:
             raise HTTPException(502, str(exc))
+        db.note_machine_types(provider, {t.name: t.description for t in specs})
         basis = ""
         basis_region = ""
         quota_metrics: dict[str, str] = {}
@@ -7936,17 +7939,23 @@ def create_app(
     async def list_launches():
         now = utcnow()
         scripts = db.launch_scripts()
-        names = db.instance_names()
+        names, types = db.instance_names(), db.machine_types()
         return {"launches": [
-            _launch_record(launch, scripts.get(boot.note_for(launch["id"])), now, names)
+            _launch_record(launch, scripts.get(boot.note_for(launch["id"])), now, names,
+                           types)
             for launch in db.list_launches()
         ]}
 
     def _launch_record(launch: dict, script: dict | None, now: str,
-                       names: dict[str, str]) -> dict:
+                       names: dict[str, str], types: dict[tuple[str, str], str]) -> dict:
         # What its card and the bell call the machine (Phase 541).
         if name := names.get(launch["lambda_instance_id"]):
             launch = {**launch, "name": name}
+        # And its GPU, in the cloud's words. Absent when they are not known.
+        for key in ("requested", "launched"):
+            words = types.get((launch["provider"] or "lambda", launch[f"{key}_type"]))
+            if words:
+                launch = {**launch, f"{key}_gpu": words}
         connected = (orchestrator.connection_state(launch["lambda_instance_id"])
                      == ConnectionState.CONNECTED)
         return launch_progress(
@@ -7961,7 +7970,7 @@ def create_app(
             raise HTTPException(404, f"launch {launch_id} not found")
         return _launch_record(
             launch, db.find_detached_by_note(boot.note_for(launch_id)), utcnow(),
-            db.instance_names())
+            db.instance_names(), db.machine_types())
 
     @app.post("/launches/{launch_id}/cancel")
     async def cancel_launch(launch_id: str, confirm_owner: str = ""):
@@ -7983,7 +7992,7 @@ def create_app(
             raise HTTPException(404, f"launch {launch_id} not found")
         return _launch_record(
             launch, db.find_detached_by_note(boot.note_for(launch_id)), utcnow(),
-            db.instance_names())
+            db.instance_names(), db.machine_types())
 
     # -- model serving compiler (Phase 115) ----------------------------------
 

@@ -1648,6 +1648,8 @@ class Orchestrator:
         if unconfigured:
             raise LaunchRejected(400, unconfigured, reason_code="provider")
         types = {t.name: t for t in await self._catalog_of(cloud_provider)}
+        self.db.note_machine_types(
+            provider, {t.name: t.description for t in types.values()})
         if instance_type not in types:
             raise LaunchRejected(
                 400,

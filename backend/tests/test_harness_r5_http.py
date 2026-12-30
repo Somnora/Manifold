@@ -976,7 +976,8 @@ CONTENT_TYPES = ["application/json", "text/plain", None, "application/octet-stre
 # there after a 4xx is a side effect.
 LOG_TABLES = {"audit_log", "task_logs", "task_events", "notifications",
               "telemetry_samples", "proxy_requests", "harness_events",
-              "run_capsule_results", "run_capsule_result_summaries", "agent_steps"}
+              "run_capsule_results", "run_capsule_result_summaries", "agent_steps",
+              "machine_types"}
 # Tables whose rows are rewritten in place: their whole content is state.
 IN_PLACE_TABLES = {"preferences", "project_brief", "instance_names",
                    "harness_tier_policies"}

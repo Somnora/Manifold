@@ -561,6 +561,9 @@ export type Launch = {
   name?: string; // the machine's, as on its card; absent while there is none
   requested_type: string;
   launched_type: string | null;
+  // What the cloud calls them; absent while its catalog was never read.
+  requested_gpu?: string;
+  launched_gpu?: string;
   region: string;
   filesystem: string | null;
   connection_mode: string;

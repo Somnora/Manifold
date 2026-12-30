@@ -403,6 +403,15 @@ CREATE TABLE IF NOT EXISTS instance_names (
     name        TEXT NOT NULL
 );
 
+-- What each cloud calls its machine types ("1x A10 (24 GB PCIe)"), as last read
+-- from its catalog (Phase 561). For showing only: a launch reads the catalog.
+CREATE TABLE IF NOT EXISTS machine_types (
+    provider    TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL,
+    PRIMARY KEY (provider, name)
+);
+
 -- The Autopilot project brief: ONE persistent description of what the user
 -- is working on overall, included in every run's system prompt so a goal
 -- reads as a step in the project instead of an isolated command.
@@ -3786,6 +3795,30 @@ class Database:
         given = self._execute("SELECT name FROM launches WHERE name IS NOT NULL").fetchall()
         self.set_instance_name(
             instance_id, next_name(short, [*names.values(), *(r["name"] for r in given)]))
+
+    def machine_types(self) -> dict[tuple[str, str], str]:
+        """(cloud, type) to what the cloud calls it, for every type ever read."""
+        return {(r["provider"], r["name"]): r["description"]
+                for r in self._execute("SELECT * FROM machine_types").fetchall()}
+
+    def note_machine_types(self, provider: str, described: dict[str, str]) -> None:
+        """What a catalog that was just read calls its types. Writes only news."""
+        known = self.machine_types()
+        for name, description in described.items():
+            if description and known.get((provider, name)) != description:
+                self._execute(
+                    """INSERT INTO machine_types (provider, name, description)
+                       VALUES (?, ?, ?) ON CONFLICT(provider, name)
+                       DO UPDATE SET description = excluded.description""",
+                    (provider, name, description))
+
+    def gpu_words(self, provider: str | None, name: str) -> str:
+        """A machine type for a person: "1x A10 (24 GB PCIe)", not "gpu_1x_a10".
+        The type itself when its cloud's catalog was never read."""
+        row = self._execute(
+            "SELECT description FROM machine_types WHERE provider = ? AND name = ?",
+            (provider or "lambda", name)).fetchone()
+        return row["description"] if row else name
 
     def instance_names(self) -> dict[str, str]:
         rows = self._execute("SELECT * FROM instance_names").fetchall()
