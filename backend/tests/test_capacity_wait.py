@@ -58,7 +58,7 @@ def test_job_parks_on_no_capacity_then_launches_when_it_appears(tmp_path):
 
         waiting = _wait_lifecycle(client, task_id, ("waiting", "failed"))
         assert waiting["lifecycle"] == "waiting", waiting["lifecycle_detail"]
-        assert "capacity" in waiting["lifecycle_detail"]
+        assert "is free in" in waiting["lifecycle_detail"]
         # Parked BEFORE any launch attempt: nothing hit the API.
         assert mock.launch_calls == []
         actions = [e["action"] for e in client.get("/audit").json()["entries"]]
@@ -66,7 +66,7 @@ def test_job_parks_on_no_capacity_then_launches_when_it_appears(tmp_path):
 
         # The park was announced once (capacity_available kind).
         notes = client.get("/notifications").json()["notifications"]
-        parked = [n for n in notes if "parked" in n["title"].lower()]
+        parked = [n for n in notes if "waits for a GPU" in n["title"]]
         assert len(parked) == 1
 
         # Capacity appears; the parked job launches and completes on its own.

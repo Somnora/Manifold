@@ -709,7 +709,7 @@ async def test_a_restart_during_the_create_call_is_an_unknown_outcome(
     assert row["create_unconfirmed_at"] == in_flight["create_unconfirmed_at"]
     assert row["create_unconfirmed_name"] == "serve-Qwen3-8B"
     assert "Whether a machine was started is unknown" in row["error"]
-    assert "before an instance was created" not in row["error"]
+    assert "before a machine was created" not in row["error"]
     assert autowake.machine_may_be_up(row)
 
     await restarted.instances_with_state()

@@ -171,8 +171,7 @@ def test_one_ping_for_the_whole_dead_pipeline(rig):
     kinds = [p[0] for p in notifier.pings]
     assert kinds == ["job_failed"]           # exactly one, for the root
     body = notifier.pings[0][2]
-    assert "Skipped downstream" in body
-    assert b in body and c in body
+    assert body == "On machine i-1. boom\n2 jobs that waited for it: skipped."
 
 
 def test_missing_parent_row_self_heals_to_skipped(rig):
@@ -410,3 +409,14 @@ def test_cancelled_parent_skips_children_over_http(fast_app):
         # The skip is in the event trail, so the card can show WHY.
         events = client.get(f"/tasks/{b}/events").json()["events"]
         assert any(e["kind"] == "skipped" for e in events)
+
+
+def test_a_job_that_is_done_says_where_and_what_it_wrote(rig):
+    """The bell and the ping of the system showed the job's id instead (Phase 529)."""
+    d, _, queue, notifier = rig
+    for paths in (["outputs/a", "outputs/b"], []):
+        task = queue.enqueue(template="gpu-smoke", parameters={})
+        queue.mark_running(task, "i-1")
+        d._finish_task(task, exit_code=0, output_paths=paths, error=None)
+    bodies = [p[2] for p in notifier.pings]
+    assert bodies == ["On machine i-1. What it wrote is in outputs/a, outputs/b.", "On machine i-1. The Jobs page has its log."]

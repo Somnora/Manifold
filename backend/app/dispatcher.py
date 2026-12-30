@@ -1261,6 +1261,10 @@ def _ssh_never_answered(launch: dict) -> bool:
         not launch.get("connected_at")
 
 
+def _jobs(ids: list[str]) -> str:
+    return "1 job" if len(ids) == 1 else f"{len(ids)} jobs"
+
+
 class Dispatcher:
     """Owns the three background loops: tasks, idle, capacity watches."""
 
@@ -2061,24 +2065,23 @@ class Dispatcher:
         if not notify or self.notifier is None:
             return
         name = task.get("template", "job")
-        where = (f" on {self.db.machine_name(task['instance_id'])}"
+        where = (f"On {self.db.machine_name(task['instance_id'])}. "
                  if task.get("instance_id") else "")
         if succeeded:
             outputs = task.get("output_paths") or []
             self.notifier.notify(
                 "job_succeeded", f"Job succeeded: {name}",
-                f"{task_id}{where}"
-                + (f"\nOutputs: {', '.join(outputs[:3])}" if outputs else ""),
+                where + (f"What it wrote is in {', '.join(outputs[:3])}." if outputs else
+                         "The Jobs page has its log."),
                 ref=task_id,
             )
         else:
             # 500: the sentence from its log is the end of it (Phase 405).
-            body = f"{task_id}{where}\n{(error or f'exit {exit_code}')[:500]}"
+            body = where + (error or f"It ended with exit code {exit_code}.")[:500]
             if downstream:
-                body += "\nSkipped downstream: " + ", ".join(downstream)
+                body += f"\n{_jobs(downstream)} that waited for it: skipped."
             if stopped:
-                body += "\nStopped with it (cluster group): " + ", ".join(
-                    stopped)
+                body += f"\n{_jobs(stopped)} on the other machines: stopped with it."
             self.notifier.notify(
                 "job_failed", f"Job failed: {name}", body, ref=task_id,
             )
@@ -6401,16 +6404,16 @@ class Dispatcher:
         first_park = not quiet and job["lifecycle"] != "waiting"
         self._transition(
             job, "waiting",
-            detail=(f"no {job['gpu_type']} capacity in {job['region']}; "
-                    f"will launch the moment it appears"),
+            detail=(f"no {job['gpu_type']} is free in {job['region']}; it "
+                    f"launches as soon as one is"),
             audit_action="auto_manage_waiting_capacity")
         if first_park and self.notifier is not None:
             self.notifier.notify(
                 "capacity_available",
-                f"Job parked: no {job['gpu_type']} capacity",
-                f"{job['id']} ({job['template']}) is waiting for "
-                f"{job['gpu_type']} in {job['region']}. It will launch, "
-                f"run, and terminate on its own when capacity appears.",
+                f"A job waits for a GPU: {job['template']}",
+                f"No {job['gpu_type']} is free in {job['region']}. As soon as "
+                f"one is, Manifold launches it, runs the job and ends the "
+                f"machine.",
                 ref=job["id"],
             )
 

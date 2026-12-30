@@ -25769,3 +25769,17 @@ person does. The fields with seconds stay for whoever counts.
 
 **Why:** Both stood on pictures of the pages after the words had been changed
 everywhere else. Nobody reads JSON to learn what an agent did.
+
+## 2026-12-30 - Phase 529: the bell about a job names the machine and the result
+
+**Decided:** A notification about a job begins with the machine and says where
+what it wrote is, or why it failed. The job's id is not in its text: the
+notification has it as `ref`, and nobody can do anything with twelve letters
+in a ping of the system. Jobs that were skipped or stopped with it are counted.
+A job that waits for a GPU is "A job waits for a GPU", not "parked".
+
+**Alternatives:** Listing the names of the skipped jobs. A chain of ten jobs
+then fills the ping, and the Jobs page shows each with its reason.
+
+**Why:** The ping is often the only thing that somebody reads who walked away,
+and its first words are all that the system shows.
