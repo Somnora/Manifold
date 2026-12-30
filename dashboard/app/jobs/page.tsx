@@ -537,7 +537,7 @@ export default function JobsPage() {
                       type="button"
                       onClick={() => choose(t.name)}
                       title={`${t.name}: ${t.description}`}
-                      className="rounded border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-left text-xs font-medium text-zinc-800 hover:border-zinc-900"
+                      className="max-w-full rounded border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-left text-xs font-medium text-zinc-800 hover:border-zinc-900"
                     >
                       {label(t)}
                     </button>

@@ -546,7 +546,9 @@ const install = async (status) => {
   // The model that wrote the draft takes all of that GPU, so the job waits for it.
   const served = (await call("/tasks")).tasks.filter((t) => t.template === "vllm-serve" && t.status === "running");
   for (const { id } of served) await call(`/tasks/${id}/cancel`, {});
-  const left = page.getByText(/^Its files are on /).first();
+  // On the card of this job: others may have run before.
+  const left = page.locator("div.rounded-lg", { has: page.getByText("Training config file: distill-kept-tags.yaml") })
+    .last().getByText(/^Its files are on /);
   await left.waitFor({ timeout: 60000 }).catch(() => {});
   const where = await left.count() ? await left.innerText() : "nothing";
   ok(/, in outputs\.$/.test(where), `and where its files are, without the folder for downloads (${where})`);
