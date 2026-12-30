@@ -238,7 +238,9 @@ function AuditRow({ entry, nested }: { entry: Entry; nested?: boolean }) {
       </td>
       <td className="px-4 py-2 text-xs text-zinc-600">
         {entry.machines.length > 0 && (
-          <span className="mr-1.5 font-medium text-zinc-900">{entry.machines.join(", ")}</span>
+          <>
+            <span className="mr-1 font-medium text-zinc-900">{entry.machines.join(", ")}</span>{" "}
+          </>
         )}
         {parsed ? (
           <div className="space-y-0.5">
