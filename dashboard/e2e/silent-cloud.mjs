@@ -89,7 +89,7 @@ await chip.waitFor({ timeout: 30000 });
 const note = await notes.first().innerText();
 ok(note.includes("Lambda AI did not say what is running there"), "the silent cloud is named");
 ok(note.includes("no answer after 8 seconds"), "and what went wrong");
-ok(note.includes("1x H100 (80 GB SXM5) in us-west-1 at $4.29/hr"),
+ok(note.includes("1x H100 (80 GB SXM5) in California, USA (us-west-1) at $4.29/hr"),
    "a launch that no list has shown yet is named with its price");
 ok(/as of /.test(await body.innerText()), "the box's card says how old it is");
 const total = `$${(box.hourly_rate_usd + 4.29).toFixed(2)}/hr`;
@@ -307,7 +307,7 @@ ok(true, "a watch whose launch got no machine says that it goes on");
 await page.getByText("Not launched: One instance runs already.", { exact: true }).waitFor();
 ok(true, "one whose launch was refused says why");
 const anywhere = await page.locator("li", { hasText: "in any region" }).innerText();
-ok(/free on .* in us-east-1, us-west-1/.test(anywhere.replace(/\s+/g, " ")),
+ok(/free on .* in Virginia, USA \(us-east-1\), California, USA \(us-west-1\)/.test(anywhere.replace(/\s+/g, " ")),
    `one for any region says where it was free (${anywhere.replace(/\s+/g, " ")})`);
 await shot("watches");
 await page.getByRole("button", { name: "Remove", exact: true }).first().click();

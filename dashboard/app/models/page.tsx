@@ -36,6 +36,7 @@ import { useTerminalDock } from "@/components/TerminalDock";
 import { cloudName, formatMoney } from "@/lib/format";
 import { modelName, nameFromLink } from "@/lib/modelName";
 import { requestName, servesRequests } from "@/lib/approvalCard";
+import { useWhere } from "@/lib/gpuWords";
 
 type HubTab = "models" | "local" | "evals";
 
@@ -654,6 +655,7 @@ function DeployModelWizard({
   onClose: () => void;
   onDeployed: () => void;
 }) {
+  const where = useWhere();
   const [modelId, setModelId] = useState("Qwen/Qwen2.5-7B-Instruct");
   const [workload, setWorkload] = useState<"agent" | "swarm" | "chat">("agent");
   const [targetCtx, setTargetCtx] = useState<number>(32768);
@@ -685,6 +687,7 @@ function DeployModelWizard({
     askedFor: string;
     model: string;
     plan: ModelPlanResponse;
+    usual: string | undefined;
   } | null>(null);
   const plan = planned?.askedFor === askedFor ? planned.plan : null;
   // Said about the model, so it stays while the rest of the form is changed.
@@ -736,14 +739,20 @@ function DeployModelWizard({
   const [deploying, setDeploying] = useState(false);
   const [err, setErr] = useState("");
 
-  function pickCandidate(c: ModelPlanCandidate | null) {
+  function pickCandidate(c: ModelPlanCandidate | null, usual = planned?.usual) {
     setSelectedCand(c);
     const regions = candidateRegions(c);
-    // Google's zones come sorted, and the price is that of one region.
+    // The zone that somebody named for Google (Phase 566). Else: its zones come
+    // sorted, and the price is that of one region.
     const priced = regions.find(
       (r) => regionOfZone(r) === c?.price_basis_region,
     );
-    setPickedRegion(priced ?? regions[0] ?? "");
+    setPickedRegion(
+      regions.find((r) => c?.provider === "gcp" && r === usual) ??
+        priced ??
+        regions[0] ??
+        "",
+    );
     setPickedFs(null);
   }
 
@@ -756,8 +765,11 @@ function DeployModelWizard({
     setPickedFs(null);
     try {
       const res = await api.planModel(asked);
-      setPlanned({ askedFor, model: asked.model_id, plan: res });
       const list = res.candidates ?? [];
+      const usual = list.some((c) => c.provider === "gcp")
+        ? (await api.regions("gcp").catch(() => [])).find((r) => r.usual)?.code
+        : undefined;
+      setPlanned({ askedFor, model: asked.model_id, plan: res, usual });
       const matched =
         (res.hardware
           ? list.find(
@@ -770,7 +782,7 @@ function DeployModelWizard({
         list[0] ??
         res.hardware ??
         null;
-      pickCandidate(matched);
+      pickCandidate(matched, usual);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -1069,13 +1081,15 @@ function DeployModelWizard({
                         const offRegions = c.regions_offered ?? [];
                         const regionLabel =
                           capRegions.length > 0
-                            ? capRegions.slice(0, 2).join(", ") +
+                            ? capRegions.slice(0, 2).map(where).join(", ") +
                               (capRegions.length > 2
                                 ? ` +${capRegions.length - 2}`
                                 : "")
                             : offRegions.length > 0
-                              ? `${offRegions[0]}${offRegions.length > 1 ? ` (+${offRegions.length - 1})` : ""}`
-                              : c.region || "—";
+                              ? `${where(offRegions[0])}${offRegions.length > 1 ? ` (+${offRegions.length - 1})` : ""}`
+                              : c.region
+                                ? where(c.region)
+                                : "—";
                         return (
                           <tr
                             key={idx}
@@ -1140,7 +1154,7 @@ function DeployModelWizard({
                         >
                           {candidateRegions(selectedCand).map((r) => (
                             <option key={r} value={r}>
-                              {r}
+                              {where(r)}
                             </option>
                           ))}
                         </select>

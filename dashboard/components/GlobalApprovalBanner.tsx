@@ -14,7 +14,7 @@ import {
   SESSION_ALLOW_HINT,
   type ApprovalCardView,
 } from "@/lib/approvalCard";
-import { useGpuWords } from "@/lib/gpuWords";
+import { useGpuWords, useWhere } from "@/lib/gpuWords";
 import { usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -331,6 +331,7 @@ function ApprovalWords({
   // Only a field that is a machine type as a whole: a path or a command is shown
   // as it will be used.
   const gpu = useGpuWords();
+  const where = useWhere();
   const { setOpen } = useApprovals();
   return (
     <div data-testid="approval-words" className="space-y-1.5 text-xs text-zinc-700">
@@ -373,7 +374,7 @@ function ApprovalWords({
           {view.details.map((d) => (
             <div key={d.label} className="flex gap-1.5">
               <dt className="shrink-0">{d.label}:</dt>
-              <dd className="min-w-0 break-words text-zinc-800">{gpu(d.value)}</dd>
+              <dd className="min-w-0 break-words text-zinc-800">{d.label === "Region" ? where(d.value) : gpu(d.value)}</dd>
             </div>
           ))}
         </dl>

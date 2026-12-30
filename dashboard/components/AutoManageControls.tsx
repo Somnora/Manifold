@@ -170,6 +170,7 @@ export function AutoManageControls({
       avail.length === 0 || avail.includes(value.region)
         ? value.region
         : (avail.find((r) => fsRegions.has(r)) ??
+          regions.find((r) => r.usual && avail.includes(r.code))?.code ??
           avail.find((r) => regionOfZone(r) === priced) ??
           avail[0]);
     const usable = filesystems.filter((f) => f.region === region && f.usable);
@@ -184,7 +185,7 @@ export function AutoManageControls({
       filesystem !== value.filesystem
     )
       onChange(next);
-  }, [value, cloud, offered, places, types, filesystems, fsRegions, onChange]);
+  }, [value, cloud, offered, places, types, regions, filesystems, fsRegions, onChange]);
 
   const field =
     "w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2 py-1 text-xs";

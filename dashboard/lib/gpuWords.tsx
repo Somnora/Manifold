@@ -1,8 +1,9 @@
 "use client";
 
 import { createContext, useContext, useMemo } from "react";
-import { api } from "@/lib/api";
+import { api, type MachineWords } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { regionOfZone } from "@/lib/volumes";
 
 // What each cloud calls its machine types: "1x A10 (24 GB PCIe)" for "gpu_1x_a10".
 // Asked for once for the whole app. Often, because somebody who has just connected
@@ -11,16 +12,17 @@ import { usePolling } from "@/lib/usePolling";
 const ASK_MS = 5_000;
 
 type Words = Record<string, Record<string, string>>;
-type Known = { words: Words; codes: RegExp | null };
-const KnownWords = createContext<Known>({ words: {}, codes: null });
+type Known = { words: Words; codes: RegExp | null; regions: Record<string, string> };
+const KnownWords = createContext<Known>({ words: {}, codes: null, regions: {} });
 
 export function GpuWordsProvider({ children }: { children: React.ReactNode }) {
   const { data } = usePolling(() => api.machineTypes(), ASK_MS);
   // The same answer again must not draw every page anew.
   const text = JSON.stringify(data ?? {});
   const known = useMemo(() => {
-    const words = JSON.parse(text) as Words;
-    return { words, codes: codesOf(words) };
+    const answer = JSON.parse(text) as Partial<MachineWords>;
+    const words = answer.machine_types ?? {};
+    return { words, codes: codesOf(words), regions: answer.regions ?? {} };
   }, [text]);
   return <KnownWords.Provider value={known}>{children}</KnownWords.Provider>;
 }
@@ -48,7 +50,18 @@ export function useGpuWords(): (type: string, cloud?: string | null) => string {
   return (type, cloud) => nameOf(words, type, cloud);
 }
 
-// The same for a whole sentence of the backend. Agents read those too, and they
+// Where a region is: "Iowa, USA (us-central1-a)". The code stays beside it, it
+// is what the cloud's own console says.
+export function useWhere(): (region: string | null | undefined) => string {
+  const { regions } = useContext(KnownWords);
+  return (region) => {
+    if (!region) return "";
+    const place = regions[region] ?? regions[regionOfZone(region)];
+    return place ? `${place} (${region})` : region;
+  };
+}
+
+// The same as useGpuWords for a whole sentence of the backend. Agents read those too, and they
 // need the codes, so it is the page that turns them into words.
 export function useInWords(): (text: string) => string {
   const { words, codes } = useContext(KnownWords);

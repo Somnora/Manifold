@@ -18,7 +18,7 @@ def start(tmp_path):
 def test_the_words_of_a_catalog_stay(tmp_path):
     with TestClient(start(tmp_path)) as client:
         # No catalog was read: nothing is known, and nothing guessed from the code.
-        assert client.get("/machine-types").json() == {"machine_types": {}}
+        assert client.get("/machine-types").json()["machine_types"] == {}
         client.get("/instance-types")       # the launch form does this
         known = client.get("/machine-types").json()["machine_types"]
         assert set(known) == {"lambda"} and known["lambda"]["gpu_1x_a10"] == A10

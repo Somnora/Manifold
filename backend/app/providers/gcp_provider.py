@@ -299,6 +299,8 @@ def shelf_spec(entry, zones: List[str]) -> CloudInstanceTypeSpec:
     )
 
 class MockGCPProvider(GCPProvider):
+    default_zone = "us-central1-a"      # as in Settings when nobody named one
+
     def __init__(self):
         self.instances: Dict[str, CloudInstanceInfo] = {}
         self.restarted: List[str] = []

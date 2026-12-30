@@ -20,7 +20,7 @@ import { modelName, nameFromLink } from "@/lib/modelName";
 import { ask } from "@/components/Ask";
 import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
-import { useGpuWords } from "@/lib/gpuWords";
+import { useGpuWords, useWhere } from "@/lib/gpuWords";
 import { useLambda } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { motion, AnimatePresence } from "framer-motion";
@@ -43,6 +43,7 @@ const NETWORK: Record<string, string> = {
 };
 
 export function ClusterPanel() {
+  const where = useWhere();
   const { data: clusters, error, refresh } = usePolling(api.clusters, 5000);
   const gpu = useGpuWords();
   const [showLaunchModal, setShowLaunchModal] = useState(false);
@@ -344,7 +345,7 @@ export function ClusterPanel() {
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Server className="w-3.5 h-3.5 text-zinc-400" />
-                    <span><strong className="text-zinc-700">{c.region}</strong></span>
+                    <span><strong className="text-zinc-700">{where(c.region)}</strong></span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Database className="w-3.5 h-3.5 text-zinc-400" />
@@ -761,6 +762,7 @@ export function ClusterPanel() {
 
 // One line each. Every one kept its whole card for good, and the list only grew.
 function EndedWorkspaces({ clusters }: { clusters: Cluster[] }) {
+  const where = useWhere();
   const gpu = useGpuWords();
   if (clusters.length === 0) return null;
   return (
@@ -772,7 +774,7 @@ function EndedWorkspaces({ clusters }: { clusters: Cluster[] }) {
         {clusters.map((c) => (
           <li key={c.id}>
             <span className="font-medium text-zinc-700">{c.name || c.id}</span>
-            {` · ${c.node_count === 1 ? "1 machine" : `${c.node_count} machines`} ${gpu(c.gpu_type, "lambda")} in ${c.region}`}
+            {` · ${c.node_count === 1 ? "1 machine" : `${c.node_count} machines`} ${gpu(c.gpu_type, "lambda")} in ${where(c.region)}`}
             {c.terminated_at && ` · ended ${new Date(c.terminated_at).toLocaleString()}`}
           </li>
         ))}

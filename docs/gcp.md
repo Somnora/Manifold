@@ -25,7 +25,9 @@ service account's JSON file instead.
 
 Then tell Manifold which project pays: in the guide of the first start, or
 under Settings, **Google Cloud Configuration**. Only the project ID is needed;
-the default zone and the path of a service account's file are optional.
+the default zone and the path of a service account's file are optional. The
+launch form, the deploy wizard and the Storage page propose that zone when it has
+the chosen GPU.
 Manifold asks Google at once and says what is still missing: the login, a
 billing account, or Compute Engine itself, which a new project has to switch on
 once. A project with OS Login switched on cannot be used: its machines ignore the

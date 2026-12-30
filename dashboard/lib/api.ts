@@ -293,7 +293,17 @@ export function cheapestGpu(types: Record<string, InstanceTypeInfo>): string {
   return (free ?? suited[0] ?? machines[0])?.[0] ?? "";
 }
 
-export type Region = { code: string; name: string };
+export type MachineWords = {
+  machine_types: Record<string, Record<string, string>>;
+  regions: Record<string, string>;
+};
+
+export type Region = {
+  code: string;
+  name: string;
+  // The zone that somebody named when they connected Google.
+  usual?: true;
+};
 
 // The cloud the capacity-watch and GPU-workspace forms work with, and one of
 // the two that the auto-manage form offers (Phase 319). Their storage step is a Lambda filesystem (region-locked, listed by
@@ -1359,11 +1369,9 @@ export const api = {
   // provider as the account default, so a caller that omits it here can be
   // listing one cloud and submitting to another. See LAMBDA_PROVIDER.
   // With a template, the machines that a job of it is refused say why.
-  // What each cloud calls its machine types; see useGpuWords.
-  machineTypes: () =>
-    request<{ machine_types: Record<string, Record<string, string>> }>(
-      "/machine-types",
-    ).then((r) => r.machine_types),
+  // What each cloud calls its machine types, and where its regions are; see
+  // lib/gpuWords.tsx.
+  machineTypes: () => request<MachineWords>("/machine-types"),
 
   instanceTypes: (provider: string, template = "") =>
     request<Record<string, InstanceTypeInfo>>(

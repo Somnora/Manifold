@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import type { Instance } from "@/lib/api";
+import { useWhere } from "@/lib/gpuWords";
 
 // One of the connected machines. The list changes while a form is filled in, and a list
 // box whose choice is gone shows its first entry: the page said one machine and sent
@@ -37,6 +38,7 @@ export function MachineSelect({
   blocked?: (machine: Instance) => string;
   className: string;
 }) {
+  const where = useWhere();
   return (
     <select
       className={className}
@@ -48,7 +50,7 @@ export function MachineSelect({
         const why = [blocked?.(i), i.id === picked?.id && lost].filter(Boolean);
         return (
           <option key={i.id} value={i.id} disabled={!!blocked?.(i)}>
-            {[i.name || i.id, i.gpu_description || i.instance_type, i.region, ...why]
+            {[i.name || i.id, i.gpu_description || i.instance_type, i.region && where(i.region), ...why]
               .filter(Boolean)
               .join(" · ")}
           </option>

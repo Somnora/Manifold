@@ -6,7 +6,7 @@ import { ask } from "@/components/Ask";
 import { api, ApiError, type Fleet } from "@/lib/api";
 import { endAnyway } from "@/lib/endAnyway";
 import { cloudName, formatMoney } from "@/lib/format";
-import { useGpuWords } from "@/lib/gpuWords";
+import { useGpuWords, useWhere } from "@/lib/gpuWords";
 
 // Machines that were turned off and not deleted, above the list of instances.
 //
@@ -31,6 +31,7 @@ function Machine({
   box: Fleet["turned_off"][number];
   onChanged: () => void;
 }) {
+  const where = useWhere();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const name = box.name || box.id;
@@ -79,7 +80,7 @@ function Machine({
       </p>
       {box.purpose && (
         <p className="text-xs">
-          {gpu(box.instance_type, box.provider)} in {box.region}
+          {gpu(box.instance_type, box.provider)} in {where(box.region)}
           {box.created_by ? `, started by ${box.created_by}` : ""}:{" "}
           {box.purpose}
         </p>

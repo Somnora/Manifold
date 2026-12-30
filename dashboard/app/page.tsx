@@ -23,7 +23,7 @@ import {
 } from "@/components/SpendSummary";
 import { knownBurn } from "@/lib/fleet";
 import { formatDate, formatMoney } from "@/lib/format";
-import { useGpuWords } from "@/lib/gpuWords";
+import { useGpuWords, useWhere } from "@/lib/gpuWords";
 
 const IN_FLIGHT = ["launching", "retrying", "booting"];
 const RECENT_FAILURE_WINDOW_MS = 15 * 60 * 1000;
@@ -330,6 +330,7 @@ function PendingLaunchCard({
   gpu: string;
   onChanged: () => void;
 }) {
+  const where = useWhere();
   const [cancelling, setCancelling] = useState(false);
   const [refused, setRefused] = useState("");
   // Once there is a machine, its own card ends it.
@@ -352,7 +353,7 @@ function PendingLaunchCard({
         <div className="flex items-center gap-2">
           <StatusBadge status={launch.status} />
           <span className="text-sm font-medium">
-            {gpu} in {launch.region}
+            {gpu} in {where(launch.region)}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -389,13 +390,14 @@ function FailedLaunchCard({
   onAgain: () => void;
   onWatch: (wanted: Wanted) => void;
 }) {
+  const where = useWhere();
   return (
     <div className="rounded-lg border border-red-200 bg-red-50 p-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <StatusBadge status="failed" />
           <span className="text-sm font-medium">
-            {gpu} in {launch.region}
+            {gpu} in {where(launch.region)}
           </span>
           <span className="text-xs text-zinc-500">
             after {launch.attempts} attempt{launch.attempts === 1 ? "" : "s"}

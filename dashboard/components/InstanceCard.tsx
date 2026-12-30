@@ -41,6 +41,7 @@ import {
 import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
 import { Terminal, MessageSquare, FileClock, FolderTree } from "lucide-react";
+import { useWhere } from "@/lib/gpuWords";
 
 type Limit = "idle" | "lifetime" | "active";
 const SAVE: Record<Limit, (id: string, seconds: number | null) => Promise<unknown>> = {
@@ -61,6 +62,7 @@ export function InstanceCard({
   onChanged: () => void;
   onEnded: (rescue: RescueReport | null) => void;
 }) {
+  const where = useWhere();
   const [confirming, setConfirming] = useState(false);
   // Terminal / Chat / Files / Browse all open in the DOCK (snappable bottom
   // or right, tabs or split) instead of unrolling inside this card.
@@ -325,7 +327,7 @@ export function InstanceCard({
           </div>
           <p className="mt-1 text-sm text-zinc-500">
             {instance.gpu_description || instance.instance_type} in{" "}
-            {instance.region} at {formatMoney(instance.hourly_rate_usd)}/hr
+            {where(instance.region)} at {formatMoney(instance.hourly_rate_usd)}/hr
           </p>
           <ActivityLine instance={instance} starting={!!starting} />
           {starting && <StartingUp launch={starting} />}

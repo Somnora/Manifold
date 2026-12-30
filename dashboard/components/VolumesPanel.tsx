@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { api, ApiError, type Volume } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
+import { useWhere } from "@/lib/gpuWords";
 
 // GCP data volumes: create, see, delete. Deliberately NOT a browser.
 //
@@ -32,6 +33,7 @@ function volumeState(v: Volume): string {
 }
 
 export function VolumesPanel() {
+  const where = useWhere();
   // "could not read" is its own state, never an empty list: a disk bills
   // whether or not anyone could list it, so silence here must not read as
   // "you have none".
@@ -46,7 +48,10 @@ export function VolumesPanel() {
     () => api.regions("gcp"),
     ONCE,
   );
-  const newZone = pickedZone || (zones?.[0]?.code ?? "");
+  // The usual one, not the first in the alphabet: that is Taiwan, and a volume
+  // is of use in its own zone only (Phase 566).
+  const newZone =
+    pickedZone || ((zones?.find((z) => z.usual) ?? zones?.[0])?.code ?? "");
   const [newSize, setNewSize] = useState(String(DEFAULT_SIZE_GB));
   const [creating, setCreating] = useState(false);
   const [note, setNote] = useState("");
@@ -64,7 +69,7 @@ export function VolumesPanel() {
       const v = await api.createVolume(newName.trim(), newZone, size);
       setNewName("");
       setNote(
-        `Created ${v.name}: ${v.size_gb} GiB in ${v.zone}. It costs money from ` +
+        `Created ${v.name}: ${v.size_gb} GiB in ${where(v.zone)}. It costs money from ` +
           `now on. Manifold formats it when the first machine uses it.`,
       );
       refresh();
@@ -81,7 +86,7 @@ export function VolumesPanel() {
     setNote("");
     try {
       const r = await api.deleteVolume(deleteTarget, deleteTyped);
-      setNote(`Deleted ${r.deleted} (${r.size_gb} GiB in ${r.zone}).`);
+      setNote(`Deleted ${r.deleted} (${r.size_gb} GiB in ${where(r.zone)}).`);
       setDeleteTarget(null);
       setDeleteTyped("");
       refresh();
@@ -132,7 +137,7 @@ export function VolumesPanel() {
                   {v.name}
                 </td>
                 <td className="px-3 py-2 whitespace-nowrap text-zinc-600">
-                  {v.zone}
+                  {where(v.zone)}
                 </td>
                 <td className="px-3 py-2 whitespace-nowrap text-zinc-600">
                   {v.size_gb} GiB
@@ -244,7 +249,7 @@ export function VolumesPanel() {
             {zones?.length === 0 && <option value="">No zones available</option>}
             {zones?.map((z) => (
               <option key={z.code} value={z.code}>
-                {z.code}
+                {z.name === z.code ? z.code : `${z.name} (${z.code})`}
               </option>
             ))}
           </select>

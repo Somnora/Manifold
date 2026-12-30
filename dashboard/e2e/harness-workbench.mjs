@@ -146,7 +146,7 @@ ok(!/[{}]|harness|run_shell|launch_gpu|cwd|sandbox:|mutating|card-|run-1/.test(c
 ok(/Run a command on this computer\s+An agent asks\./.test(cards) &&
    /Launch a GPU machine 1x A10 \(24 GB PCIe\)\s+Autopilot asks\. train the student/.test(cards),
    "each says in words who wants to do what", cards);
-ok(/In the folder:\s*\/work\/demo/.test(cards) && /Region:\s*us-west-1/.test(cards) &&
+ok(/In the folder:\s*\/work\/demo/.test(cards) && /Region:\s*California, USA \(us-west-1\)/.test(cards) &&
    /Cloud:\s*Lambda/.test(cards) && cards.includes("Runs directly on the computer that Manifold runs on."),
    "with where it happens", cards);
 ok(/Start the job gpu-smoke\s+Autopilot asks/.test(cards) && cards.includes("$0.75 per hour"),

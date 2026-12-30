@@ -26347,3 +26347,25 @@ Any later launch, whoever asked: a colleague's machine does not end somebody's w
 
 **Why:** The end of the walk of Phase 563: with the machine running, the page still showed
 "No capacity" in red and "Launch it" for the same GPU, one click from a second machine.
+
+## 2026-12-30 - Phase 566: where a region is, and the zone that somebody named
+
+**Decided:**
+- `app/places.py` knows where each region of Lambda and Google is ("Iowa, USA" for
+  us-central1-a). `/machine-types` hands the names to the pages, `useWhere()` puts them
+  before the code, `with_place` does it in the backend's messages. Google's were codes
+  alone, in the launch form too, and the cards showed codes for Lambda as well.
+- The default zone from Settings is marked as `usual` in `/regions?provider=gcp`. The
+  launch form, the job's own GPU, the deploy wizard and the form for a new volume propose
+  it. It was used nowhere but for a region without a zone, and a new volume was proposed in
+  the first zone of the alphabet: Taiwan. A volume can only be used in its own zone.
+- A quota note says "this machine needs 1", not "n1-standard-4-t4 needs 1".
+
+**Alternatives:** The place without the code: Google's and Lambda's consoles, the agents and
+the commands say the code. Reading the names from Google: its API has none, they stand in
+its documentation. Shadeform's regions as words: their codes say the city already.
+Setting the default zone from the first launch: a choice nobody made.
+
+**Why:** A walk of somebody with Google alone. "asia-east1-a, europe-west4-a, us-central1-a"
+asks a newcomer to know Google's map, and the zone they had typed at the start had no effect
+that they could see.

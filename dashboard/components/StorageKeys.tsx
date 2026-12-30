@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { api, ApiError, type Filesystem } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { useWhere } from "@/lib/gpuWords";
 
 // Lambda's keys for the files on a filesystem, under Settings and on the
 // Storage page.
@@ -85,6 +86,7 @@ export function WithoutStorageKeys({
   filesystem: Filesystem;
   onSaved: () => void;
 }) {
+  const where = useWhere();
   const [adding, setAdding] = useState(false);
   const { dockPanel } = useTerminalDock();
   const { data: instances } = usePolling(() => api.instances(), 8000);
@@ -143,7 +145,7 @@ export function WithoutStorageKeys({
             >
               Lambda&rsquo;s website
             </a>{" "}
-            they are called S3 Adapter Keys. Make them for {filesystem.region}:
+            they are called S3 Adapter Keys. Make them for {where(filesystem.region)}:
             each belongs to one region, and Lambda{" "}
             <a
               href="https://docs.lambda.com/platform/regions"

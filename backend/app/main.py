@@ -151,6 +151,7 @@ from .orchestrator import (
     idle_timeout_within_bounds,
     max_lifetime_bounds,
 )
+from .places import PLACES, place
 from .preferences import (GATEABLE_ACTIONS, PreferenceStore,
                           wrong_preferences)
 from . import spend
@@ -2941,11 +2942,12 @@ def create_app(
     async def machine_types():
         """What each cloud calls its machines, from every catalog ever read:
         {"lambda": {"gpu_1x_a10": "1x A10 (24 GB PCIe)"}}. Asks no cloud. What a
-        machine costs and where it is free: /instance-types."""
+        machine costs and where it is free: /instance-types. `regions`: where a
+        region is, "Iowa, USA" for us-central1 (Google's zones are us-central1-a)."""
         words: dict[str, dict[str, str]] = {}
         for (provider, name), description in db.machine_types().items():
             words.setdefault(provider, {})[name] = description
-        return {"machine_types": words}
+        return {"machine_types": words, "regions": PLACES}
 
     @app.get("/instance-types")
     async def instance_types(provider: str = "lambda", template: str = ""):
@@ -3365,17 +3367,20 @@ def create_app(
                 for z in _launch_regions(rung):
                     if z not in zones:
                         zones.append(z)
-            return {"regions": [{"code": z, "name": z} for z in sorted(zones)]}
+            # The one that somebody named when they connected the cloud.
+            usual = getattr(orchestrator.providers.get_provider(provider), "default_zone", "")
+            return {"regions": [
+                {"code": z, "name": place(z), **({"usual": True} if z == usual else {})}
+                for z in sorted(zones)]}
         """The full region universe with human names, so the launch form can
         show every region and grey out the ones a chosen GPU can't use.
 
         Order: the known NA regions east->west first, then any extra region
         the live catalog reports (named if we know it, else its code). If the
         Lambda client is unconfigured, we still return the static NA set."""
-        from .lambda_api import REGION_NAMES
         return {
             "regions": [
-                {"code": c, "name": REGION_NAMES.get(c, c)}
+                {"code": c, "name": place(c)}
                 for c in await orchestrator.lambda_regions()
             ]
         }

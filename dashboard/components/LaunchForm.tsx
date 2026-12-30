@@ -34,6 +34,7 @@ import {
   LIFETIMES,
   TimeSelect,
 } from "@/components/TimeSelect";
+import { useWhere } from "@/lib/gpuWords";
 
 // Guided order of operations, mirroring Lambda's own console:
 //   1. Pick a GPU — available types first, cheapest to priciest; the ones
@@ -237,7 +238,7 @@ function GcpQuotaNote({
     return (
       <p className={QUOTA_AMBER}>
         Your project&rsquo;s quota has no room for this. {quotaSnapshot(gate.row)},
-        and {typeName} needs {need}. This quota counts all regions together, so
+        and this machine needs {need}. This quota counts all regions together, so
         another region does not help.{usageIsYours(gate.row)}{" "}
         {consoleLink("Request an increase")}.{answerTime}
       </p>
@@ -248,7 +249,7 @@ function GcpQuotaNote({
     return (
       <p className={QUOTA_AMBER}>
         Your project&rsquo;s quota has no room for this. {quotaSnapshot(gate.row)},
-        and {typeName} needs {need}. Each region has a quota of its own, so
+        and this machine needs {need}. Each region has a quota of its own, so
         another one can have room.{usageIsYours(gate.row)}{" "}
         {consoleLink("Request an increase")}.{answerTime}
       </p>
@@ -320,6 +321,7 @@ export function LaunchForm({
   // because the list does not let them choose it.
   onWatch: () => void;
 }) {
+  const where = useWhere();
   const [instanceType, setInstanceType] = useState("");
   // The region a human picked, and on which cloud ("": nobody has).
   const [regionPick, setRegionPick] = useState({ of: "", code: "" });
@@ -529,9 +531,10 @@ export function LaunchForm({
   // What the launch gets. A chosen volume owns the zone: it attaches nowhere
   // else, and if its zone has no capacity the blocker below says so. Then a
   // human's pick, as long as the GPU is there. Otherwise a region where a
-  // filesystem already lives, then the region the listed prices are quoted in.
+  // filesystem already lives, then the usual zone (Phase 566), then the region
+  // the listed prices are quoted in.
   //
-  // That second step is GCP's: its zones arrive alphabetically, so the raw
+  // Those last two steps are GCP's: its zones arrive alphabetically, so the raw
   // first pick was asia-east1-a sitting beside a us-central1 price. It keys
   // on price_basis_region, a field only GCP entries carry, so Lambda keeps
   // exactly the behaviour it had. Nothing is hidden either way: the default
@@ -548,6 +551,7 @@ export function LaunchForm({
     const priced = selectedType?.price_basis_region;
     return (
       avail.find((r) => fsRegions.has(r)) ??
+      regionOptions.find((r) => r.usual && r.available)?.code ??
       avail.find((r) => !!priced && regionOfZone(r) === priced) ??
       avail[0]
     );
@@ -832,7 +836,7 @@ export function LaunchForm({
           <GcpQuotaNote
             gate={quotaGate}
             failed={gcpQuotaFailed}
-            typeName={instanceType}
+            typeName={selectedType?.description ?? instanceType}
             need={selectedType?.specs.gpus ?? 0}
             requestUrl={gcpQuota?.request_url}
           />
@@ -1204,14 +1208,14 @@ export function LaunchForm({
             </span>
           ) : volumeZoneHasNoCapacity ? (
             <span className="text-amber-700">
-              {selectedVolume!.name} is in {selectedVolume!.zone}, where{" "}
-              {instanceType} is not offered. A volume can only be used in its own
+              {selectedVolume!.name} is in {where(selectedVolume!.zone)}, where{" "}
+              {selectedType?.description ?? instanceType} is not offered. A volume can only be used in its own
               zone: choose a GPU that this zone has, or launch without the
               volume.
             </span>
           ) : goneHere ? (
             <span className="text-amber-700">
-              {selectedType.description} is not free in {region} any more. Pick
+              {selectedType.description} is not free in {where(region)} any more. Pick
               another region or another GPU.
             </span>
           ) : loaded && scratchOnly ? (

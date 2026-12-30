@@ -19,6 +19,7 @@ import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { cloudName, formatDate } from "@/lib/format";
 import { useLambda } from "@/lib/useClouds";
+import { useWhere } from "@/lib/gpuWords";
 
 const NOTHING: [Record<string, InstanceTypeInfo>, Filesystem[], Region[]] = [{}, [], []];
 
@@ -38,6 +39,7 @@ export function WatchPanel({
   // Somebody wants the GPU that a watch found.
   onLaunch: (found: Watch) => void;
 }) {
+  const where = useWhere();
   const [open, setOpen] = useState(!!want);
   const [pickedType, setPickedType] = useState(want?.type ?? "");
   // "" is "any region", null is not chosen yet.
@@ -250,7 +252,7 @@ export function WatchPanel({
         <p className="mt-2 text-xs text-amber-700">
           A machine launched this way gets a filesystem, and{" "}
           {region
-            ? `you have none in ${region}. Pick another region, or create one there on the Storage page.`
+            ? `you have none in ${where(region)}. Pick another region, or create one there on the Storage page.`
             : "a filesystem belongs to one region. Choose the region to watch."}
         </p>
       )}
@@ -281,7 +283,7 @@ export function WatchPanel({
                 <StatusBadge status={w.launched_since ? "launched" : w.status} />
                 <span>
                   {types[w.instance_type]?.description ?? w.instance_type} in{" "}
-                  {w.region ?? "any region"}
+                  {w.region ? where(w.region) : "any region"}
                 </span>
                 {/* The list shows every watch, including one an agent
                     created on another cloud. The form above is Lambda's,
@@ -297,7 +299,7 @@ export function WatchPanel({
                 {w.status === "available" && w.triggered_at && !w.launched_since && (
                   <span className="font-medium text-emerald-700">
                     free on {formatDate(w.triggered_at)}
-                    {!w.region && w.free_in && ` in ${w.free_in.join(", ")}`}
+                    {!w.region && w.free_in && ` in ${w.free_in.map(where).join(", ")}`}
                   </span>
                 )}
                 {w.status === "available" && !w.launched_since && (

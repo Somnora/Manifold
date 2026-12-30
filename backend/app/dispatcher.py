@@ -46,7 +46,7 @@ from .db import LIVE_LAUNCH_STATUSES, NOT_FINITE, Database, not_finite, utcnow
 from .data_safety import describe_size
 from .disk import disk_is_full
 from .image_checker import ImageChecker
-from .lambda_api import REGION_NAMES, LambdaAPIError, LambdaClient
+from .lambda_api import LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
 from .job_errors import LOOK_AT, what_the_log_says
 from .job_files import JobFiles, earlier_name, sha256_of_the_first
@@ -57,6 +57,7 @@ from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected, launch_pr
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines,
                            nothing_came_of, why_not_ready)
+from .places import with_place
 from .providers.base import ProviderError, cloud_name
 from . import detached as det
 from .hf_lookup import least_download_gb, split_model_ref
@@ -104,8 +105,7 @@ class NothingSent(ConnectionError):
 
 def _places(regions: list[str], most: int = 4) -> str:
     """Regions by their names, as the pages call them."""
-    named = [f"{REGION_NAMES[code]} ({code})" if code in REGION_NAMES else code
-             for code in regions[:most]]
+    named = [with_place(code) for code in regions[:most]]
     if len(regions) > most:
         named.append(f"{len(regions) - most} more")
     return " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { api, type Launch } from "@/lib/api";
 import { WithLinks } from "@/components/WithLinks";
-import { useGpuWords } from "@/lib/gpuWords";
+import { useGpuWords, useWhere } from "@/lib/gpuWords";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { StatusBadge } from "@/components/Badge";
 import { Asked, remember } from "@/components/Asked";
@@ -197,6 +197,7 @@ function LaunchRow({
   launch: Launch;
   gpu: (type: string) => string;
 }) {
+  const where = useWhere();
   const [open, setOpen] = useState(false);
 
   // Wall clock between two timestamps the record HAS. When there is no end
@@ -254,7 +255,7 @@ function LaunchRow({
             </span>
           )}
         </td>
-        <td className="px-4 py-2 text-zinc-600">{l.region}</td>
+        <td className="px-4 py-2 text-zinc-600">{where(l.region)}</td>
         <td className="px-4 py-2 text-zinc-600">{reachedBy(l.connection_mode)}</td>
         <td className="px-4 py-2">
           <StatusBadge status={l.status} />

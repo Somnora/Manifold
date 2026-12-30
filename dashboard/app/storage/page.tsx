@@ -17,6 +17,7 @@ import { PageTitle } from "@/components/PageTitle";
 import { WithoutStorageKeys } from "@/components/StorageKeys";
 import { StorageUpload } from "@/components/StorageUpload";
 import { VolumesPanel } from "@/components/VolumesPanel";
+import { useWhere } from "@/lib/gpuWords";
 
 export default function StoragePage() {
   const lambda = useLambda();
@@ -45,6 +46,7 @@ export default function StoragePage() {
 // Browse, send, fetch and delete files on a persistent filesystem via the
 // backend's S3 adapter endpoints. Works with no instance running: that is the point.
 function Filesystems() {
+  const where = useWhere();
   const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
   const [selected, setSelected] = useState("");
   // Create a filebase without leaving for the Lambda console: pick a
@@ -130,7 +132,7 @@ function Filesystems() {
       setSelected(fs.name);
       setNewName("");
       setCreateNote(
-        `Created ${fs.name} in ${fs.region}. It is ready to mount on the ` +
+        `Created ${fs.name} in ${where(fs.region)}. It is ready to mount on the ` +
           `next launch there.`,
       );
     } catch (err) {
@@ -152,7 +154,7 @@ function Filesystems() {
         return v === r.deleted ? (rest[0]?.name ?? "") : v;
       });
       setDeleteTyped(null);
-      setDeleteNote(`Deleted ${r.deleted} (${r.region}).`);
+      setDeleteNote(`Deleted ${r.deleted} in ${where(r.region)}.`);
     } catch (err) {
       setDeleteNote(err instanceof ApiError ? err.message : String(err));
     } finally {

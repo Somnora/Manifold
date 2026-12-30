@@ -293,7 +293,7 @@ async function workspaces() {
   const over = page.locator("details", { hasText: "ended workspace" }).getByRole("listitem");
   const folded = await over.count() === 0;
   await page.getByText("1 ended workspace", { exact: true }).click();
-  ok(folded && /1 machine (gpu_1x_a10|1x A10 \(24 GB PCIe\)) in us-east-1 · ended /.test(await over.innerText()),
+  ok(folded && /1 machine (gpu_1x_a10|1x A10 \(24 GB PCIe\)) in Virginia, USA \(us-east-1\) · ended /.test(await over.innerText()),
      "a workspace that has ended is one line, folded away");
   await page.close();
 }
@@ -412,7 +412,7 @@ async function lastFilesystem() {
   await page.getByRole("button", { name: "Delete only..." }).click();
   await page.getByLabel(/^Type only to confirm/).fill("only");
   await page.getByRole("button", { name: "Delete forever" }).click();
-  ok(await says(page, "Deleted only (us-east-1)."), "the last filesystem is gone, and that is said");
+  ok(await says(page, "Deleted only in Virginia, USA (us-east-1)."), "the last filesystem is gone, and that is said");
 
   const name = page.getByPlaceholder("e.g. training-data");
   await name.fill("made");
@@ -756,7 +756,7 @@ async function whatIsFree() {
     error: id === "l-late" ? "It never came up." : id === "l-over" ? "Nobody needs to read this."
       : "No capacity after 5 attempts: no dear is free in r3. Free in r3: cheap (2 GPUs) in r1.",
     lambda_instance_id: null, launched_at: null, active_at: null, terminated_at: null })) }));
-  await answer("/machine-types", () => ({ machine_types: { lambda: { dear: "2 dollar GPU", cheap: "1 dollar GPU (8 GB)" } } }));
+  await answer("/machine-types", () => ({ machine_types: { lambda: { dear: "2 dollar GPU", cheap: "1 dollar GPU (8 GB)" } }, regions: {} }));
   const sent = [];
   await page.route((url) => url.pathname === "/instances", (route) => {
     if (route.request().method() !== "POST") return route.fallback();
