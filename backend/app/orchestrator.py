@@ -4902,7 +4902,7 @@ class Orchestrator:
         unsaved = report.get("unsaved", [])
         self.notifier.notify(
             "data_transferred",
-            f"Instance {instance_id[:12]} left running to protect data",
+            f"{self.db.machine_name(instance_id)} left running to protect data",
             f"{describe_unsaved(unsaved)} could not be saved, so termination was "
             f"refused and the GPU is still billing. {summarize(report)}. "
             f"Save them or force-terminate from the instance card.",
@@ -4922,7 +4922,7 @@ class Orchestrator:
             return
         self.notifier.notify(
             "data_transferred",
-            f"Instance {instance_id[:12]} was not checked for unsaved files",
+            f"{self.db.machine_name(instance_id)} was not checked for unsaved files",
             f"It was terminated, and Manifold could not look first: "
             f"{report['check_error']}. Anything on its scratch disk is gone.",
             ref=instance_id)
@@ -4939,7 +4939,7 @@ class Orchestrator:
         why, _, _still_there = report["sync_error"].partition(". ")
         self.notifier.notify(
             "data_transferred",
-            f"Files on the scratch disk of {instance_id[:12]} were deleted",
+            f"Files on the scratch disk of {self.db.machine_name(instance_id)} were deleted",
             f"The instance was terminated automatically, and "
             f"{describe_others(others)} went with it. They were not copied: "
             f"{why or 'saving to the persistent disk is off'}.",
@@ -4964,7 +4964,7 @@ class Orchestrator:
         if self.notifier is not None and not asked:
             self.notifier.notify(
                 "data_transferred",
-                f"Files in the home folder of {instance_id[:12]} were deleted",
+                f"Files in the home folder of {self.db.machine_name(instance_id)} were deleted",
                 f"The instance was terminated automatically. {said}. Manifold "
                 f"saves /workspace/ephemeral, not the home folder.",
                 ref=instance_id)
@@ -5134,7 +5134,7 @@ class Orchestrator:
         if self.notifier is not None and (report["downloaded"] or report["synced_to"]):
             self.notifier.notify(
                 "data_transferred",
-                f"Saved data from instance {instance_id[:12]}",
+                f"Saved data from {self.db.machine_name(instance_id)}",
                 detail + (f" -> {report['local_dir']}"
                           if report["downloaded"] else ""),
                 ref=instance_id,
@@ -5660,8 +5660,7 @@ class Orchestrator:
     def _ring_for(self, launch: dict, off) -> None:
         if self.notifier is None:
             return
-        name = (self.db.instance_names().get(launch["lambda_instance_id"])
-                or launch["launched_type"] or launch["requested_type"])
+        name = self.db.machine_name(launch["lambda_instance_id"])
         if off is None:
             self.notifier.notify(
                 "instance_gone", f"{name} is gone",
@@ -7160,8 +7159,7 @@ class Orchestrator:
             return
         if launch["lambda_instance_id"] in self.db.auto_managed_instance_ids():
             return      # its job rings, and ends the machine (Phase 268)
-        name = (self.db.instance_names().get(launch["lambda_instance_id"])
-                or launch["launched_type"] or launch["requested_type"])
+        name = self.db.machine_name(launch["lambda_instance_id"])
         text = (launch["error"] or "").rstrip(".")
         self.notifier.notify(
             "setup_incomplete", f"{name} is not ready to use",

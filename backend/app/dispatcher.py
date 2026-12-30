@@ -1597,7 +1597,7 @@ class Dispatcher:
             # this is one of TWO places that can be the first to see it (the
             # status-poll route is the other). Both call the same helper;
             # notify_once on the handle makes the loser a no-op.
-            boot.announce_exit(self.notifier, instance_id=instance_id,
+            boot.announce_exit(self.notifier, machine=self.db.machine_name(instance_id),
                                handle=handle, note=notes.get(handle),
                                exit_code=exit_code)
         alive &= {r["handle"] for r in open_rows if r["keeps_awake"]}
@@ -1778,11 +1778,9 @@ class Dispatcher:
                     self.queue.append_log(
                         task["id"], f"[manifold] nearly full: {said}")
             if self.notifier is not None:
-                launch = self.db.find_launch_by_instance(instance_id) or {}
-                name = (launch.get("launched_type") or launch.get("requested_type")
-                        or instance_id)
                 self.notifier.notify_once(
-                    "disk_nearly_full", f"A disk of {name} is nearly full",
+                    "disk_nearly_full",
+                    f"A disk of {self.db.machine_name(instance_id)} is nearly full",
                     f"{said}. A job that cannot write fails, for example when "
                     f"it saves a checkpoint. Files on the instance's card "
                     f"shows what is large.",
@@ -4890,10 +4888,10 @@ class Dispatcher:
             if before is not None and since > before:
                 continue
             found.append((launch["lambda_instance_id"],
-                          launch.get("launched_type") or launch["requested_type"],
+                          self.db.machine_name(launch["lambda_instance_id"]),
                           launch["hourly_rate_cents"]))
         # Started outside Manifold: no launch row, and no price.
-        return found + [(i, f"instance {i[:12]}", None)
+        return found + [(i, self.db.machine_name(i), None)
                         for i in self.orchestrator.connections if i not in known]
 
     @staticmethod
@@ -5777,7 +5775,7 @@ class Dispatcher:
             detail = job.get("lifecycle_detail") or ""
         self._notify_ceiling_once(
             instance_id, "blocked-teardown",
-            f"Instance {instance_id[:12]} is past its max lifetime",
+            f"{self.db.machine_name(instance_id)} is past its time limit",
             (f"Its auto-managed job is trying to shut it down and cannot: "
              f"{detail or 'files on it could not be saved'}. "
              f"Manifold will not force a destroy. Save or discard those "
@@ -5866,9 +5864,7 @@ class Dispatcher:
         if self.notifier is None:
             return
         launch = launch or {}
-        name = (self.db.instance_names().get(instance_id)
-                or launch.get("launched_type") or launch.get("requested_type")
-                or instance_id[:12])
+        name = self.db.machine_name(instance_id)
         cents = launch.get("hourly_rate_cents")
         cost = f" and costs ${cents / 100:.2f} an hour" if cents else ""
         silent = self.never_answered_for(instance_id, launch)
@@ -5902,7 +5898,7 @@ class Dispatcher:
                 f"NOT terminated")
         self._notify_ceiling_once(
             instance_id, "unreachable",
-            f"Instance {instance_id[:12]} is past its max lifetime and "
+            f"{self.db.machine_name(instance_id)} is past its time limit and "
             f"unreachable",
             "Manifold only terminates a box it can reach and save the files "
             "off first, so this one is still billing. If it hangs, try "
@@ -5925,30 +5921,31 @@ class Dispatcher:
         if limit is not None:
             age = self._launch_age_seconds(launch)
             if age is not None:
-                candidates.append((float(limit), age, "max lifetime"))
+                candidates.append((float(limit), age, "its launch"))
         active_limit = (launch or {}).get("max_active_seconds")
         if active_limit is not None:
             active_age = self._anchor_age_seconds(launch, "active_at")
             if active_age is not None:
                 candidates.append(
-                    (float(active_limit), active_age, "max active time"))
+                    (float(active_limit), active_age, "when it was ready"))
         lead = self.settings.idle.ceiling_warning_seconds
-        candidates = [(lim, a, label) for lim, a, label in candidates
+        candidates = [(lim, a, start) for lim, a, start in candidates
                       if lead > 0 and lim >= 2 * lead]
         if not candidates:
             return
-        limit, age, label = min(candidates, key=lambda c: c[0] - c[1])
+        limit, age, start = min(candidates, key=lambda c: c[0] - c[1])
         remaining = float(limit) - age
         if remaining > lead:
             return
         self._notify_ceiling_once(
             instance_id, "warning",
-            f"Instance {instance_id[:12]} hits its {label} in "
+            f"{self.db.machine_name(instance_id)} reaches its time limit in "
             f"{remaining / 60:.0f} min",
-            (f"It has been running for {age / 3600:.1f}h against a "
-             f"{float(limit) / 3600:.1f}h limit. Manifold will terminate it "
-             f"then — if it can reach it and save its files first. Raise the "
-             f"limit from the instance card if you still need the box."))
+            (f"It has had {age / 3600:.1f} of {limit / 3600:.1f} hours, counted "
+             f"from {start}. Then Manifold ends it, if it can reach it and save "
+             f"its files first."
+             + (" If you still need it, raise the limit on its card."
+                if start == "its launch" else "")))
 
     def _notify_ceiling_once(self, instance_id: str, key: str, title: str,
                              body: str) -> None:

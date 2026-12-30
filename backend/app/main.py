@@ -3724,7 +3724,7 @@ def create_app(
             # the same helper; notify_once keyed on the handle means one
             # ping either way (see bootstrap.announce_exit).
             boot.announce_exit(
-                notifier, instance_id=instance_id, handle=handle,
+                notifier, machine=db.machine_name(instance_id), handle=handle,
                 note=row["note"],
                 exit_code=exit_code if state == "exited" else None)
         # A settled registry row is the tie-breaker for a probe that could

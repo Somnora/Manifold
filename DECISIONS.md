@@ -24976,3 +24976,17 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - "Frontier", "Cloud GPU" and "frontier API" for one and the same column became
   "a company's API", "your own login", "GPU machine" and "this computer"
   (`lib/runsOn.ts`), on both pages.
+
+## 2026-12-30 - Phase 487: the bell names a machine as a person does
+
+- Ten notifications said "Instance 0920582cabcd left running to protect data",
+  also of a machine that the user had given a name, and the one about a nearly
+  full disk and the one when Manifold closes said the type and never the name.
+- **What:** `db.machine_name(instance_id)` is the one place that decides it: the
+  user's name, else the machine's type. When another machine of that type runs,
+  the end of its id is added, because "gpu_1x_a10 was not checked for unsaved
+  files" does not say which. The end and not the start: ids that Google's
+  machines get from us all start with "manifold-". Phase 486 uses it as well.
+- The audit log keeps the full id: it is looked up there, not read aloud.
+- "Max lifetime", "max active time" and "bootstrap script" are "time limit" and
+  "setup script" in these messages.

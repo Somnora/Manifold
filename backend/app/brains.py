@@ -648,7 +648,6 @@ class BrainRegistry:
         db = getattr(self.orchestrator, "db", None)
         speeds = speeds if speeds is not None else self._observed_speeds()
         out = []
-        names = db.instance_names() if db is not None else {}
         firsts: set[str] = set()
         for ep in serving.list_serving_endpoints(
                 self.templates, db,
@@ -658,14 +657,11 @@ class BrainRegistry:
             hourly_cost_usd: float | None = None
             context_length: int | None = None
             quantization: str | None = None
-            # As the bell names a machine: its own name, else its type.
-            machine = names.get(ep.instance_id)
+            machine = ep.instance_id if db is None else db.machine_name(ep.instance_id)
             if db is not None:
                 try:
                     launch = db.find_launch_by_instance(ep.instance_id)
                     if isinstance(launch, dict):
-                        machine = (machine or launch.get("launched_type")
-                                   or launch.get("requested_type"))
                         cents = launch.get("hourly_rate_cents")
                         if isinstance(cents, (int, float)) and not isinstance(cents, bool):
                             hourly_cost_usd = round(float(cents) / 100.0, 4)
@@ -699,7 +695,7 @@ class BrainRegistry:
                       + (", embeddings only" if self._gives_embeddings(ep.task_id)
                          else "") + ")",
                 model=ep.model_id,
-                detail=f"on {machine or ep.instance_id}, port {ep.port}",
+                detail=f"on {machine}, port {ep.port}",
                 context_length=context_length,
                 quantization=quantization,
                 engine=_engine_from_template(ep.template),

@@ -300,7 +300,7 @@ async def test_somebody_elses_machine_only_if_it_answered_before(rig):
     rig.link(False)
     await rig.minutes(11)
     [(_, title, body)] = rig.told
-    assert title == "i-1 cannot be reached"
+    assert title == "instance i-1 cannot be reached"
     assert body.startswith("It runs, but Manifold")
 
 

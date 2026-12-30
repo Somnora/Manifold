@@ -472,7 +472,7 @@ async def test_one_warning_on_a_fixed_lead_before_the_ceiling(tmp_path, db):
         await harness.dispatcher._check_idle()
 
     assert [k for k, *_ in notifier.sent] == ["instance_ceiling"]
-    assert "max lifetime" in notifier.sent[0][1]
+    assert "reaches its time limit" in notifier.sent[0][1]
     # F5: the copy owns the limit rather than hiding it.
     assert "if it can reach it and save its files first" in notifier.sent[0][2]
     assert harness.calls == []

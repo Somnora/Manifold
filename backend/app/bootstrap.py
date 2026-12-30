@@ -154,7 +154,7 @@ def for_reading(launch: dict, row: dict | None = None, *,
     return {**shown, "bootstrap": said} if said else shown
 
 
-def announce_exit(notifier, *, instance_id: str, handle: str,
+def announce_exit(notifier, *, machine: str, handle: str,
                   note: str | None, exit_code: int | None) -> None:
     """One ping for a bootstrap that ended badly - from WHICHEVER settle
     site got there first.
@@ -181,13 +181,11 @@ def announce_exit(notifier, *, instance_id: str, handle: str,
     try:
         notifier.notify_once(
             "bootstrap_failed",
-            f"Bootstrap script failed on {instance_id} (exit {exit_code})",
-            f"The instance is still running and was NOT terminated: work "
-            f"already on its disk is safe, and so is anything else you "
-            f"started. Why it failed is on the instance's card, and at the end "
-            f"of its log: Detached Runs there, or ~/.manifold/detached/"
-            f"{handle}.log on the instance. Fix the script, and run the rest "
-            f"by hand.",
+            f"The setup script failed on {machine} (exit {exit_code})",
+            f"The machine still runs, and nothing on it was deleted. Why the "
+            f"script failed is on the machine's card, and at the end of its "
+            f"log: Background runs there, or ~/.manifold/detached/{handle}.log "
+            f"on the machine. Fix the script, and run the rest by hand.",
             ref=f"{NOTE_PREFIX}{handle}",
         )
     except Exception:   # noqa: BLE001 - a ping must never break the work

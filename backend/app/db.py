@@ -3683,6 +3683,26 @@ class Database:
         rows = self._execute("SELECT * FROM instance_names").fetchall()
         return {r["instance_id"]: r["name"] for r in rows}
 
+    def machine_name(self, instance_id: str) -> str:
+        """What a person calls this machine: the name they gave it, else its
+        type. The end of its id is added only when another machine of that
+        type runs as well (Phase 487)."""
+        named = self._execute("SELECT name FROM instance_names WHERE instance_id = ?",
+                              (instance_id,)).fetchone()
+        if named:
+            return named["name"]
+        launch = self.find_launch_by_instance(instance_id)
+        kind = launch and (launch["launched_type"] or launch["requested_type"])
+        if not kind:
+            return f"instance {instance_id[:12]}"
+        marks = ",".join("?" for _ in LIVE_LAUNCH_STATUSES)
+        alike = self._execute(
+            f"""SELECT 1 FROM launches
+                 WHERE COALESCE(launched_type, requested_type) = ?
+                   AND lambda_instance_id != ? AND status IN ({marks})""",
+            (kind, instance_id, *LIVE_LAUNCH_STATUSES)).fetchone()
+        return f"{kind} (...{instance_id[-6:]})" if alike else kind
+
     # -- project brief --------------------------------------------------------------
 
     def get_project_brief(self) -> dict:
