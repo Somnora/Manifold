@@ -839,13 +839,16 @@ def gpu_spend_preview(*, op: str, instance_type: str | None = None,
                       hourly_rate_usd: float | None = None,
                       filesystem: Any = None,
                       instance_id: str | None = None,
-                      template: str | None = None) -> dict:
+                      template: str | None = None,
+                      brings: list[str] | None = None,
+                      copy_results: bool = False) -> dict:
     """The card for manifold_ops launch_gpu / run_job (DESIGN 8.3).
 
     hourly_rate_usd comes from the provider's own price list; when it is
     not known it is ABSENT, never 0. instance_id and template are for
     run_job (which instance, which template): a run_job card without them
-    would not say what is being approved."""
+    would not say what is being approved. brings: what of the session's
+    folder goes to the filesystem with the job (Phase 499)."""
     if op not in SPEND_OPS:
         raise ValueError(f"{op!r} is not a gpu_spend op")
     preview: dict[str, Any] = {"op": op}
@@ -862,6 +865,10 @@ def gpu_spend_preview(*, op: str, instance_type: str | None = None,
         preview["instance_id"] = instance_id
     if template is not None:
         preview["template"] = template
+    if brings:
+        preview["brings"] = brings
+    if copy_results:
+        preview["copy_results"] = True
     return preview
 
 

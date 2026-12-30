@@ -9,7 +9,7 @@ from __future__ import annotations
 from .estimates import too_small
 from .orchestrator import LaunchRejected
 from .providers.base import ProviderError, ProviderUnavailable
-from .run_capsules import build_capsule_snapshot
+from .run_capsules import as_artifacts, build_capsule_snapshot
 from .templates import model_port
 
 # What a caller names of the machine: a target of the launch options.
@@ -99,10 +99,12 @@ def misplaced(args: dict) -> str | None:
 
 async def queue_for_an_agent(orchestrator, queue, template, parameters: dict,
                              coerced: dict, args: dict, *, created_by: str | None,
-                             for_session: str | None = None) -> str:
+                             for_session: str | None = None,
+                             files: list[dict] | None = None) -> str:
     """Queue it as POST /tasks does, for Autopilot and the agent sessions.
     `for_session`: the session whose spend limit this machine counts towards.
-    The type is the one that a person said yes to, so no other stands in."""
+    `files`: what comes with the job, as its row says it. The type is the one
+    that a person said yes to, so no other stands in."""
     provider = orchestrator.resolve_provider(args.get("provider") or None)
     where = {"gpu_type": args.get("instance_type"), "region": args.get("region"),
              "filesystem": args.get("filesystem")}
@@ -111,11 +113,13 @@ async def queue_for_an_agent(orchestrator, queue, template, parameters: dict,
     snapshot = build_capsule_snapshot(
         template=template, parameters=coerced, auto_manage=True, provider=provider,
         target_instance_id=None, dependency_graph=[], created_by=created_by,
-        code_revision=None, input_artifacts=[], **where)
+        code_revision=None, input_artifacts=as_artifacts(files), files=files,
+        copy_results=bool(args.get("copy_results")), **where)
     task_id = queue.enqueue(
         template=template.name, parameters=parameters, auto_manage=True,
         provider=provider, created_by=created_by, capsule_snapshot=snapshot,
-        for_session=for_session, exact_type=True, **where)
+        for_session=for_session, exact_type=True, files=files,
+        copy_results=bool(args.get("copy_results")), **where)
     orchestrator.db.record_audit(
         created_by, "task_enqueue_auto",
         f"{task_id} ({template.name}) auto-manage {provider} "

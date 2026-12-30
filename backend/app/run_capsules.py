@@ -261,7 +261,9 @@ def _group_lines(group: dict | None) -> list[str]:
 def manual_job_snapshot(*, template: JobTemplate, parameters: dict,
                         launch: dict | None,
                         target_instance_id: str | None,
-                        created_by: str | None) -> dict:
+                        created_by: str | None,
+                        files: list[dict] | None = None,
+                        copy_results: bool = False) -> dict:
     """The snapshot for a job queued onto connected hardware by a caller
     inside the backend (Autopilot's run_job, the chat tools' run_job).
 
@@ -284,8 +286,14 @@ def manual_job_snapshot(*, template: JobTemplate, parameters: dict,
         dependency_graph=[],
         created_by=created_by,
         code_revision=None,
-        input_artifacts=[],
+        input_artifacts=as_artifacts(files),
+        files=files, copy_results=copy_results,
     )
+
+
+def as_artifacts(files: list[dict] | None) -> list[dict]:
+    """The files that came with a job, as the inputs that its record names."""
+    return [{key: file[key] for key in ("path", "sha256", "bytes")} for file in files or []]
 
 
 def is_commit_sha(revision: Any) -> bool:

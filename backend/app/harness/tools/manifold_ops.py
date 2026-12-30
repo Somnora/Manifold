@@ -36,14 +36,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import posixpath
 from typing import Any, Awaitable, Callable
 
-from app import own_machine, spend
+from app import needs_files, own_machine, spend
 from app.auth import bind_principal
+from app.data_safety import describe_size
 from app.db import utcnow
+from app.disk import disk_is_full
 from app.dispatcher import ParameterError, coerce_parameters
 from app.harness import budgets
 from app.harness.approvals import gpu_spend_preview, principal_problem
+from app.harness.context_engine import display_name
 from app.harness.tools import (
     Prepared,
     Tool,
@@ -55,6 +59,9 @@ from app.harness.tools import (
     audit_tool,
     session_id,
 )
+from app.harness.tools.files import file_to_read
+from app.harness.workspace import WorkspaceError
+from app.job_files import place
 from app.lambda_api import LambdaAPIError
 from app.model_compiler import parser_advice
 from app.orchestrator import (HomeFilesAtRisk, LaunchRejected, TerminationBlocked,
@@ -88,8 +95,8 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
     "cancel_launch": (("launch_id",), (), False),
     "terminate_instance": (("instance_id",), ("lose_home_files", "save_here"), False),
     "list_templates": ((), (), True),
-    "run_job": (("template",), ("parameters", "instance_id", "auto_manage",
-                                *own_machine.MACHINE_ARGS), False),
+    "run_job": (("template",), ("parameters", "instance_id", "files", "copy_results",
+                                "auto_manage", *own_machine.MACHINE_ARGS), False),
     "get_job_status": (("task_id",), (), True),
     "get_job_logs": (("task_id",), ("tail",), True),
     "cancel_job": (("task_id",), (), False),
@@ -123,6 +130,13 @@ ARG_PROPERTIES: dict[str, dict] = {
                                    "terminate it when the job ends."},
     "template": {"type": "string", "minLength": 1},
     "parameters": {"type": "object", "description": "Template parameters."},
+    "files": {"type": "object",
+              "description": 'What the job reads from this session\'s folder, as '
+                             '{"scripts/train.py": "train.py"}: the place on its '
+                             'filesystem, and the file here. No upload is needed before.'},
+    "copy_results": {"type": "boolean",
+                     "description": "Copy what it wrote to the user's computer when it "
+                                    "has succeeded."},
     "task_id": {"type": "string", "minLength": 1},
     "tail": {"type": "integer", "minimum": 1, "maximum": LOG_TAIL_MAX},
 }
@@ -150,16 +164,16 @@ DESCRIPTION = (
     "refuse to run on it. Exactly that type: with no capacity the launch fails\n"
     "- get_launch_status {launch_id}\n"
     "- cancel_launch {launch_id}: only while it waits for a GPU\n"
-    "- terminate_instance {instance_id, lose_home_files?, save_here?}: saves the files in "
+    "- terminate_instance {instance_id, lose_home_files?, save_here?}: saves "
     "/workspace/ephemeral first; refused while the home folder, never saved, "
     "holds files\n"
     "- list_templates {}\n"
-    "- run_job {template, parameters?, instance_id?}: queues a job. Best for one "
-    "job: {template, parameters?, auto_manage: true, instance_type, region, "
-    "filesystem}\n"
+    "- run_job {template, parameters?, files?, copy_results?, instance_id?}: "
+    "queues a job. Best for one job: no instance_id but {auto_manage: true, "
+    "instance_type, region, filesystem}\n"
     "- get_job_status {task_id}\n"
     "- get_job_logs {task_id, tail?}\n"
-    "- cancel_job {task_id}: stops it; only a machine of its own ends too\n"
+    "- cancel_job {task_id}: only a machine of its own ends too\n"
     "- sync_outputs {instance_id}: copies scratch files to persistent storage\n"
     "- spend_summary {}\n"
     "- list_models {}: models the gateway serves now")
@@ -276,6 +290,106 @@ def over_spend_limit(db, spend_of_session, own: str,
     return None
 
 
+# -- a job's files from the session's folder (Phase 499) -------------------------------
+
+FILES_MAX = 50
+# Read into memory, one after the other.
+FILE_MAX_BYTES = 64 * 1024 * 1024
+
+
+async def _files_to_bring(ctx: ToolContext, args: dict) -> dict[str, tuple[str, int]]:
+    """{place on the filesystem: (path in the folder, bytes)} of what comes with
+    this job, or a ToolProblem before a person is asked for it."""
+    files = args.get("files") or {}
+    if not files:
+        return {}
+    if ctx.adapter.kind == "none":
+        raise ToolProblem("this session has no folder that a job could bring files from")
+    if len(files) > FILES_MAX:
+        raise ToolProblem(f"{len(files)} files are too many: a job brings at most {FILES_MAX}")
+    if getattr(ctx.services.dispatcher, "job_files", None) is None:
+        raise ToolProblem("a job cannot bring files here")
+    target = args.get("instance_id")
+    if target and ctx.services.db.find_launch_by_instance(target) and (
+            not ctx.services.db.filesystem_of(target)):
+        raise ToolProblem(f"{ctx.services.db.machine_name(target)} was launched without a "
+                          f"filesystem to put files on")
+    bring: dict[str, tuple[str, int]] = {}
+    for asked, path in files.items():
+        if not isinstance(path, str) or not path:
+            raise ToolProblem(f"files: {asked!r} needs the path of a file in this session's "
+                              f"folder")
+        try:
+            where = place(asked + posixpath.basename(path) if asked.endswith("/") else asked)
+        except ValueError as exc:
+            raise ToolProblem(f"files: {asked!r} is no place on the filesystem: {exc}") from exc
+        if where in bring:
+            raise ToolProblem(f"two files are for {where}")
+        if not (await file_to_read(ctx, path)).is_file:
+            raise ToolProblem(f"{display_name(path)} is not a regular file")
+        _, size = await ctx.adapter.read_bytes(path, max_bytes=0)
+        _refuse_too_large(path, size)
+        bring[where] = (path, size)
+    return bring
+
+
+def _refuse_too_large(path: str, size: int) -> None:
+    if size > FILE_MAX_BYTES:
+        raise ToolProblem(
+            f"{display_name(path)} has {describe_size(size)}, and a session sends at most "
+            f"{describe_size(FILE_MAX_BYTES)} a file. Let the job download it, or ask the user "
+            f"to add it to the job on the Jobs page")
+
+
+async def _refuse_what_stays_behind(ctx: ToolContext, template, coerced: dict,
+                                    args: dict) -> None:
+    """The job reads a file of the filesystem, and one of that name lies in the
+    session's folder: a model that has just written it takes it for the same
+    one. The job would only say so on a machine that costs money. With `files`
+    given, also as {}, it has thought of it."""
+    if ctx.adapter.kind == "none" or args.get("files") is not None:
+        return
+    for wanted in needs_files.wanted(template, coerced):
+        for here in dict.fromkeys((wanted, posixpath.basename(wanted))):
+            try:
+                facts = await ctx.adapter.resolve_facts(here)
+            except (WorkspaceError, OSError):
+                continue                    # nobody can tell
+            if facts.exists and facts.is_file:
+                raise ToolProblem(
+                    f"nothing was queued: {template.name} reads {wanted} from the "
+                    f"filesystem of its machine, not from this session's folder. To send "
+                    f"{display_name(here)} with the job, add files: "
+                    f"{json.dumps({wanted: here})}. If the one that is already on the "
+                    f"filesystem is meant, add files: {{}}")
+
+
+async def _kept_files(ctx: ToolContext, args: dict) -> list[dict]:
+    """The files as they are now, kept by Manifold until the job has them."""
+    kept = []
+    for where, (path, _) in (await _files_to_bring(ctx, args)).items():
+        try:
+            data, size = await ctx.adapter.read_bytes(path, max_bytes=FILE_MAX_BYTES)
+        except (WorkspaceError, OSError) as exc:
+            raise ToolProblem(f"nothing was queued: {exc}") from exc
+        _refuse_too_large(path, size)
+
+        async def pieces(data=data):
+            for at in range(0, len(data), 1 << 20):
+                yield data[at:at + (1 << 20)]
+                await asyncio.sleep(0)      # the backend has others to answer
+
+        try:
+            one = await ctx.services.dispatcher.job_files.keep(pieces(), len(data))
+        except OSError as exc:
+            if not disk_is_full(exc):
+                raise
+            raise ToolProblem(f"the computer that Manifold runs on has no room to keep "
+                              f"{display_name(path)} until the job starts") from exc
+        kept.append({**one, "path": where})
+    return kept
+
+
 # -- prepare ---------------------------------------------------------------------------
 
 
@@ -291,7 +405,7 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
     services = _services(ctx)
     cls = approval_for(ctx, "manifold_ops", op=op)
     preview, provider = None, None
-    template, coerced = None, {}
+    template, coerced, coming = None, {}, {}
     if op == "run_job":
         template = services.templates.get(args["template"])
         if template is None:
@@ -300,6 +414,14 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
             coerced = coerce_parameters(template, args.get("parameters") or {})
         except ParameterError as exc:
             raise ToolProblem(str(exc)) from exc
+        if args.get("copy_results") and template.is_server:
+            raise ToolProblem(f"{template.name} runs until it is stopped, so there is no "
+                              f"end at which copy_results could copy what it wrote")
+        await _refuse_what_stays_behind(ctx, template, coerced, args)
+        coming = {"brings": [
+            f"{display_name(path)} ({describe_size(size)}) as {display_name(where)}"
+            for where, (path, size) in (await _files_to_bring(ctx, args)).items()],
+                  "copy_results": bool(args.get("copy_results"))}
     rents = op == "launch_gpu" or (op == "run_job" and args.get("auto_manage"))
     if rents:
         _refuse_over_spend_limit(ctx)
@@ -313,7 +435,7 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
         preview = gpu_spend_preview(
             op=op, template=args.get("template"), instance_type=args["instance_type"],
             region=args["region"], hourly_rate_usd=rate,
-            filesystem=args.get("filesystem") or "none, nothing outlives it")
+            filesystem=args.get("filesystem") or "none, nothing outlives it", **coming)
         preview["provider"] = provider
         if op == "run_job":
             preview["parameters"] = args.get("parameters") or {}
@@ -322,7 +444,7 @@ async def _prepare(call: ToolCall, ctx: ToolContext) -> Prepared:
             preview["purpose"] = args["purpose"]
     elif cls is not None and op == "run_job":
         preview = gpu_spend_preview(op=op, template=args["template"],
-                                    instance_id=args.get("instance_id"))
+                                    instance_id=args.get("instance_id"), **coming)
         preview["parameters"] = args.get("parameters") or {}
     return Prepared(call=call, approval_class=cls, preview=preview,
                     parallel_safe=op in READ_OPS,
@@ -444,7 +566,8 @@ async def _list_templates(ctx, args, principal):
     return {"templates": [
         {"name": t.name, "description": t.description,
          "parameters": [{"name": p.name, "type": p.type, "required": p.required,
-                         "default": p.default, **p.limits()} for p in t.parameters]}
+                         "default": p.default, **p.limits(), **t.names_file(p.name)}
+                        for p in t.parameters]}
         for t in ctx.services.templates.values()]}
 
 
@@ -473,26 +596,31 @@ async def _run_job(ctx, args, principal):
     services.orchestrator.guard_mesh_task(
         template=template, parameters=coerced, target_instance_id=target,
         group=None, stage="harness", created_by=principal)
+    files = await _kept_files(ctx, args)
+    results = {"results": "copied to the user's computer when it has succeeded; "
+                          "get_job_status says how that went"} if args.get("copy_results") else {}
     if args.get("auto_manage"):
         _refuse_over_spend_limit(ctx)
         task_id = await own_machine.queue_for_an_agent(
             services.orchestrator, services.queue, template, parameters, coerced, args,
-            created_by=principal, for_session=session_id(ctx))
-        return {"task": {"id": task_id, "status": "queued"},
+            created_by=principal, for_session=session_id(ctx), files=files)
+        return {"task": {"id": task_id, "status": "queued"}, **results,
                 "next": "poll get_job_status with this task id. Manifold launches the GPU, "
                         "saves the job's files and terminates it: do neither yourself"}
     # Every submitted job gets a run capsule: the frozen spec dispatch runs.
     snapshot = manual_job_snapshot(
         template=template, parameters=coerced,
         launch=services.db.find_launch_by_instance(target) if target else None,
-        target_instance_id=target, created_by=principal)
+        target_instance_id=target, created_by=principal, files=files,
+        copy_results=bool(args.get("copy_results")))
     task_id = services.queue.enqueue(
         template=name, parameters=parameters, target_instance_id=target,
-        created_by=principal, capsule_snapshot=snapshot)
+        created_by=principal, capsule_snapshot=snapshot, files=files,
+        copy_results=bool(args.get("copy_results")))
     task = {"id": task_id, "status": "queued"}
     if target:
         task["instance_id"] = target
-    return {"task": task, **parser_advice(template, coerced),
+    return {"task": task, **results, **parser_advice(template, coerced),
             "next": "poll get_job_status with this task id; read logs with get_job_logs"}
 
 
@@ -503,7 +631,8 @@ async def _get_job_status(ctx, args, principal):
     if ctx.services.dispatcher is not None:
         task["waiting_reason"] = ctx.services.dispatcher.waiting_reason(task)
     return _present(task, ("id", "template", "status", "waiting_reason", "exit_code",
-                           "lifecycle", "error", "output_paths", "instance_id"))
+                           "lifecycle", "error", "output_paths", "results",
+                           "instance_id"))
 
 
 async def _get_job_logs(ctx, args, principal):

@@ -160,7 +160,7 @@ from .strict_yaml import yes_or_no
 from .task_queue import SQLiteTaskQueue
 from .templates import (AUTOPILOT_AUTHOR, gpu_memory_needed, load_templates, model_port,
                         parse_template)
-from .run_capsules import (UNSTORABLE_TEXT, build_capsule_snapshot,
+from .run_capsules import (UNSTORABLE_TEXT, as_artifacts, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
 from .hf_lookup import (empty_metadata, least_download_gb, local_metadata,
                         split_model_ref)
@@ -5643,8 +5643,7 @@ def create_app(
             dependency_graph=dependency_graph,
             created_by=current_principal(),
             code_revision=req.code_revision,
-            input_artifacts=req.input_artifacts + [
-                {key: file[key] for key in ("path", "sha256", "bytes")} for file in files],
+            input_artifacts=req.input_artifacts + as_artifacts(files),
             files=files, copy_results=req.copy_results,
         )
 

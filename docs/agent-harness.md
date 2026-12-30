@@ -384,6 +384,28 @@ meanwhile. A type without capacity is waited for. The machine counts towards
 the session's spend limit, which is asked again right before the launch: when
 other jobs used it up in between, the job fails and nothing is launched.
 
+### Files for a job, and what it wrote
+
+A job reads its script and its data from the filesystem of its machine, not from
+the session's folder. With `files` in `run_job` the agent sends them along:
+`{"scripts/train.py": "train.py"}` is the place on the filesystem and the file in
+the session's folder. The card names each file with its size, and they are read
+after your yes, as they are then. No machine has to run for that: Manifold keeps
+them until the job starts. A file that was in that place before is kept under
+another name.
+
+- At most 50 files a job and 64 MB a file, single files and no folders. A larger
+  one goes with the job on the Jobs page.
+- Only what the agent may read in its folder: nothing from outside it, nothing
+  from `.git`.
+- When a job names `scripts/train.py`, the folder has a `train.py` and the agent
+  did not say `files`, nothing is queued and the agent is told how to send it.
+  `files: {}` says that the one on the filesystem is meant.
+
+`copy_results: true` copies what the job wrote to this computer when it has
+succeeded, into `~/Manifold/results` (`tasks.results_dir` in config.yaml). The agent
+cannot read that folder.
+
 ### Allowing a command for the session
 
 An agent that edits and tests runs the same test command over and over, and

@@ -554,6 +554,19 @@ async def _same_name(ctx: ToolContext, path: str) -> str:
             + (" and others" if more else ""))
 
 
+async def file_to_read(ctx: ToolContext, path: str):
+    """The facts of a file in the workspace that the harness may read, or a
+    ToolProblem that says why this is none."""
+    facts = await ctx.adapter.resolve_facts(path)
+    _refuse_git_dir(ctx, path, facts)
+    if not facts.exists:
+        raise ToolProblem(f"{display_name(path)} does not exist{await _same_name(ctx, path)}")
+    if facts.is_dir:
+        raise ToolProblem(f"{display_name(path)} is a directory; use glob_files to "
+                          f"list it")
+    return facts
+
+
 async def _read_source(ctx: ToolContext, path: str) -> tuple[bytes, int, str]:
     """(bytes, total size, the name to show) of what read_file reads."""
     if path.startswith(SCRATCH_PREFIX):
@@ -566,13 +579,7 @@ async def _read_source(ctx: ToolContext, path: str) -> tuple[bytes, int, str]:
     if ctx.adapter.kind == "none":
         raise ToolProblem("this session has no workspace; read_file can only read "
                           "@scratch/ files here")
-    facts = await ctx.adapter.resolve_facts(path)
-    _refuse_git_dir(ctx, path, facts)
-    if not facts.exists:
-        raise ToolProblem(f"{display_name(path)} does not exist{await _same_name(ctx, path)}")
-    if facts.is_dir:
-        raise ToolProblem(f"{display_name(path)} is a directory; use glob_files to "
-                          f"list it")
+    facts = await file_to_read(ctx, path)
     data, total = await ctx.adapter.read_bytes(path, max_bytes=READ_CAP_BYTES)
     if looks_binary(data):
         raise ToolProblem(f"{display_name(path)} looks binary ({total} bytes); "

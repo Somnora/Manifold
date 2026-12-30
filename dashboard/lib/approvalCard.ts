@@ -60,6 +60,8 @@ const LABELS: Record<string, string> = {
   instance_id: "On the machine",
   template: "Job",
   parameters: "Settings of the job",
+  brings: "Brings from the session's folder",
+  copy_results: "Copies its results to this computer",
   auto_manage: "Gets a machine of its own",
   machine: "Its machine",
   server: "MCP server",
@@ -124,6 +126,7 @@ function inWords(field: string, value: unknown): string {
       : value.replace(/^unavailable/, "no");
   }
   if (field.endsWith("_seconds") && typeof value === "number") return formatDuration(value);
+  if (field === "brings" && Array.isArray(value)) return value.join(", ");
   if (field === "files_changed_by_session" && Array.isArray(value)) {
     // A name with a comma in it keeps its quotes, so that it is not two.
     return value.map((n) => (String(n).includes(",") ? JSON.stringify(n) : n)).join(", ");

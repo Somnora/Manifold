@@ -25214,3 +25214,25 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - A node's "Instance: <id>" is "ID at its cloud", which is what it is.
 - **Dropped:** the same change in every document and every refusal. Agents read those
   beside the tools' names.
+
+## 2026-12-30 - Phase 499: a session's job gets the script that the session wrote
+
+- An agent session in a folder of this computer could write `train.py`, rent a GPU and
+  queue `script-run`, and had no way to get the script there. The job then ended with
+  "not on the filesystem", on a machine that cost money. Phase 491 (the form) and
+  Phase 493 (agents over MCP) had `files`; the harness's own `run_job` did not.
+- `run_job` of `manifold_ops` takes `files` and `copy_results` now, with the same store,
+  the same row and the same dispatcher as the others. The files are read through the
+  session's adapter, so its rules hold: nothing outside the folder, nothing in a git
+  directory.
+- **Looked at twice.** Before the card everything that can be refused is refused (a
+  missing file, one that is too large, a machine without a filesystem), so that nobody is
+  asked in vain. The content is read after the yes: what the person sees in the folder at
+  that moment is what goes.
+- **A file that would stay behind refuses the job.** The job names `scripts/train.py`,
+  the folder has `train.py` and `files` was not given. A hint in the answer would come
+  after the yes and maybe after the launch. `files: {}` is the way to say that the one
+  over there is meant.
+- **Dropped:** whole folders (an archive with the rules of `.gitignore`, for a second
+  step); results into the session's folder (they arrive when the session may be long over,
+  outside of its checkpoints); the same for Autopilot and the chat, which have no folder.

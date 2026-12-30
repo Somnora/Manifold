@@ -350,6 +350,12 @@ class JobTemplate:
     def is_mesh(self) -> bool:
         return self.network == "mesh"
 
+    def names_file(self, parameter: str) -> dict:
+        """{"names_file": ...} for a parameter that names something on the
+        filesystem, for whoever can bring it along; else nothing."""
+        place = _named_by(self, parameter)
+        return {"names_file": place} if place else {}
+
     def to_api(self) -> dict:
         return {
             "name": self.name,
@@ -369,7 +375,7 @@ class JobTemplate:
                     **({"arg_allowlist": list(p.arg_allowlist)}
                        if p.arg_allowlist else {}),
                     **p.limits(),
-                    **({"names_file": place} if (place := _named_by(self, p.name)) else {}),
+                    **self.names_file(p.name),
                 }
                 for p in self.parameters
             ],
