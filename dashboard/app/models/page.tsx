@@ -29,6 +29,7 @@ import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
 import { StartRunner, type RunnerChoice } from "@/components/StartRunner";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
 import { Asked, remember } from "@/components/Asked";
+import { RUNS_ON } from "@/lib/runsOn";
 import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatMoney } from "@/lib/format";
@@ -256,8 +257,8 @@ export default function ModelsHubPage() {
                           <div className="font-mono font-medium text-zinc-900">
                             {b.model}
                           </div>
-                          <div className="font-mono text-[10px] text-zinc-400">
-                            {b.ref}
+                          <div className="font-mono text-[10px] text-zinc-400" title={b.ref}>
+                            {(b.kind === "instance" && b.detail) || b.ref}
                           </div>
                         </td>
                         <td className="px-3 py-2.5">
@@ -265,13 +266,7 @@ export default function ModelsHubPage() {
                             {b.engine || b.kind}
                           </span>
                           <span className="ml-1.5 text-[11px] text-zinc-500">
-                            {b.location === "cloud_gpu"
-                              ? "Cloud GPU"
-                              : b.location === "local_machine"
-                                ? "Local"
-                                : b.location === "frontier_api"
-                                  ? "Frontier"
-                                  : "—"}
+                            {RUNS_ON[b.kind]}
                           </span>
                           {b.quantization && (
                             <span className="ml-1.5 font-mono text-[10px] text-zinc-400">

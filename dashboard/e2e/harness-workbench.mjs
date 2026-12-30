@@ -215,11 +215,18 @@ ok(String(await actions(/cli:codex/)) === "Autopilot" && String(await actions(/a
    `what cannot serve requests is offered for Autopilot alone (${await actions(/cli:codex/)})`);
 ok(await page.getByText("No models serving yet").waitFor({ timeout: 8000 }).then(() => true, () => false),
    "and is no model being served");
-brains.unshift({ ref: "instance:i-1", kind: "instance", label: "Served", model: "org/served", ready: true, location: "cloud_gpu" });
+brains.unshift({ ref: "instance:i-1", kind: "instance", label: "Served", model: "org/served", ready: true, location: "cloud_gpu",
+  detail: "on trainer, port 8080" });
 await page.getByRole("button", { name: "Refresh" }).first().click();
 await page.getByRole("row", { name: /org\/served/ }).waitFor();
 ok(String(await actions(/org\/served/)).startsWith("Workbench,Connect,Terminal") &&
    await page.getByText("No models serving yet").count() === 0, "a served model has them all");
+const servedRow = await page.getByRole("row", { name: /org\/served/ }).innerText();
+ok(servedRow.includes("on trainer, port 8080") && servedRow.includes("GPU machine") && !servedRow.includes("i-1"),
+   `it names its machine, not the machine's id (${servedRow.replace(/\s+/g, " ")})`);
+ok(/your own login/.test(await page.getByRole("row", { name: /cli:codex/ }).innerText()) &&
+   /a company's API/.test(await page.getByRole("row", { name: /api:test/ }).innerText()),
+   "and the others say where they run in plain words");
 const columns = async () => (await page.getByRole("columnheader").allInnerTexts()).join().toLowerCase();
 ok(await columns() === "model,runs on,status,actions",
    `a column that no model has a value for is left out (${await columns()})`);

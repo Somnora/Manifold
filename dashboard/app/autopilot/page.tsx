@@ -17,18 +17,12 @@ import { ONCE, usePolling } from "@/lib/usePolling";
 import { PageTitle } from "@/components/PageTitle";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { formatDate } from "@/lib/format";
+import { RUNS_ON } from "@/lib/runsOn";
 
 const GATE_LABEL: Record<GateableAction, string> = {
   launch_gpu: "starting a GPU",
   run_job: "running a job",
   terminate_instance: "shutting one down",
-};
-
-const KIND_LABEL: Record<Brain["kind"], string> = {
-  instance: "GPU instance",
-  local: "this machine",
-  api: "frontier API",
-  cli: "your login",
 };
 
 const KIND_TONE: Record<Brain["kind"], string> = {
@@ -395,11 +389,11 @@ export default function AutopilotPage() {
                 <span
                   className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${KIND_TONE[b.kind]}`}
                 >
-                  {KIND_LABEL[b.kind]}
+                  {RUNS_ON[b.kind]}
                 </span>
                 <span className="truncate text-sm font-medium">{b.model}</span>
               </div>
-              <span className="truncate font-mono text-xs text-zinc-400">
+              <span className="truncate font-mono text-xs text-zinc-400" title={b.ref}>
                 {b.detail || b.ref}
               </span>
             </div>

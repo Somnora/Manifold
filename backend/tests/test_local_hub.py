@@ -108,8 +108,13 @@ def test_instance_brains_come_from_served_models(tmp_path):
         from tests.test_reconcile import launch_connected
         _, iid = launch_connected(client)
         make_serving_task(client, iid)
-        brains = client.get("/brains").json()["brains"]
-        assert any(b["ref"] == f"instance:{iid}" for b in brains)
+        def detail():
+            return next(b["detail"] for b in client.get("/brains").json()["brains"]
+                        if b["ref"] == f"instance:{iid}")
+        # A machine is named as the bell names it: its type, or what the user calls it.
+        assert detail() == "on gpu_1x_a10, port 8080"
+        assert client.post(f"/instances/{iid}/name", json={"name": "trainer"}).status_code == 200
+        assert detail() == "on trainer, port 8080"
 
 
 def test_resolve_rejects_unusable_refs(tmp_path):

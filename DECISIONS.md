@@ -24965,3 +24965,14 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   where they left it half the width. The Workbench draws the same card, says "This
   waits for your approval", and lets a long one scroll in itself so that the
   buttons stay in view. Files and times are written as a person writes them.
+
+## 2026-12-30 - Phase 486: a model says which machine it runs on, by name
+
+- The Models page and Autopilot's list named a machine by its long id
+  (`instance:0920582c...`), which nobody knows by heart. `detail` of a model in
+  `GET /brains` is "on trainer, port 8081" now: the user's name for the machine or
+  its type, as in the bell. The id stays in `ref`, which programs use, and in the
+  tooltip.
+- "Frontier", "Cloud GPU" and "frontier API" for one and the same column became
+  "a company's API", "your own login", "GPU machine" and "this computer"
+  (`lib/runsOn.ts`), on both pages.
