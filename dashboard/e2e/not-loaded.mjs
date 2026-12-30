@@ -798,11 +798,12 @@ async function whatIsFree() {
      `"Launch it" on a watch fills the form in (${await stands()})`);
   ok(await says(page, "2 dollar GPU in r3"), "a launch that failed names its GPU in words");
   await page.getByRole("button", { name: "Fill in the form again" }).click();
-  await until(async () => (await stands()).startsWith("dear r3"));
+  // The button waits for the new list, as after "Launch it".
+  await until(async () => (await stands()).startsWith("dear r3") && await launch.isEnabled());
   ok((await stands()) === "dear r3 __scratch_only__" && await launch.isEnabled(),
      `and fills the form in, without a filesystem as before (${await stands()})`);
   await page.getByRole("button", { name: "Launch it" }).click();
-  await until(async () => (await stands()) === "dear r2 files-r2");
+  await until(async () => (await stands()) === "dear r2 files-r2" && await launch.isEnabled());
   await launch.click();
   await until(() => sent.length);
   ok(sent[0]?.instance_type === "dear" && sent[0]?.region === "r2" && sent[0]?.filesystem === "files-r2" &&
