@@ -2,9 +2,10 @@
 
 The agent harness (Phase 119) runs coding and general agent sessions inside
 Manifold. A session is driven by any model the `/v1` gateway can reach: a
-model served on one of your GPU instances, a local engine (Ollama, LM
-Studio), or a frontier API through an alias (Settings, Keys for models). It
-works in one of three places:
+model served on one of your GPU instances, a model on this computer (llama.cpp,
+MLX, Ollama, LM Studio), one on a server of your own (Settings, Your own model
+servers), or a frontier API through an alias (Settings, Keys for models). It
+works in one of three places, and each of them goes with every model:
 
 - **no workspace**: it can talk, use `manifold_ops` (Manifold's own guarded
   GPU, job and spend operations) and any external MCP tools you give it;

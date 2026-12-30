@@ -127,6 +127,10 @@ launches the one you choose, through the same guards, and serves the model.
   download it, and run it with llama.cpp on your own machine. On Apple Silicon
   Manifold also starts MLX models, and Ollama and LM Studio are found by
   themselves. No cloud account needed. Step by step: [docs/local-hub.md](docs/local-hub.md).
+- **On a server you already have.** A model that runs on a virtual machine or a
+  workstation of yours joins the same lists once its address is under Settings,
+  Your own model servers. It needs an OpenAI-compatible API, as vLLM, SGLang,
+  llama-server and Ollama have.
 - **One address for all of them.** The gateway at `localhost:8000/v1` speaks
   the protocols of OpenAI and Anthropic, so Claude Code, Codex, OpenCode, Aider
   and your own scripts can work with a model on your GPU. **Connect Any
@@ -137,11 +141,19 @@ launches the one you choose, through the same guards, and serves the model.
 
 ## A coding agent you can stop
 
-The Workbench runs coding sessions on any of these models: in a folder on your
-computer that you allowed, on a GPU machine, or without files. It reads and
-edits by itself and asks before a command that could change something. In a git
-repository it saves a checkpoint before each change, so that you can go back,
-and never touches your branch or index.
+The Workbench runs coding sessions. You choose two things, and any model goes with
+any place:
+
+- **The model:** on this computer (llama.cpp, MLX, Ollama, LM Studio), on a GPU
+  machine that Manifold launched, on a server of your own, or a paid one of
+  Anthropic, OpenAI or Google with your key.
+- **The place it works in:** a folder on your computer that you allowed (Mac and
+  Linux), a GPU machine that Manifold launched, or no files at all. It cannot work
+  in the files of a server that Manifold did not launch.
+
+A session reads and edits by itself and asks before a command that could change
+something. In a git repository it saves a checkpoint before each change, so that
+you can go back, and never touches your branch or index.
 
 ![The Workbench: an agent has fixed a function and waits for approval before it runs the test](docs/images/workbench.png)
 

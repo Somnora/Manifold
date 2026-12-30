@@ -26439,3 +26439,17 @@ anyway. Never asking again: another program may answer at the same address tomor
 
 **Why:** a trial of phase 567 with the real llama-server and a key. Two requests that every
 vLLM or llama-server refuses went ahead of each longer request, over the internet too.
+
+## 2026-12-30 - Phase 570: which model works where is said in one place
+
+**Decided:** The README names the four places a model can run and the three a session
+can work in, says that any model goes with any place, and that the files of a server
+Manifold did not launch are out of reach. `test_every_model_everywhere.py` runs a
+session for each kind of model in each place, so the sentence stays true.
+
+**Alternatives:** A table with a row for each pair: twelve rows that all say yes. A
+two-column table: its rows read as pairs. Leaving it to docs/agent-harness.md, which
+said it across 1,500 lines and did not name a model server of one's own.
+
+**Why:** Whether the harness works with models on this computer and on a VM is the
+first thing the owner asked about it, and no page answered it.
