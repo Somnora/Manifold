@@ -25726,3 +25726,24 @@ A column of a grid is as wide as the longest word in it unless its smallest widt
 In the Workbench's list and title they have one now; a rule for all of them would name many that
 stand in full right beside.
 
+## 2026-12-30 - Phase 527: a comparison names its models, not candidates
+
+**Decided:** In a comparison of models the proposed names are "Model A" and
+"Model B", as the form calls them, where they were `candidate-a` and
+`candidate-b`. The line above the table says how many tasks ran, in which
+folder, from which state and at which cost it stops. The session of a run is
+called "<comparison>: <name>", and the task stands behind it only when there
+is more than one. The words of the API and of the agents' tools stay.
+
+**Alternatives:** Proposing the model's own name. Two rows can have the same
+model with two adapters, and the table has the model in its own column.
+
+**Why:** The pictures of the page checks showed our own words after the pages
+had been put in plain ones: they came from values, where the check for old
+words does not look.
+
+**The page checks (Phase 526):** they had not run since phase 515, and five
+parts failed on the new pages. Each time the check was out of date, not the
+page: a changed word, a box that goes away when it is unchecked, a list that
+is asked for again after a change of tabs. One part changes settings that
+others read, so it runs after them.

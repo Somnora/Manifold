@@ -850,7 +850,7 @@ export default function WorkbenchPage() {
                                   <span>assistant · step {t.step_index}</span>
                                   {tier === "deep" && (
                                     <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-indigo-800">
-                                      deep tier ({String(t.meta?.escalated_model || "")})
+                                      deeper model ({String(t.meta?.escalated_model || "")})
                                     </span>
                                   )}
                                   {t.latency_ms != null && (

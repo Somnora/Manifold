@@ -81,7 +81,9 @@ function ShootoutRuns({ ev }: { ev: HarnessEval }) {
             <p className="text-zinc-800">
               <span className="font-medium">{run.candidate_label}</span>
               {" · "}
-              <span className="font-mono text-[11px]">{run.task_id}</span>
+              <span title={ev.tasks[run.task_index]?.goal}>
+                {run.task_id.replace(/^task_(?=\d+$)/, "task ")}
+              </span>
               {" · "}
               {statusWords(run.status)}
               {" · check: "}
@@ -325,9 +327,9 @@ export function ShootoutCapsulesPanel() {
               className="rounded-lg border border-zinc-200 bg-white p-4"
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-semibold text-zinc-900">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="min-w-0 break-words text-sm font-semibold text-zinc-900">
                       {ev.name}
                     </h3>
                     <span
@@ -345,13 +347,19 @@ export function ShootoutCapsulesPanel() {
                       {ev.id}
                     </span>
                   </div>
-                  <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                    repo: {ev.workspace_root} · {ev.tasks.length} task(s) ·{" "}
+                  <p className="mt-0.5 text-[11px] text-zinc-500">
+                    {ev.tasks.length === 1 ? "1 task" : `${ev.tasks.length} tasks`} in{" "}
+                    <span className="break-all font-mono">{ev.workspace_root}</span>
+                    {ev.base_commit && (
+                      <>
+                        , each from the state{" "}
+                        <span className="font-mono">{ev.base_commit.slice(0, 12)}</span>
+                      </>
+                    )}
+                    {" · "}
                     {formatDate(ev.created_at)}
-                    {ev.budget_usd_cap != null
-                      ? ` · cap ${formatMoney(ev.budget_usd_cap)}`
-                      : ""}
-                    {ev.base_commit ? ` · start ${ev.base_commit.slice(0, 12)}` : ""}
+                    {ev.budget_usd_cap != null &&
+                      ` · stops at ${formatMoney(ev.budget_usd_cap)}`}
                   </p>
                   {ev.error && (
                     <p className="mt-1 break-words text-xs text-red-700">{ev.error}</p>
@@ -613,7 +621,7 @@ function NewShootoutModal({
   const second = useProposal(served.find((m) => m.name !== first)?.name);
   const [typed, setTyped] = useState<Partial<Candidate>[]>([{}, {}]);
   const candidates = typed.map((t, i): Candidate => ({
-    label: `candidate-${"ab"[i]}`,
+    label: `Model ${"AB"[i]}`,
     model_ref: [first, second][i],
     lora_name: "",
     ...t,

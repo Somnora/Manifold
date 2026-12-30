@@ -570,7 +570,8 @@ class EvalRunner:
                                          max_file_bytes=self._max_file_bytes)
             view = await self.runtime.create_eval_worktree_session(
                 parent_workspace_root=ev["workspace_root"], worktree_path=copy.path,
-                title=f"Eval {ev['name']} [{cand['label']}] {task['task_id']}",
+                title=f"{ev['name']}: {cand['label']}"
+                      + (f", {task['task_id']}" if len(ev["tasks"]) > 1 else ""),
                 model=model, message=task["goal"], max_steps=ev["max_steps_per_task"],
                 system_prompt_override=cand.get("system_prompt_override"),
                 principal=principal, role=role)

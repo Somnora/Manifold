@@ -179,10 +179,10 @@ await check({
   const board = page.locator("section", { hasText: "sum" });
   await board.getByText("done", { exact: true }).waitFor({ timeout: 60000 });
   const line = async (label) => squash(await board.locator("tr", { hasText: label }).innerText());
-  ok(/ 100\.0% 1\/1 /.test(await line("candidate-a")), "the model that solved it gets the score",
-     await line("candidate-a"));
-  ok(/ — 0\/1 /.test(await line("candidate-b")), "a model that never answered gets no score",
-     await line("candidate-b"));
+  ok(/ 100\.0% 1\/1 /.test(await line("Model A")), "the model that solved it gets the score",
+     await line("Model A"));
+  ok(/ — 0\/1 /.test(await line("Model B")), "a model that never answered gets no score",
+     await line("Model B"));
   await board.getByText(/^Every run \(2, 1 with an error\)/).click();
   await board.getByText("model is not loaded").waitFor();
   await board.getByText(FIX).waitFor();
