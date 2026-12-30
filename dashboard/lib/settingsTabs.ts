@@ -1,6 +1,6 @@
 // The parts of the Settings page, each with an address of its own:
 // /settings?tab=<id>. `holds` names the cards in it by their titles, because
-// messages of the backend say "Settings, Gateway Aliases" and somebody has to
+// messages of the backend say "Settings, Names for models" and somebody has to
 // find that.
 export const SETTINGS_TABS = [
   {
@@ -10,8 +10,8 @@ export const SETTINGS_TABS = [
   },
   {
     id: "models",
-    label: "Models & gateway",
-    holds: "Keys for models, gateway aliases, auto-wake, research API keys",
+    label: "Models",
+    holds: "Keys for models, names for models (aliases), research API keys",
   },
   {
     id: "agents",

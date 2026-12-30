@@ -509,7 +509,8 @@ def unlisted_local_rows(
         f"  --    {len(local)} local model(s) answering but not listed on "
         f"/v1/models: {sample}",
         "        usable by that exact name; to list them, turn on "
-        "\"Expose local engines on /v1\" (Settings, Gateway Aliases)",
+        "\"Show models on this computer to other programs\" (Settings, "
+        "Names for models)",
     ]
 
 

@@ -84,12 +84,9 @@ export function DefaultProviderPanel({
         )}
       </div>
       <p className="mt-1 text-xs text-zinc-500">
-        Which cloud a launch lands on when nobody names one. Every agent
-        connected over MCP follows this, so moving a project to another
-        cloud is this one choice rather than a change of habit for each
-        agent. A launch that names a provider still wins, and jobs already
-        queued, capacity watches, Autopilot runs and clusters keep the
-        cloud they were created for.
+        The cloud for a launch that names none, yours or an agent&apos;s. Jobs that
+        are queued already, capacity watches, Autopilot runs and clusters keep the
+        cloud they were made for.
       </p>
 
       <div className="mt-3 space-y-2">

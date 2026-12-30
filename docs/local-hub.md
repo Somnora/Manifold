@@ -81,7 +81,7 @@ OpenAI-compatible interface:
   Which model of each is asked stands in `config.yaml` under
   `hub.api_brains`: `claude-sonnet-5-6`, `gpt-6-luna` and `gemini-3.8-flash`.
   For another one, write `api:claude/claude-opus-5-6` as the target of an alias
-  (Settings, Gateway Aliases & Auto-Wake), or change the file. A name that Manifold itself wrote there and
+  (Settings, Names for models), or change the file. A name that Manifold itself wrote there and
   that is no longer offered is replaced by the successor its maker names,
   and the bell says so.
 - These models choose their own `temperature`, so one that you set for an

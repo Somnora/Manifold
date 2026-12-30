@@ -103,8 +103,9 @@ launches are possible - instance-type and region allowlists, a
 per-instance rate cap, a required max lifetime, and whether a model server
 may run code from the model's repo - globally and per role,
 binding every principal **including the owner**. Role blocks tighten the
-global block; they can never widen it. The repo-root `policy.yaml`
-template documents every rule.
+global block; they can never widen it. The
+[`policy.yaml` of the repository](../policy.yaml) explains every rule and can
+be copied.
 
 It is deliberately not editable from the dashboard: the file loads at
 boot, `GET /policy` (and the Settings page) shows exactly what is

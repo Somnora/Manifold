@@ -17,7 +17,7 @@
 //      Any Agent with zero leaked secrets via GET /gateway/client-config.
 //   4. /workbench 3-Pane Agent Workbench renders cleanly, opens + New Session,
 //      and switches to Shootouts & Capsules.
-//   5. /history Worklog tab and /settings Shadeform + Gateway Aliases +
+//   5. /history Worklog tab and /settings Shadeform + Names for models +
 //      External MCP Servers cards render and hydrate cleanly from the backend.
 import { chromium } from "playwright";
 
@@ -413,7 +413,7 @@ ok(true, "/history Worklog tab loads live worklog state");
 await page.goto(`${BASE}/settings`, { waitUntil: "networkidle" });
 const title = (name) => page.getByRole("heading", { name });
 await title(/Shadeform API key/i).waitFor({ timeout: 15000 });
-ok(await title(/Gateway Aliases|External MCP Servers|Spending guardrails|Ping me/i).count() === 0,
+ok(await title(/Names for models|External MCP Servers|Spending guardrails|Ping me/i).count() === 0,
    "Settings opens on the clouds alone");
 const parts = page.getByRole("navigation", { name: "Settings" });
 await parts.getByRole("button", { name: "Notifications" }).click();
@@ -436,9 +436,37 @@ await title("Spending guardrails").waitFor({ timeout: 10000 });
 ok(await title(/Ping me when/).count() === 0, "the command palette finds a part by what is in it");
 await parts.getByRole("button", { name: "All settings" }).click();
 await title(/Shadeform API key/i).waitFor({ timeout: 15000 });
-await page.getByRole("heading", { name: /Gateway Aliases/i }).waitFor({ timeout: 15000 });
+await page.getByRole("heading", { name: /Names for models/i }).waitFor({ timeout: 15000 });
 await page.getByRole("heading", { name: /External MCP Servers/i }).waitFor({ timeout: 15000 });
 ok(true, "All settings shows them together");
+
+// 5a. A name for a model (Phase 482): what runs is offered, and only a paid API
+// asks for the tick. The save goes to the real route.
+const served = (route) => route.fulfill({ json: { brains: [
+  { ref: "instance:i-1", kind: "instance", label: "Served", model: "org/served", ready: true, location: "cloud_gpu" },
+  { ref: "cli:codex", kind: "cli", label: "codex CLI", model: "codex", ready: true, location: "frontier_api" }] } });
+await page.route(`${BASE}/brains`, served);
+await page.goto(`${BASE}/settings?tab=models`, { waitUntil: "networkidle" });
+const standsFor = page.getByLabel("Models it stands for");
+const mayCost = page.getByLabel(/bills you for each one/);
+const offers = page.getByRole("button", { name: /^\+ / });
+await offers.first().waitFor({ timeout: 10000 });
+ok(String(await offers.allInnerTexts()) === "+ org/served", "a model that other programs can ask is offered, and no other");
+await offers.first().click();
+ok(await standsFor.inputValue() === "org/served" && await offers.count() === 0 && await mayCost.count() === 0,
+   "one click takes it");
+await standsFor.fill("org/served, api:test");
+ok(await mayCost.count() === 1, "a paid API asks whether it may cost money");
+await standsFor.fill("org/served");
+await page.getByPlaceholder("coder", { exact: true }).fill("e2e-mine");
+await page.getByRole("button", { name: "Save name" }).click();
+await page.getByText('Saved the name "e2e-mine".').waitFor({ timeout: 8000 });
+const saved = (await (await fetch(`${BASE}/gateway/aliases`)).json()).aliases["e2e-mine"];
+ok(String(saved?.targets) === "org/served" && saved.allow_paid === false, `and it is saved (${JSON.stringify(saved)})`);
+await fetch(`${BASE}/gateway/aliases`, { method: "PATCH", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ aliases: { "e2e-mine": null } }) });
+await page.unroute(`${BASE}/brains`, served);
+await page.goto(`${BASE}/settings?tab=all`, { waitUntil: "networkidle" });
 
 // 5b. An alias that gave up says why, and a person can let it wake again
 // (Phase 273). The save goes to the real route, which checks every field.

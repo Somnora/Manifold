@@ -81,7 +81,7 @@ function ForOthers({
     const aliases: Parameters<typeof api.changeGatewayAliases>[0]["aliases"] = {};
     if (yes && gateway.aliases[name]) {
       setError(
-        `There is an alias "${name}" for something else. Add ${ref} to it, or make another one, under Gateway Aliases.`,
+        `The name "${name}" already stands for something else. Add ${ref} to it, or make another name, under Names for models.`,
       );
       return;
     }

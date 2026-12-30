@@ -111,7 +111,7 @@ def test_the_doctor_names_local_models_the_gateway_does_not_list():
     report = "\n".join(rows)
     assert "0 model(s) listed" in report
     assert f"1 local model(s) answering but not listed on /v1/models: {QWEN}" in report
-    assert '"Expose local engines on /v1"' in report
+    assert '"Show models on this computer to other programs"' in report
     assert "loading:1b" not in report and "cli:claude" not in report
 
 

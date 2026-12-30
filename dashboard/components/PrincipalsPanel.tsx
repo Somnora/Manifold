@@ -96,9 +96,8 @@ export function PrincipalsPanel() {
 
       {authEnabled === false && (
         <p className="mt-3 rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-500">
-          API auth is off (no MANIFOLD_API_TOKEN configured), so named
-          tokens have nothing to authenticate against. In mock mode this is
-          normal.
+          Nobody needs a token here, because no MANIFOLD_API_TOKEN is set. Tokens
+          would change nothing. In the demo that is normal.
         </p>
       )}
 

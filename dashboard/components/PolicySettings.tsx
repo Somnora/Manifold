@@ -245,9 +245,8 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
       <section className="rounded-lg border border-zinc-200 bg-white p-4">
         <SectionHead title="Spending guardrails" note={saved ? "saved" : ""} />
         <p className="mt-1 text-xs text-zinc-500">
-          Hard limits every launch is checked against - yours, an agent&apos;s,
-          or Autopilot&apos;s. A launch over either limit is refused outright,
-          never queued. Blank uses the config.yaml default.
+          No launch can go over the first two: not yours, not an agent&apos;s, not
+          Autopilot&apos;s. An empty field stands for the default in config.yaml.
         </p>
 
         <div className="mt-3 flex flex-wrap gap-6">
@@ -274,12 +273,8 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
           />
         </div>
         <p className="mt-2 text-[11px] leading-relaxed text-zinc-400">
-          The first two are enforced: a launch that would breach either is
-          refused before any API call. The monthly budget is different in kind:
-          a cumulative wallet that Manifold reports and warns on but never
-          enforces, because it can only count instances Manifold itself started
-          and refusing work on a number we know is short would cost you a
-          launch without saving any money.
+          The monthly budget only warns you and never stops a launch. It counts the
+          machines that Manifold started, so your bill can be higher.
         </p>
         {prefs.guardrails.max_concurrent_instances > 4 && (
           <p className="mt-2 rounded border border-amber-300/40 bg-amber-50 px-2 py-1 text-[11px] text-amber-700">
@@ -296,8 +291,8 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
           note={saved ? "saved" : ""}
         />
         <p className="mt-1 text-xs text-zinc-500">
-          These pause the agent until you approve or deny. Everything else runs
-          freely inside your budget and concurrency guards.
+          It waits for your answer where you tick a box. Everything else it does
+          without asking, within the limits above.
         </p>
 
         <div className="mt-3 space-y-2.5">

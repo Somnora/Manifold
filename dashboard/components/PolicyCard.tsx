@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type PolicyDoc, type PolicyRules } from "@/lib/api";
+import { GuideLink } from "@/components/GuideLink";
 
 // The launch policy as ENFORCED right now (Phase 82). Deliberately
 // read-only: the policy changes by editing policy.yaml and restarting,
@@ -23,18 +24,19 @@ export function PolicyCard() {
       </h3>
       {!doc.active ? (
         <p className="mt-2 text-xs text-zinc-500">
-          No policy file. Every launch that the guardrails allow is allowed,
-          and no model server may run code from its model&apos;s repo. To
-          constrain instance types, regions, rates, or lifetimes per role, or
-          to permit such code, create a policy.yaml next to config.yaml; the
-          template in the repo documents every rule.
+          No rules. Every launch within the spending guardrails is allowed, and no
+          model server may run code that comes with its model. A file named
+          policy.yaml next to config.yaml can allow only some GPUs, regions, prices or
+          lifetimes, for everybody or for one role, and can permit such code.{" "}
+          <GuideLink guide="team-mode" at="the-policy-file-guardrails-you-review-like-code">
+            How to write it
+          </GuideLink>
         </p>
       ) : (
         <>
           <p className="mt-1 text-xs text-zinc-500">
-            Enforced from <span className="font-mono">{doc.source}</span>.
-            Changing it is an edit and a restart, so it stays a reviewed
-            commit, never a setting.
+            These rules stand in <span className="font-mono">{doc.source}</span>. To
+            change them, edit the file and restart Manifold.
           </p>
           <div className="mt-3 space-y-3">
             <RulesBlock
@@ -47,7 +49,7 @@ export function PolicyCard() {
             {Object.entries(doc.roles).map(([role, rules]) => (
               <RulesBlock
                 key={role}
-                label={`role ${role} (tightens the above)`}
+                label={`role ${role}, besides the rules above`}
                 rules={rules}
               />
             ))}

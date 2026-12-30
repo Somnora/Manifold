@@ -335,9 +335,9 @@ export default function AutopilotPage() {
             </div>
             <div className="flex items-center justify-between gap-4">
               <p className="text-xs text-zinc-400">
-                The agent can launch GPUs (your budget and concurrency guards
-                apply), run jobs, read logs, save outputs, and terminate
-                instances. Every step is audited.
+                It can launch GPU machines within your spending limits, run jobs, read
+                logs, save results and end machines. Every step is recorded under
+                Activity.
               </p>
               <button
                 type="submit"

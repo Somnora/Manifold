@@ -144,7 +144,7 @@ curl -X PATCH http://localhost:8000/gateway/aliases \
 
 `PATCH` changes the aliases it names and keeps the others; `"name": null`
 takes one away. `PUT` replaces the whole list. The same is under Settings,
-Gateway Aliases.
+Names for models.
 
 A target is a served model name, a `local:` engine, or `api:<name>` for a
 frontier API configured under `hub.api_brains`.

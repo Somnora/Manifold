@@ -1403,7 +1403,7 @@ export default function WorkbenchPage() {
                           </div>
                           <div className="text-zinc-400">
                             step {cp.step_index} ·{" "}
-                            {cp.files_changed?.length ?? 0} file(s)
+                            {cp.files_changed?.length ?? 0} {cp.files_changed?.length === 1 ? "file" : "files"}
                           </div>
                         </div>
                         <button

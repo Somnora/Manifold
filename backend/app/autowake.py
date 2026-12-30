@@ -447,7 +447,7 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
                       f"the model did not work, so requests no longer wake "
                       f"this alias. The last time {what.rstrip('.')}. When the "
                       f"cause is mended, save the alias again (Settings, "
-                      f"Gateway Aliases & Auto-Wake).")
+                      f"Names for models).")
         fields = _asleep(now_iso, refusal=(reason, code),
                          keep_launch=keep_launch)
         fields["failed_wakes"] = count

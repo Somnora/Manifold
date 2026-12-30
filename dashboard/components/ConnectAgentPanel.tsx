@@ -51,9 +51,8 @@ export function ConnectAgentPanel({
           </p>
         ) : (
           <p className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
-            No MCP call has ever reached this backend: Manifold may be open,
-            but no agent is connected to it. Run the command below in a
-            terminal, then start a new agent session.
+            No agent has used Manifold yet. Run the command below in a terminal, then
+            start a new agent session.
           </p>
         ))}
 

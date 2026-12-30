@@ -24886,3 +24886,23 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - A starting machine said "Booting on Lambda" for every cloud.
 - `readable.mjs` checks the titles, `harness-workbench.mjs` the columns and
   `silent-cloud.mjs` the cloud's name.
+
+## 2026-12-30 - Phase 482: Settings in plain words
+
+- Read every sentence of the Settings page as somebody who sees it for the first
+  time. The ones about limits, approvals, the default provider, API access and
+  the launch policy explained how it is built, not what it does for one.
+- **"Gateway Aliases & Auto-Wake" is "Names for models".** The word alias stays in
+  the API, the guides and the list of tabs, so that a search still finds it.
+- **The form for a name** had two fields whose only label was the example in them.
+  They have labels, what runs now is offered with one click, and the tick for paid
+  requests shows itself only when one of the models is a paid API. It is still
+  needed then, and the backend still refuses the name without it.
+- The switch for local models was called "Expose local engines on /v1" and stood
+  beside the heading. It says what it does now, and that a model can be used by
+  its full name without it.
+- The launch policy card spoke of "the template in the repo", which somebody with
+  the installed app does not have. It links to the guide, and that to the file.
+- The Workbench lists the session itself under Helpers only when it has some.
+- **Not chosen:** renaming "Spending guardrails". Six refusals name it, and it is
+  understood.

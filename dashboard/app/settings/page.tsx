@@ -18,6 +18,7 @@ import { LocalFoldersCard } from "@/components/LocalFolders";
 import { ModelKeys } from "@/components/ModelKeys";
 import { PolicyCard } from "@/components/PolicyCard";
 import { GuideLink } from "@/components/GuideLink";
+import { requestName, servesRequests } from "@/lib/approvalCard";
 import { PageTitle } from "@/components/PageTitle";
 import { PolicySettings } from "@/components/PolicySettings";
 import { PrincipalsPanel } from "@/components/PrincipalsPanel";
@@ -414,6 +415,11 @@ function GatewayAliasesCard() {
   const [aliasName, setAliasName] = useState("");
   const [targetsRaw, setTargetsRaw] = useState("");
   const [allowPaid, setAllowPaid] = useState(false);
+  const { data: brains } = usePolling(() => api.brains(), 10000);
+  const targets = targetsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+  // What can be asked right now, so that nobody has to type it.
+  const offered = [...new Set((brains ?? []).filter(servesRequests).map(requestName))]
+    .filter((model) => !targets.includes(model));
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -422,22 +428,18 @@ function GatewayAliasesCard() {
     e.preventDefault();
     if (!cfg) return;
     const name = aliasName.trim();
-    const targets = targetsRaw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
     if (!name || targets.length === 0) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
       await api.changeGatewayAliases({
-        aliases: { [name]: { targets, allow_paid: allowPaid } },
+        aliases: { [name]: { targets, allow_paid: allowPaid && targets.some((t) => t.startsWith("api:")) } },
       });
       setAliasName("");
       setTargetsRaw("");
       setAllowPaid(false);
-      setNotice(`Saved alias "${name}".`);
+      setNotice(`Saved the name "${name}".`);
       refreshAliases();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -508,7 +510,7 @@ function GatewayAliasesCard() {
     setNotice("");
     try {
       await api.deleteAutowakeAlias(name);
-      setNotice(`Deleted auto-wake alias "${name}".`);
+      setNotice(`Deleted the name "${name}".`);
       refreshAwake();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -522,26 +524,15 @@ function GatewayAliasesCard() {
 
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Gateway Aliases &amp; Auto-Wake
-        </h2>
-        {cfg && (
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600">
-            <input
-              type="checkbox"
-              checked={cfg.include_local_engines}
-              disabled={busy}
-              onChange={(e) => void toggleLocalEngines(e.target.checked)}
-            />
-            Expose local engines on /v1
-          </label>
-        )}
-      </div>
+      <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
+        Names for models
+      </h2>
       <p className="mt-1 text-xs text-zinc-500">
-        Route friendly names (e.g. <span className="font-mono">coder</span>,{" "}
-        <span className="font-mono">fast</span>) across GPU replicas, local
-        runners, or explicitly permitted frontier APIs.
+        Give a model a name of your own, such as{" "}
+        <span className="font-mono">coder</span>, and use that name in your editor or
+        agent. When you change the model later, you change it here and not in every
+        program.{" "}
+        <GuideLink guide="openai-proxy" at="aliases">More about names</GuideLink>
       </p>
 
       {(cfgErr || awakeErr) && (
@@ -551,11 +542,11 @@ function GatewayAliasesCard() {
       )}
 
       {cfg === null ? (
-        <p className="mt-3 text-xs text-zinc-400">Loading gateway aliases...</p>
+        <p className="mt-3 text-xs text-zinc-400">Loading the names...</p>
       ) : (
         <div className="mt-3 space-y-2">
           {aliasEntries.length === 0 ? (
-            <p className="text-xs text-zinc-400">No gateway aliases configured yet.</p>
+            <p className="text-xs text-zinc-400">No names yet.</p>
           ) : (
             aliasEntries.map(([name, entry]) => (
               <div
@@ -588,7 +579,7 @@ function GatewayAliasesCard() {
 
           {invalidEntries.map(([name, reason]) => (
             <p key={name} className="text-xs text-amber-700">
-              Invalid alias <span className="font-mono">{name}</span>: {reason}{" "}
+              The name <span className="font-mono">{name}</span> does not work: {reason}{" "}
               <button
                 type="button"
                 disabled={busy}
@@ -605,54 +596,102 @@ function GatewayAliasesCard() {
 
       <form onSubmit={addAlias} className="mt-3 space-y-2 border-t border-zinc-100 pt-3">
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <input
-            type="text"
-            value={aliasName}
-            onChange={(e) => setAliasName(e.target.value)}
-            placeholder="alias (e.g. coder)"
-            className="rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs"
-          />
-          <input
-            type="text"
-            value={targetsRaw}
-            onChange={(e) => setTargetsRaw(e.target.value)}
-            placeholder="targets (comma-separated)"
-            className="sm:col-span-2 rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs"
-          />
+          <label className="block text-xs font-medium text-zinc-600">
+            Name
+            <input
+              type="text"
+              value={aliasName}
+              onChange={(e) => setAliasName(e.target.value)}
+              placeholder="coder"
+              className="mt-1 block w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs font-normal"
+            />
+          </label>
+          <label className="block text-xs font-medium text-zinc-600 sm:col-span-2">
+            Models it stands for
+            <input
+              type="text"
+              value={targetsRaw}
+              onChange={(e) => setTargetsRaw(e.target.value)}
+              placeholder="Qwen/Qwen3-8B"
+              className="mt-1 block w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs font-normal"
+            />
+          </label>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        {offered.length > 0 && (
+          <p className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
+            Running now:
+            {offered.map((model) => (
+              <button
+                key={model}
+                type="button"
+                onClick={() => setTargetsRaw([...targets, model].join(", "))}
+                className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-zinc-700 hover:border-zinc-400"
+              >
+                + {model}
+              </button>
+            ))}
+          </p>
+        )}
+        <p className="text-[11px] text-zinc-400">
+          Several models, with commas between them, are tried in this order: the next one
+          answers when the one before it cannot.
+        </p>
+        {targets.some((t) => t.startsWith("api:")) && (
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600">
             <input
               type="checkbox"
               checked={allowPaid}
               onChange={(e) => setAllowPaid(e.target.checked)}
             />
-            Allow paid frontier API fallback
+            This name may send requests to a company that bills you for each one
           </label>
-          <button
-            type="submit"
-            disabled={busy || !aliasName.trim() || !targetsRaw.trim()}
-            className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-          >
-            Save alias
-          </button>
-        </div>
+        )}
+        <button
+          type="submit"
+          disabled={busy || !aliasName.trim() || targets.length === 0}
+          className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+        >
+          Save name
+        </button>
       </form>
+
+      {cfg && (
+        <label className="mt-4 flex cursor-pointer items-start gap-2 border-t border-zinc-200 pt-3 text-xs text-zinc-600">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={cfg.include_local_engines}
+            disabled={busy}
+            onChange={(e) => void toggleLocalEngines(e.target.checked)}
+          />
+          <span>
+            Show models on this computer to other programs
+            <span className="block text-[11px] text-zinc-400">
+              They are then in the list that Manifold gives a program. By their full name,
+              such as local:ollama/qwen3:8b, they can be used either way.
+            </span>
+          </span>
+        </label>
+      )}
 
       {awake && (
         <div className="mt-4 border-t border-zinc-200 pt-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-              Auto-Wake GPU Aliases
+              Names that start a GPU machine
             </h3>
             <Badge
-              label={awake.enabled ? "enabled" : "disabled in config.yaml"}
+              label={awake.enabled ? "on" : "off in config.yaml"}
               tone={awake.enabled ? "green" : "zinc"}
             />
           </div>
           {awake.aliases.length === 0 ? (
             <p className="mt-1.5 text-xs text-zinc-400">
-              No auto-wake aliases defined.
+              None. The first request for such a name starts the machine that its model
+              runs on, and it ends when nobody uses it.{" "}
+              <GuideLink guide="openai-proxy" at="autowake-a-model-that-starts-its-own-gpu">
+                How to set one up
+              </GuideLink>
             </p>
           ) : (
             <div className="mt-2 space-y-1.5">

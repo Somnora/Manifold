@@ -387,7 +387,7 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
     if broken is not None:
         raise RouteError(
             503, f"Alias '{requested}' is configured but cannot be used: "
-                 f"{broken} Fix it in Manifold under Settings, Gateway Aliases, "
+                 f"{broken} Fix it in Manifold under Settings, Names for models, "
                  f"or with PATCH /gateway/aliases.",
             "alias_misconfigured", "api_error")
     alias = (config.get("aliases") or {}).get(requested)      # rule 3

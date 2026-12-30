@@ -166,15 +166,17 @@ export function SwarmTree({
           </>
         )}
       </p>
-      <SwarmNodeCard
-        node={swarm.tree}
-        busyId={busyId}
-        result={result}
-        onSelect={onSelect}
-        onMerge={merge}
-        onCancel={cancel}
-        onDeleteCopy={deleteCopy}
-      />
+      {helpers > 0 && (
+        <SwarmNodeCard
+          node={swarm.tree}
+          busyId={busyId}
+          result={result}
+          onSelect={onSelect}
+          onMerge={merge}
+          onCancel={cancel}
+          onDeleteCopy={deleteCopy}
+        />
+      )}
     </div>
   );
 }
