@@ -104,10 +104,10 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await visit(page, `${base}/workbench/?token=${token}`, "/harness/sessions");
   await page.getByTestId("new-workbench-session-btn").click();
   const form = page.getByRole("dialog");
-  await form.getByLabel("Model Ref / Alias").fill(`local:e2e/${MODEL}`);
-  await form.getByRole("combobox", { name: /^Workspace/ }).selectOption("local");
+  await form.getByLabel("Model", { exact: true }).fill(`local:e2e/${MODEL}`);
+  await form.getByLabel("Where it works").selectOption("local");
   await form.getByLabel("Folder on this machine").fill(repo);
-  await form.getByLabel("First Prompt (optional)").fill("Fix the bug in calc.py");
+  await form.getByLabel("What should it do? (optional)").fill("Fix the bug in calc.py");
 
   // Where commands run: Docker is offered once it is there, and picking this
   // computer instead is what this session gets.
@@ -129,7 +129,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await form.getByText("Agents may not work in this folder yet.").waitFor();
   ok(squash(await form.innerText()).includes("Agents working there can read every file"),
      "the form says what allowing a folder means");
-  await form.getByRole("button", { name: "Create Session" }).click();
+  await form.getByRole("button", { name: "Start session" }).click();
   await form.getByText("Local workspaces are off: allow a folder in Settings").waitFor();
   ok((await call("GET", "/harness/sessions")).body.sessions.length === 0,
      "no session starts in a folder nobody allowed");
@@ -140,7 +140,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   await form.getByText("Agents may not work in this folder yet.").waitFor({ state: "detached" });
   await form.getByRole("button", { name: repo, exact: true }).waitFor();
   await shot("2-allowed");
-  await form.getByRole("button", { name: "Create Session" }).click();
+  await form.getByRole("button", { name: "Start session" }).click();
   await form.waitFor({ state: "detached" });
 
   // 3. The agent reads and edits by itself, and asks before the command.
@@ -322,7 +322,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
      "the form remembers this computer was picked");
   await inDocker.check();
   await image.fill("node:22 --privileged");
-  await form.getByRole("button", { name: "Create Session" }).click();
+  await form.getByRole("button", { name: "Start session" }).click();
   await form.getByText("is not a Docker image name").waitFor();
   await image.fill("node:22");
   // The form at its tallest, in a window shorter than it: all of it can be
@@ -339,7 +339,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
      "in a short window the whole form can be scrolled to", JSON.stringify({ up, down }));
   await page.setViewportSize({ width: 1500, height: 950 });
   await shot("9-docker");
-  await form.getByRole("button", { name: "Create Session" }).click();
+  await form.getByRole("button", { name: "Start session" }).click();
   await form.waitFor({ state: "detached" });
   await page.getByText(/sandbox: docker \(node:22\)/).waitFor();
   ok(true, "the session says which image its commands run in");
@@ -378,15 +378,15 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
 
   await visit(page, `${base}/workbench/?token=${token}`, "/harness/sessions");
   await page.getByTestId("new-workbench-session-btn").click();
-  await form.getByLabel("Model Ref / Alias").fill(`local:e2e/${MODEL}`);
-  await form.getByRole("combobox", { name: /^Workspace/ }).selectOption("none");
-  await form.getByLabel("First Prompt (optional)").fill("Look it up");
+  await form.getByLabel("Model", { exact: true }).fill(`local:e2e/${MODEL}`);
+  await form.getByLabel("Where it works").selectOption("none");
+  await form.getByLabel("What should it do? (optional)").fill("Look it up");
   await form.getByRole("checkbox", { name: /^notes/ }).check();
   ok(await form.getByRole("checkbox", { name: /^broken/ }).isDisabled() &&
      await form.getByText("asks before every tool except search").count() === 1,
      "the form offers the servers, and says which cannot be used");
   await shot("10-mcp-form");
-  await form.getByRole("button", { name: "Create Session" }).click();
+  await form.getByRole("button", { name: "Start session" }).click();
   await form.waitFor({ state: "detached" });
   await page.getByText("The notes say it all.").first().waitFor();
   const [asked] = (await call("GET", "/harness/sessions")).body.sessions;

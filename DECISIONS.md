@@ -24570,3 +24570,21 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   does, and it says what became of the files instead of printing the backend's answer as JSON.
 - No test had run `--remote`, `/model <name>`, `/swarm` or `/swarm <goal>` against the real routes. The other three work;
   what they print is in plain words, as on the pages (Phase 463).
+
+## 2026-12-29 - Phase 468: the Workbench says how to begin
+
+- **What:** with no session open, the Workbench says what an agent does, and
+  without a model the three ways to get one, the free one first
+  (`NoModelYet.tsx`, the same in the form). The panel at the right is there only
+  with a session: it showed three headings with a dash each. The form for a new
+  session asks four things: the model, where it works, on which machine or in
+  which folder, and what to do. Limits, name, deeper model and helpers are under
+  "More options", which says how many are set. A model that a company bills says
+  so there.
+- **Two faults in that form:** the field for a folder on a GPU machine proposed
+  `/workspace`, which every backend refuses (Phase 467 had the same in the
+  terminal). And the last folder of this computer was filled in for a GPU
+  machine, where it is refused as well: each kind has a folder of its own now.
+- **Not chosen:** hiding the MCP servers in the fold. They are listed only where
+  somebody has set some up, and then they are wanted. Leaving the form out when
+  no model runs: a session may name an alias whose model wakes when it is asked.

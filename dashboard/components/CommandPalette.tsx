@@ -67,7 +67,7 @@ export function CommandPaletteButton() {
       },
       {
         id: "act-new-session",
-        label: "New Agent Workbench Session",
+        label: "New agent session",
         detail: "Let a model work on code, with checkpoints to go back to",
         group: "Actions",
         keywords: "harness code chat agent workbench session",

@@ -5,7 +5,7 @@ import { usePolling } from "@/lib/usePolling";
 // What an agent session can run on right now: the models that are served, then
 // the aliases that have something to answer with. An alias is the only way to a
 // paid API.
-export type SessionModel = { name: string; label: string; alias: boolean };
+export type SessionModel = { name: string; label: string; alias: boolean; paid: boolean };
 
 // `models` null: not known, which is not "none".
 export function useSessionModels(): { models: SessionModel[] | null; error: string | null } {
@@ -16,6 +16,7 @@ export function useSessionModels(): { models: SessionModel[] | null; error: stri
     name: requestName(b),
     label: b.label,
     alias: false,
+    paid: false,
   }));
   // The first one is filled in: what can use a paid API stands last.
   const paid = (name: string) =>
@@ -26,6 +27,7 @@ export function useSessionModels(): { models: SessionModel[] | null; error: stri
       name,
       label: `${name} (${gateway?.aliases[name]?.targets.join(", ") ?? "alias"})`,
       alias: true,
+      paid: paid(name),
     }));
   // Without the aliases an empty list is not known to be all.
   if (!served.length && !gateway) return { models: null, error };
