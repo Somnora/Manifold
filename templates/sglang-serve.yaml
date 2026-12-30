@@ -127,40 +127,40 @@ command: >
 parameters:
   - name: model_id
     type: string
-    description: HuggingFace model id to serve (e.g. Qwen/Qwen2.5-7B-Instruct), or a local path like /data/models/merged for a model produced by lora-merge
+    description: A model on Hugging Face (e.g. Qwen/Qwen2.5-7B-Instruct), or a folder on the filesystem as /data/models/<name>, such as lora-merge writes
   - name: max_context
     type: integer
     default: 32768
-    description: Maximum context length in tokens (32768 for agent work, matching vllm-serve; POST /models/plan computes what fits)
+    description: How many tokens a conversation can have, question and answer together. 32768 suits agents.
   - name: port
     type: integer
     default: 8080
-    description: Container port for the API server (only the machine itself can reach it)
+    description: Port of the server. Only the machine itself can reach it, and Manifold through it.
   - name: tensor_parallel
     type: integer
     min: 1
     default: 1
-    description: Shard the model across this many GPUs (set to 8 on one 8-GPU node for big MoE models)
+    description: Split the model over this many GPUs of the machine (8 on a machine with 8, for a very large model)
   - name: lora_paths
     type: string
     default: ""
-    description: Optional LoRA adapter paths for multi-LoRA serving (space or comma-separated name=path pairs, e.g. coder=/data/outputs/distill-v1).
+    description: Adapters to load at the start, as name=path with a space or a comma between them (e.g. coder=/data/outputs/distill-v1)
   - name: mem_fraction_static
     type: number
     default: 0.88
-    description: GPU memory fraction reserved for static model weights and KV cache / RadixAttention prefix caching.
+    description: How much of the GPU's memory the model and the conversations may take (0.88 = 88 percent)
   - name: enable_lora
     type: boolean
     default: false
-    description: Enable dynamic multi-LoRA serving. With no lora_paths, adapters of any supported target module up to max_lora_rank can be loaded later (--lora-target-modules all).
+    description: Load LoRA adapters beside the model, several variants of it on one server. Also later, up to max_lora_rank.
   - name: max_loras
     type: integer
     default: 4
-    description: Maximum number of LoRA adapters to serve concurrently.
+    description: How many adapters can answer at the same time
   - name: max_lora_rank
     type: integer
     default: 64
-    description: Maximum rank for LoRA adapters.
+    description: The largest rank an adapter can have
 
   # Phase 115: parity with vllm-serve. SGLang's parser names differ from
   # vLLM's (qwen where vLLM says hermes, deepseekv3, deepseek-r1, ...);
@@ -170,23 +170,23 @@ parameters:
   - name: tool_call_parser
     type: string
     default: ""
-    description: SGLang tool-call parser (qwen, qwen3_coder, llama3, mistral, deepseekv3, kimi_k2, glm, gpt-oss, ...). Empty = no tool calling.
+    description: How this model writes a tool call, for agents (qwen, qwen3_coder, llama3, mistral, deepseekv3, kimi_k2, glm, gpt-oss, ...). Empty = no tool calls.
   - name: reasoning_parser
     type: string
     default: ""
-    description: SGLang reasoning parser (qwen3, deepseek-r1, glm45, gpt-oss, ...). Empty = off.
+    description: Keeps the model's thinking apart from its answer (qwen3, deepseek-r1, glm45, gpt-oss, ...). Empty = off.
   - name: served_model_name
     type: string
     default: ""
-    description: Name the API reports in /v1/models (empty = the model path).
+    description: The name to ask this model by (empty = the model's own)
   - name: kv_cache_dtype
     type: string
     default: auto
-    description: KV cache dtype (auto, fp8_e4m3, fp8_e5m2). fp8 halves KV memory on Hopper/Ada/Blackwell.
+    description: How exactly the conversation is kept in GPU memory. auto = as the model; fp8 (fp8_e4m3, fp8_e5m2) needs half as much, on Hopper, Ada and Blackwell GPUs.
   - name: extra_args
     type: string
     default: ""
-    description: Extra SGLang tuning flags from the allowlist, space-separated. Flags outside it are refused at enqueue.
+    description: More options for SGLang with spaces between them. Only those on this template's list are taken.
     arg_allowlist:
       - --max-running-requests
       - --max-total-tokens
@@ -210,11 +210,11 @@ parameters:
   - name: revision
     type: string
     default: ""
-    description: HuggingFace commit (or branch/tag) to serve. Empty = the repo's main at download time.
+    description: A commit, branch or tag of the model on Hugging Face. Empty = the newest.
   - name: allow_remote_code
     type: boolean
     default: false
-    description: Pass --trust-remote-code. Refused unless policy.yaml permits it (see vllm-serve).
+    description: Run Python code that comes with the model (--trust-remote-code). Refused unless policy.yaml allows it.
 
 volumes:
   # HuggingFace cache on persistent storage: models survive the instance.

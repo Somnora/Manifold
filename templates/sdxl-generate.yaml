@@ -41,11 +41,11 @@ parameters:
     type: integer
     min: 1
     default: 30
-    description: Inference steps (quality vs speed)
+    description: More steps, a better picture and a longer wait
   - name: run_name
     type: string
     default: sdxl
-    description: Filename prefix for the outputs. The numbers go on after the pictures that are there.
+    description: What the files' names begin with. The numbers go on after the pictures that are there.
 
 volumes:
   - host: "{persistent}/outputs/images"

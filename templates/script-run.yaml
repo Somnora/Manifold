@@ -35,15 +35,15 @@ command: >
 parameters:
   - name: script
     type: string
-    description: Script under <filesystem>/scripts (e.g. scrape.py or project/train.py). It runs in /data
+    description: A script in <filesystem>/scripts (e.g. scrape.py or project/train.py). It runs in /data, which is the filesystem.
   - name: args
     type: string
     default: ""
-    description: Arguments, passed to the script as a single string (argv[1])
+    description: What the script gets, all of it as one text (sys.argv[1])
   - name: env_file
     type: string
     default: ""
-    description: Optional .env on the filesystem (e.g. research/.env), sourced for API keys
+    description: A file with keys on the filesystem (e.g. research/.env). The script finds them as environment variables.
 
 env:
   RUNNER: |

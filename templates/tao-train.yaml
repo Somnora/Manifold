@@ -41,11 +41,11 @@ parameters:
     description: TAO task, such as dino, rtdetr, grounding_dino, segformer, mask2former or classification_pyt
   - name: spec_file
     type: string
-    description: Experiment spec path, relative to <filesystem>/specs
+    description: The experiment's settings, a file in <filesystem>/specs
   - name: results_dir
     type: string
     default: tao-results
-    description: Results directory name, created under <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
+    description: Folder for the result, made in <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
 
 needs_files:
   - "{persistent}/specs/{{spec_file}}"

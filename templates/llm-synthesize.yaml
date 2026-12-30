@@ -60,46 +60,46 @@ command: >
 parameters:
   - name: input_path
     type: string
-    description: Input file on the persistent filesystem (relative, .jsonl or .csv)
+    description: The file to work through, .jsonl or .csv, as a path on the filesystem (e.g. datasets/reviews.csv)
   - name: instruction
     type: string
-    description: What to extract/synthesize from each record (the system prompt)
+    description: What the model is to do with each row (the system prompt)
   - name: output_name
     type: string
     default: synthesized
-    description: Output name; results land at <filesystem>/synthesized/<name>.jsonl
+    description: The answers are written to <filesystem>/synthesized/<name>.jsonl
   - name: port
     type: integer
     default: 8080
-    description: Loopback port of the vllm-serve job on this machine (ignored when teacher_base_url is set)
+    description: Port of the model server on this machine, a vllm-serve job (not used when teacher_base_url is set)
   - name: limit
     type: integer
     min: 0
     default: 0
-    description: Max records to process (0 = all). Use a small number to test.
+    description: Work through only the first so many rows (0 = all). A small number is a quick test.
   - name: output_format
     type: string
     choices: [records, alpaca]
     default: records
-    description: records = {record, synthesis} rows; alpaca = {instruction, input, output} rows, with the same as a chat in messages, that axolotl-finetune trains on directly (distillation)
+    description: alpaca = {instruction, input, output} rows, with the same as a chat in messages; axolotl-finetune trains on them as they are. records = {record, synthesis} rows, for other uses.
   - name: teacher_base_url
     type: string
     default: ""
-    description: OpenAI-compatible base URL of the teacher (e.g. https://api.example.com/v1). Empty = the model served on this machine. Must carry no credentials.
+    description: Address of another teacher, any OpenAI-compatible API (e.g. https://api.example.com/v1). Empty = the model on this machine. Never put a key into it, that goes into env_file.
   - name: teacher_model
     type: string
     default: ""
-    description: Teacher model id. Empty = auto-discover the one model this machine is serving.
+    description: Name of the teacher model. Empty = the one that this machine serves.
   - name: holdout_pct
     type: integer
     min: 0
     max: 50
     default: 0
-    description: Percent of generated rows (0 to 50) held back into eval-<output_name>.jsonl for llm-eval, so the scorecard never grades on training data. 0 = no holdout.
+    description: Percent of the rows (0 to 50) that are not trained on but kept in eval-<output_name>.jsonl, so that llm-eval can test the student on something new. 0 = none.
   - name: env_file
     type: string
     default: ""
-    description: Optional .env on the filesystem (e.g. research/.env), sourced for the teacher API key. Set MANIFOLD_TEACHER_API_KEY (or OPENAI_API_KEY) in it.
+    description: A file with keys on the filesystem (e.g. research/.env). The teacher's is MANIFOLD_TEACHER_API_KEY in it, or OPENAI_API_KEY.
 
 needs_files:
   - "{persistent}/{{input_path}}"

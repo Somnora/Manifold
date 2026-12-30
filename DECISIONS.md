@@ -25945,3 +25945,18 @@ rename the ones after it.
 **Why:** One machine was "manifold-a9ee8bdacbe7" on its card and in the list of
 a job's form, and "gpu_1x_a10" in the bell. Neither can be said aloud, and with
 two machines nobody could tell which one the bell meant.
+
+## 2026-12-30 - Phase 540: the help below a job's fields is written for the person who fills it in
+
+**Decided:** The descriptions of the bundled jobs' fields say what to put in,
+with an example, and where the result will be. They name an option of the engine
+only where somebody may look for it. A test refuses "loopback", "credentials",
+phase numbers and the like in them. The templates for a workspace keep their
+terms, because Manifold fills those fields in.
+
+**Alternatives:** A second text for the page beside the one for agents: two
+texts about one field drift apart, and an agent reads plain words as well.
+
+**Why:** "Loopback port of the vllm-serve job", "Must carry no credentials" and
+"32768 suits agent work (Phase 115)" stood below the fields that somebody sees
+at the first job.

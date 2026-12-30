@@ -53,37 +53,37 @@ command: >
 parameters:
   - name: input_name
     type: string
-    description: Synthesized file to score, a filename under <filesystem>/synthesized (e.g. distill-train.jsonl)
+    description: The file to score, in <filesystem>/synthesized (e.g. distill-train.jsonl)
   - name: criteria
     type: string
-    description: What a good pair looks like; the judge scores each pair 1 to 10 against this
+    description: What a good answer looks like. The judge gives each row 1 to 10 for it.
   - name: threshold
     type: integer
     min: 1
     max: 10
     default: 7
-    description: Minimum score to keep a row (1 to 10)
+    description: Rows with a lower score than this are left out (1 to 10)
   - name: port
     type: integer
     default: 8080
-    description: Loopback port of the vllm-serve job on this machine (ignored when judge_base_url is set)
+    description: Port of the model server on this machine, a vllm-serve job (not used when judge_base_url is set)
   - name: limit
     type: integer
     min: 0
     default: 0
-    description: Max rows to score (0 = all). Use a small number to test.
+    description: Score only the first so many rows (0 = all). A small number is a quick test.
   - name: judge_base_url
     type: string
     default: ""
-    description: OpenAI-compatible base URL of the judge (e.g. https://api.example.com/v1). Empty = the model served on this machine. Must carry no credentials.
+    description: Address of another judge, any OpenAI-compatible API (e.g. https://api.example.com/v1). Empty = the model on this machine. Never put a key into it, that goes into env_file.
   - name: judge_model
     type: string
     default: ""
-    description: Judge model id. Empty = auto-discover the one model this machine is serving.
+    description: Name of the model that judges. Empty = the one that this machine serves.
   - name: env_file
     type: string
     default: ""
-    description: Optional .env on the filesystem (e.g. research/.env), sourced for the judge API key. Set MANIFOLD_JUDGE_API_KEY (or OPENAI_API_KEY) in it.
+    description: A file with keys on the filesystem (e.g. research/.env). The judge's is MANIFOLD_JUDGE_API_KEY in it, or OPENAI_API_KEY.
 
 needs_files:
   - "{persistent}/synthesized/{{input_name}}"

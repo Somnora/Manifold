@@ -31,3 +31,15 @@ def test_every_title_of_a_field_is_for_one_that_a_job_has():
     fields = {p["name"] for t in _templates() for p in t.get("parameters") or []}
     titled = _names("FIELDS")
     assert titled and set(titled) <= fields
+
+
+def test_the_fields_say_in_plain_words_what_they_want():
+    """Phase 540: "Loopback port of the vllm-serve job", "Must carry no
+    credentials" and "agent work (Phase 115)" stood below the fields. The
+    templates for a workspace keep their terms: Manifold fills those in."""
+    jargon = re.compile(r"Phase \d|[Ll]oopback|credentials|auto-discover|enqueue|"
+                        r"persistent|\bN steps|Max |dialled|[Ss]hard ")
+    assert [f"{t['name']}: {p['name']}: {p['description']}"
+            for t in _templates() if t.get("network") != "mesh"
+            for p in t.get("parameters") or []
+            if jargon.search(p["description"])] == []

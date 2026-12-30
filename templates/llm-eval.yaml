@@ -53,27 +53,27 @@ command: >
 parameters:
   - name: eval_name
     type: string
-    description: Held-out file to grade on, a filename under <filesystem>/synthesized (e.g. eval-distill.jsonl, written by llm-synthesize with holdout_pct > 0)
+    description: The questions to grade on, a file in <filesystem>/synthesized. llm-synthesize writes one (e.g. eval-distill.jsonl) when its holdout_pct is above 0.
   - name: student_path
     type: string
-    description: Merged student model directory name under <filesystem>/models (the lora-merge output_name)
+    description: The trained model, a folder in <filesystem>/models (the output_name of lora-merge)
   - name: output_name
     type: string
     default: scorecard
-    description: Scorecard name; the JSON lands at <filesystem>/outputs/<name>.json
+    description: The scores are written to <filesystem>/outputs/<name>.json
   - name: instruction
     type: string
     default: ""
-    description: Task text for records-shaped rows. Alpaca rows carry their own instruction and ignore this.
+    description: What was asked of each row, for a file in the records format. Rows in the alpaca format carry their own.
   - name: port
     type: integer
     default: 8080
-    description: Loopback port of a vllm-serve job on this machine (ignored when the judge and teacher URLs are set)
+    description: Port of the model server on this machine, a vllm-serve job (not used when the judge and the teacher have addresses of their own)
   - name: limit
     type: integer
     min: 0
     default: 0
-    description: Max held-out items to grade (0 = all). Use a small number to test.
+    description: Grade only the first so many questions (0 = all). A small number is a quick test.
   - name: max_new_tokens
     type: integer
     min: 0
@@ -87,23 +87,23 @@ parameters:
   - name: judge_base_url
     type: string
     default: ""
-    description: OpenAI-compatible base URL of the judge. Empty = the model served on this machine. Must carry no credentials.
+    description: Address of another judge, any OpenAI-compatible API (e.g. https://api.example.com/v1). Empty = the model on this machine. Never put a key into it, that goes into env_file.
   - name: judge_model
     type: string
     default: ""
-    description: Judge model id. Empty = auto-discover the one model this machine is serving.
+    description: Name of the model that judges. Empty = the one that this machine serves.
   - name: teacher_base_url
     type: string
     default: ""
-    description: OpenAI-compatible base URL of the teacher, only dialled for items whose held-out row has no stored teacher answer. Must carry no credentials.
+    description: Address of the teacher, any OpenAI-compatible API. It is asked only for questions that have no answer of the teacher in the file. Never put a key into it, that goes into env_file.
   - name: teacher_model
     type: string
     default: ""
-    description: Teacher model id, only used when a teacher answer has to be dialled
+    description: Name of the teacher model, for the same questions
   - name: env_file
     type: string
     default: ""
-    description: Optional .env on the filesystem (e.g. research/.env), sourced for the judge and teacher API keys. Set MANIFOLD_JUDGE_API_KEY / MANIFOLD_TEACHER_API_KEY (or OPENAI_API_KEY) in it.
+    description: A file with keys on the filesystem (e.g. research/.env). The judge's is MANIFOLD_JUDGE_API_KEY in it, the teacher's MANIFOLD_TEACHER_API_KEY, or OPENAI_API_KEY for both.
 
 needs_files:
   - "{persistent}/synthesized/{{eval_name}}"

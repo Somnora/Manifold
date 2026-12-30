@@ -44,17 +44,17 @@ parameters:
   - name: run_name
     type: string
     default: nanogpt-run
-    description: Output directory name, created under <filesystem>/outputs. An earlier model there is kept under another name.
+    description: Folder for the result, made in <filesystem>/outputs. An earlier model there is kept under another name.
   - name: max_iters
     type: integer
     min: 1
     default: 2000
-    description: Training iterations (2000 makes coherent-ish Shakespeare in minutes)
+    description: How long to train. After 2000 steps, some minutes, it writes something like Shakespeare.
   - name: eval_interval
     type: integer
     min: 1
     default: 500
-    description: Evaluate and checkpoint every N iterations (at least once, at the end)
+    description: Test and save after every so many steps (at least once, at the end)
 
 volumes:
   - host: "{persistent}/outputs"

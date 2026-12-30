@@ -21,15 +21,15 @@ command: >
 parameters:
   - name: adapter_dir
     type: string
-    description: LoRA adapter directory name under <filesystem>/outputs (the axolotl-finetune output_dir, e.g. distill-v1)
+    description: The folder in <filesystem>/outputs that the training wrote (the output_dir of axolotl-finetune, e.g. distill-v1)
   - name: output_name
     type: string
     default: merged
-    description: Name for the merged model, created under <filesystem>/models
+    description: Name for the finished model, a folder in <filesystem>/models
   - name: base_model
     type: string
     default: ""
-    description: Optional base model override (HF id or local path). Empty = read base_model_name_or_path from the adapter's adapter_config.json
+    description: The model that was trained further, a Hugging Face name or a folder. Empty = as the training noted it (adapter_config.json).
 
 needs_files:
   - "{persistent}/outputs/{{adapter_dir}}/"

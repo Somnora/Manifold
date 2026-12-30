@@ -26,26 +26,26 @@ command: >
 parameters:
   - name: dataset
     type: string
-    description: Dataset directory name under <filesystem>/datasets (LeRobot format)
+    description: The recordings, a folder in <filesystem>/datasets in the LeRobot format
   - name: run_name
     type: string
     default: smolvla-run
-    description: Output directory name, created under <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
+    description: Folder for the result, made in <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
   - name: steps
     type: integer
     min: 1
     default: 20000
-    description: Fine-tune steps (20k is the documented SmolVLA baseline)
+    description: How long to train. 20000 is what SmolVLA's own guide takes.
   - name: batch_size
     type: integer
     min: 1
     default: 4
-    description: Batch size (4 keeps the 450M base within an A10)
+    description: Examples learned from at once. 4 fits an A10.
   - name: save_freq
     type: integer
     min: 1
     default: 5000
-    description: Checkpoint every N steps
+    description: Save after every so many steps. No more than these are lost when the machine ends.
 
 needs_files:
   - "{persistent}/datasets/{{dataset}}/"

@@ -128,52 +128,52 @@ command: >
 parameters:
   - name: model_id
     type: string
-    description: HuggingFace model id to serve (e.g. Qwen/Qwen2.5-7B-Instruct), or a local path like /data/models/merged for a model produced by lora-merge
+    description: A model on Hugging Face (e.g. Qwen/Qwen2.5-7B-Instruct), or a folder on the filesystem as /data/models/<name>, such as lora-merge writes
   - name: max_context
     type: integer
     default: 32768
-    description: Maximum context length in tokens. 32768 suits agent work (Phase 115). When one conversation of that length has no room beside the model, the server starts with -1, as many as the model reads and the GPU memory holds.
+    description: How many tokens a conversation can have, question and answer together. 32768 suits agents. When the GPU has no room for that beside the model, the server takes as many as fit.
   - name: port
     type: integer
     default: 8080
-    description: Container port for the API server (only the machine itself can reach it)
+    description: Port of the server. Only the machine itself can reach it, and Manifold through it.
   - name: tensor_parallel
     type: integer
     min: 1
     default: 1
-    description: Shard the model across this many GPUs (set to 8 on one 8-GPU node for big MoE models)
+    description: Split the model over this many GPUs of the machine (8 on a machine with 8, for a very large model)
   - name: tool_call_parser
     type: string
     default: hermes
-    description: Tool-call format parser, needed for structured output / agent frameworks. hermes fits Qwen3 and Hermes models; almost every other family has a parser of its own, and a wrong one leaves the calls in the text.
+    description: How this model writes a tool call, for agents. hermes is right for Qwen3 and Hermes; almost every other family has its own, and with a wrong one the calls stay in the text.
   - name: enable_lora
     type: boolean
     default: false
-    description: Enable multi-LoRA serving to dynamically serve multiple subagent adapter personas on top of a single base model.
+    description: Load LoRA adapters beside the model, several variants of it on one server
   - name: max_loras
     type: integer
     default: 4
-    description: Maximum number of LoRA adapters to serve concurrently when enable_lora is true.
+    description: How many adapters can answer at the same time (with enable_lora)
   - name: max_cpu_loras
     type: integer
     default: 8
-    description: Maximum number of LoRA adapters to cache in CPU memory when enable_lora is true (at least max_loras, or that many are cached).
+    description: How many adapters stay ready in the machine's memory (with enable_lora; at least max_loras count)
   - name: lora_modules
     type: string
     default: ""
-    description: Optional pre-loaded LoRA adapters (space or comma-separated name=path pairs, e.g. coder=/data/outputs/distill-v1).
+    description: Adapters to load at the start, as name=path with a space or a comma between them (e.g. coder=/data/outputs/distill-v1)
   - name: max_lora_rank
     type: integer
     default: 64
-    description: Maximum rank for LoRA adapters. vLLM knows 1, 8, 16, 32, 64, 128, 256, 320 and 512; for another one it gets the next of them.
+    description: The largest rank an adapter can have. vLLM knows 1, 8, 16, 32, 64, 128, 256, 320 and 512, and takes the next of them for another number.
   - name: speculative_model
     type: string
     default: ""
-    description: Optional draft model ID or local path for speculative decoding to accelerate token generation.
+    description: A small model of the same family that drafts the answer, which can make it faster (speculative decoding). A name on Hugging Face or a folder.
   - name: num_speculative_tokens
     type: integer
     default: 5
-    description: Number of speculative tokens to sample per draft step when speculative_model is set (sent as --speculative-config; the old --speculative-model flag is gone from current vLLM).
+    description: How many tokens it drafts at a time (sent as --speculative-config)
   # Phase 96. One inexpressible flag (--max-num-seqs on a 40GB A100) forced a
   # hand-rolled server that cost proxy routing, activity visibility, log
   # streaming, and restart supervision in one move. The allowlist matters more
@@ -185,7 +185,7 @@ parameters:
   - name: extra_args
     type: string
     default: ""
-    description: Extra vLLM tuning flags from the allowlist, space-separated, e.g. "--max-num-seqs 8 --gpu-memory-utilization 0.90". Flags outside the allowlist are refused at enqueue.
+    description: More options for vLLM with spaces between them, e.g. "--max-num-seqs 8 --gpu-memory-utilization 0.90". Only those on this template's list are taken.
     arg_allowlist:
       - --enable-chunked-prefill
       - --block-size
@@ -207,33 +207,33 @@ parameters:
   - name: reasoning_parser
     type: string
     default: ""
-    description: Split a reasoning model's thinking into reasoning_content (qwen3, deepseek_r1, glm45, openai_gptoss, ...). Empty = off.
+    description: Keeps the model's thinking apart from its answer (qwen3, deepseek_r1, glm45, openai_gptoss, ...). Empty = off.
   - name: enable_prefix_caching
     type: boolean
     default: true
-    description: Reuse the KV cache of shared prompt prefixes (agent system prompts, tool transcripts). false passes --no-enable-prefix-caching.
+    description: Do not read the same beginning twice, such as an agent's instructions. false passes --no-enable-prefix-caching.
   - name: kv_cache_dtype
     type: string
     default: auto
-    description: KV cache dtype. auto = the model dtype; fp8 halves the KV memory on Hopper/Ada/Blackwell.
+    description: How exactly the conversation is kept in GPU memory. auto = as the model; fp8 needs half as much, on Hopper, Ada and Blackwell GPUs.
   - name: served_model_name
     type: string
     default: ""
-    description: Name the API reports in /v1/models (empty = the model id or path).
+    description: The name to ask this model by (empty = the model's own)
   - name: data_parallel
     type: integer
     default: 1
-    description: Independent replicas of the model on one box (each spans tensor_parallel GPUs).
+    description: How many copies of the model run beside each other, each on tensor_parallel GPUs
   - name: enable_expert_parallel
     type: boolean
     default: false
-    description: Shard a mixture-of-experts model's experts across GPUs instead of splitting each expert (DeepSeek-style MoE on several GPUs).
+    description: Put whole experts on the GPUs instead of a part of each, for a mixture-of-experts model such as DeepSeek on several GPUs
   # Phase 115: the commit the plan read. Pins the weights AND the tokenizer
   # to it, so the run capsule's hf_commit_sha is what actually served.
   - name: revision
     type: string
     default: ""
-    description: HuggingFace commit (or branch/tag) to serve. Empty = the repo's main at download time.
+    description: A commit, branch or tag of the model on Hugging Face. Empty = the newest.
   # Phase 115: --trust-remote-code runs the model repo's own Python on the
   # GPU box, where HF_TOKEN is in reach. Refused at enqueue AND at dispatch
   # unless policy.yaml sets launch.allow_remote_code: true, and audited
@@ -241,7 +241,7 @@ parameters:
   - name: allow_remote_code
     type: boolean
     default: false
-    description: Pass --trust-remote-code (models whose code or tokenizer ships in the repo). Refused unless policy.yaml permits it.
+    description: Run Python code that comes with the model (--trust-remote-code). Refused unless policy.yaml allows it.
 
 volumes:
   # HuggingFace cache on persistent storage: models survive the instance.

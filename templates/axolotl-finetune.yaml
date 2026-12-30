@@ -13,11 +13,11 @@ command: >
 parameters:
   - name: config_path
     type: string
-    description: Path to the axolotl YAML config, relative to <filesystem>/configs
+    description: The training's settings, an Axolotl YAML file in <filesystem>/configs
   - name: output_dir
     type: string
     default: lora-out
-    description: Output directory name, created under <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
+    description: Folder for the result, made in <filesystem>/outputs. A training that was broken off there goes on; a complete one is kept under another name.
 
 needs_files:
   - "{persistent}/configs/{{config_path}}"

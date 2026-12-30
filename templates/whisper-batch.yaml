@@ -27,7 +27,7 @@ command: >
 parameters:
   - name: input_dir
     type: string
-    description: Directory on the persistent filesystem containing audio/video files
+    description: The folder on the filesystem with the audio or video files
     default: inbox
   - name: model_size
     type: string

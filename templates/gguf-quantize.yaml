@@ -110,20 +110,20 @@ command: >
 parameters:
   - name: model_dir
     type: string
-    description: Merged model directory name under <filesystem>/models (the lora-merge output_name, e.g. my-student)
+    description: The model, a folder in <filesystem>/models (the output_name of lora-merge, e.g. my-student)
   - name: output_name
     type: string
     default: student
-    description: Name for the .gguf; it lands at <filesystem>/models/<name>.gguf
+    description: Name for the file, written to <filesystem>/models/<name>.gguf
   - name: quant
     type: string
     choices: [Q4_K_M, Q5_K_M, Q8_0, F16]
     default: Q4_K_M
-    description: "Quantization: Q4_K_M (smallest, the usual choice), Q5_K_M (a little bigger, a little better), Q8_0 (near-lossless, ~2x Q4), F16 (no quantization, largest)"
+    description: Q4_K_M is the smallest and the usual choice, Q5_K_M a little larger and a little better, Q8_0 nearly as good as the original and about twice as large as Q4, F16 not made smaller
   - name: keep_f16
     type: boolean
     default: false
-    description: Also keep the intermediate f16 .gguf on the filesystem. Useful if you plan to try several quants; it is large.
+    description: Also keep the large file in full quality (F16) on the filesystem, to make other sizes from it later
 
 needs_files:
   - "{persistent}/models/{{model_dir}}/"

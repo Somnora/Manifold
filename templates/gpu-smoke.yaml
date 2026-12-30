@@ -16,7 +16,7 @@ parameters:
   - name: note
     type: string
     default: ok
-    description: Text written into the persistent marker file
+    description: A word that this test leaves in a file on the filesystem
 
 volumes:
   - host: "{persistent}/smoke"
