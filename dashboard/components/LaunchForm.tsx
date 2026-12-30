@@ -423,8 +423,11 @@ export function LaunchForm({
     setInstanceType(choice.type);
     setRegionPick({ of: choice.provider, code: choice.region });
     setHeld(choice.region ? { type: choice.type, code: choice.region } : NOWHERE);
-    if (choice.filesystem !== null)
-      setStoragePick({ of: choice.provider, name: choice.filesystem || SCRATCH_ONLY });
+    setStoragePick(
+      choice.filesystem === null
+        ? null
+        : { of: choice.provider, name: choice.filesystem || SCRATCH_ONLY },
+    );
   }
   useEffect(() => {
     if (!choice) return;
