@@ -25856,3 +25856,18 @@ is for whoever wants to check it.
 **Why:** Somebody choosing a machine read "fits tightly, at 18432 tokens of
 context instead of 32768: pass instance_type to choose it", above the table
 where one chooses it with a click. Agents know the field from their tool.
+
+## 2026-12-30 - Phase 535: refusals call a machine by its name too
+
+**Decided:** What Manifold says when it cannot ask a machine something, or
+refuses a job for it, names the machine as its card does (`machine_name`,
+Phase 487), and says "machine" and not "instance". The refusal of a job that
+keeps files, on a machine without a filesystem, is written for its reader. A
+refused job no longer names the launch.
+
+**Alternatives:** The id in brackets behind the name: whoever asks sent the
+id, and the page shows it in the machine's details. The worklog and the audit
+log keep the id, because they are read when the machine is long gone.
+
+**Why:** After a machine was ended, the file tabs said "instance
+0f3a... has ended" for a machine whose card had said "trainer" all day.

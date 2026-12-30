@@ -72,7 +72,7 @@ def test_an_instance_that_ended_is_not_a_connection_problem(client):
     for path in ("files/list", "files/recent", "metrics"):
         answer = client.get(f"/instances/{iid}/{path}")
         assert (answer.status_code, answer.json()["detail"]) == (
-            409, f"instance {iid} has ended"), path
+            409, "gpu_1x_a10 has ended"), path
 
 
 def test_one_that_is_not_there_yet_says_how_far_it_is(client):
@@ -81,8 +81,11 @@ def test_one_that_is_not_there_yet_says_how_far_it_is(client):
     wait_connected(client, iid)
     orch.db._execute("UPDATE launches SET status = 'booting'")
     said = orch.no_connection(iid)
-    assert said.startswith(f"instance {iid} is not connected yet: ") and "None" not in said
+    assert said.startswith("gpu_1x_a10 is not connected yet: ") and "None" not in said
     orch.db._execute("UPDATE launches SET status = 'active'")
     orch.connections[iid].last_error = "timed out"
     assert "timed out" in orch.no_connection(iid)
-    assert orch.no_connection("i-other") == "Manifold has no connection to i-other"
+    assert orch.no_connection("i-other") == "Manifold has no connection to machine i-other"
+    # With the name that somebody gave it, once it has one.
+    client.post(f"/instances/{iid}/name", json={"name": "trainer"})
+    assert orch.no_connection(iid).startswith("the connection to trainer is ")

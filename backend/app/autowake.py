@@ -468,10 +468,10 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
                 f"its model server task {task['id']} ended as "
                 f"'{task['status']}'"
                 + (f": {task['error']}" if task.get("error") else ""))
-        reason = (f"instance {instance_id or '(unnamed)'} is running but "
-                  f"{what}. Nothing new is launched while that machine is "
-                  f"up: it stops when its idle timeout passes, or "
-                  f"terminate it yourself.")
+        reason = (f"its machine {f'({instance_id}) ' if instance_id else ''}"
+                  f"runs, but {what}. Nothing new is launched "
+                  f"while it does: it ends when its idle timeout passes, or "
+                  f"when you end it.")
         return in_vain(what, reason, "server_failed", "autowake_stranded",
                        keep_launch=True)
 

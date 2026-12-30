@@ -5831,7 +5831,7 @@ def create_app(
             conn = orchestrator.connections.get(target)
             if conn is None or conn.state != ConnectionState.CONNECTED:
                 raise HTTPException(
-                    409, f"The job ran on one instance, and it can only run there "
+                    409, f"The job ran on one machine, and it can only run there "
                          f"again: {orchestrator.no_connection(target)}")
             pinned_instance = target
         if target_launch_id:
@@ -7382,7 +7382,8 @@ def create_app(
             if not db.filesystem_of(req.instance_id):
                 raise HTTPException(
                     409,
-                    f"instance {req.instance_id} has no persistent filesystem attached",
+                    f"{db.machine_name(req.instance_id)} has no filesystem, so there "
+                    f"is no place for the dataset",
                 )
             conn, remote = await _upload_target(
                 req.instance_id, f"datasets/{dataset_name}",
@@ -8540,7 +8541,7 @@ def create_app(
                     f"{template.name}: {exc}")
         if instance_id and skipped:
             plan["warnings"].insert(0, (
-                f"instance {instance_id} cannot take a model server: "
+                f"{db.machine_name(instance_id)} cannot take a model server: "
                 f"{skipped[0]['reason']}"))
         plan["remote_code_refused"] = None
         if plan["requires_remote_code"] is not False or req.allow_remote_code:
@@ -8803,8 +8804,8 @@ def create_app(
                 raise HTTPException(409, orchestrator.no_connection(target_instance))
             if target_instance in db.auto_managed_instance_ids():
                 raise HTTPException(
-                    409, f"instance {target_instance} is there for one job "
-                         f"only and is terminated after it")
+                    409, f"{db.machine_name(target_instance)} is there for one job "
+                         f"only and ends after it")
             collisions = serving.port_collisions(
                 template, parameters, templates, db, target_instance)
             if collisions:

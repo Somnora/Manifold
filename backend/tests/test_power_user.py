@@ -98,12 +98,13 @@ def test_scratch_only_jobs_need_a_filesystem(client):
             break
         time.sleep(0.02)
     assert task["status"] == "failed"
-    # The refusal must explain itself: the cause (scratch-only), the
-    # template's need (persistent storage), and both ways out - the old
+    # The refusal must explain itself: the cause (no filesystem), the
+    # job's need (it keeps its files), and both ways out - the old
     # "no filesystem recorded" was correct behaviour wearing an opaque
     # message, found live at the 2026-08-15 GCE gate.
-    assert "scratch-only" in (task["error"] or "")
-    assert "persistent storage" in (task["error"] or "")
+    assert (task["error"] or "").startswith(
+        "gpu_1x_a10 was launched without a filesystem, and this job keeps its files on one. ")
+    assert "Launch a machine with a filesystem" in task["error"]
 
 
 def test_scratch_only_termination_still_protects_data(client, mock_client):

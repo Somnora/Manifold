@@ -2698,7 +2698,7 @@ class SshExecutor(Executor):
     """
 
     def __init__(self, conn_getter: Callable[[], object | None], *,
-                 instance_id: str, session_id: str = "adhoc",
+                 instance_id: str, session_id: str = "adhoc", called: str = "",
                  kill_grace_seconds: float = 3.0,
                  client_grace_seconds: float = 15.0,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep):
@@ -2706,6 +2706,7 @@ class SshExecutor(Executor):
             raise ValueError(f"unsafe session id for a remote path: {session_id!r}")
         self._conn_getter = conn_getter
         self.instance_id = instance_id
+        self.called = called or instance_id     # what a person calls the machine
         self.session_id = session_id
         self._kill_grace = kill_grace_seconds
         self._client_grace = client_grace_seconds
@@ -2714,7 +2715,7 @@ class SshExecutor(Executor):
     def _conn(self):
         conn = self._conn_getter()
         if conn is None or conn.ssh_connection() is None:
-            raise WorkspaceUnavailable(f"instance {self.instance_id} is not connected")
+            raise WorkspaceUnavailable(f"{self.called} is not connected")
         return conn
 
     def pidfile_for(self, handle: str) -> str:
@@ -3059,7 +3060,7 @@ class SshExecutor(Executor):
         last line of stderr."""
         if stdin is not None:
             raise WorkspaceUnavailable(
-                f"the connection to {self.instance_id} cannot send input to a command")
+                f"the connection to {self.called} cannot send input to a command")
         _call_quietly(on_start, info)
         started = time.monotonic()
         try:

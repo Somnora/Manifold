@@ -3921,7 +3921,7 @@ class Dispatcher:
                     resynced = False
                     self.queue.append_log(task_id, (
                         f"[manifold] {reason}, and its cloud does not list "
-                        f"instance {instance_id} any more; waiting "
+                        f"{self.db.machine_name(instance_id)} any more; waiting "
                         f"{NOT_LISTED_SECONDS / 60:.0f} minutes in case it is "
                         f"listed again"))
                 elif (self._clock() - not_listed_since >= NOT_LISTED_SECONDS
@@ -4133,7 +4133,7 @@ class Dispatcher:
         if refusal is not None:
             self._finish_task(
                 task_id, exit_code=-1, output_paths=[],
-                error=f"instance {instance_id} is {refusal}",
+                error=f"{self.db.machine_name(instance_id)} {refusal}",
             )
             return
 
@@ -6743,8 +6743,9 @@ class Dispatcher:
         conn = self.orchestrator.connections.get(instance_id)
         if conn is None or conn.state != ConnectionState.CONNECTED:
             raise LaunchRejected(
-                409, f"no connection to {instance_id} to stop the job; if "
-                     f"the instance is gone, the task will settle on its own")
+                409, f"Manifold has no connection to "
+                     f"{self.db.machine_name(instance_id)}, so it cannot stop the "
+                     f"job. If the machine is gone, the job ends by itself")
         # Label FIRST so however the stop lands (rm -f, or the client dying
         # mid-pull), the completion funnel records a cancel, not a crash.
         self._cancel_requested.add(task_id)
@@ -6805,8 +6806,9 @@ class Dispatcher:
                     pass            # it does not run, and its disk is kept
                 except TerminationBlocked as exc:
                     raise LaunchRejected(
-                        409, f"instance {iid} has {len(exc.files)} unpersisted "
-                        f"file(s); resolve them before cancelling")
+                        409, f"{self.db.machine_name(iid)} has {len(exc.files)} "
+                        f"file(s) that are not saved: save them, or end the "
+                        f"machine yourself, before cancelling")
             self.db.set_task_lifecycle(task_id, "cancelled",
                                        detail=CANCELLED_BY_USER)
             # Asked again: a job that was just starting settled meanwhile.

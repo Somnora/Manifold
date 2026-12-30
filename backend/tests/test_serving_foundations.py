@@ -465,7 +465,7 @@ def test_storage_plan(templates):
         "volumes:\n  - {host: /workspace/ephemeral/x, container: /x}"),
         None) == ("scratch", None)
     mode, refusal = storage_plan(templates["axolotl-finetune"], None)
-    assert mode == "scratch" and "scratch-only" in refusal
+    assert mode == "scratch" and "launched without a filesystem" in refusal
 
 
 def test_scratch_render_falls_back_and_omits(templates):
@@ -526,11 +526,12 @@ def test_a_persistent_template_is_still_refused_on_scratch(tmp_path):
         iid = scratch_instance(client)
         job = {"template": "whisper-batch", "parameters": {}}
         named = client.post("/tasks", json={**job, "target_instance_id": iid})
-        assert named.status_code == 409 and "scratch-only" in named.json()["detail"]
+        assert (named.status_code == 409
+                and "launched without a filesystem" in named.json()["detail"])
         task = client.post("/tasks", json=job).json()["task"]
         failed = wait_task(client, task["id"], ("failed", "succeeded"))
         assert failed["status"] == "failed"
-        assert "scratch-only" in failed["error"]
+        assert "launched without a filesystem" in failed["error"]
 
 
 def test_with_a_filesystem_the_task_is_persistent_and_guarded(tmp_path):

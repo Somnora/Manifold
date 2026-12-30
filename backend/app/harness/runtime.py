@@ -2023,9 +2023,11 @@ class HarnessRuntime:
             raise HarnessError(422, "instance_id is required for a remote_gpu workspace")
         conn = self._connection_for(instance_id)
         if conn is None or conn.ssh_connection() is None:
-            raise HarnessError(409, f"instance {instance_id} is not connected")
+            raise HarnessError(
+                409, f"{self.db.machine_name(instance_id)} is not connected")
         executor = SshExecutor(lambda: self._connection_for(instance_id),
-                               instance_id=instance_id, session_id=sid)
+                               instance_id=instance_id, session_id=sid,
+                               called=self.db.machine_name(instance_id))
         try:
             real = await validate_remote_root(
                 executor, root_req, allowed_roots=self._remote_allowed_roots,
@@ -2075,7 +2077,8 @@ class HarnessRuntime:
         if kind == "remote_gpu":
             iid = session["instance_id"]
             executor = SshExecutor(lambda: self._connection_for(iid), instance_id=iid,
-                                   session_id=session["id"])
+                                   session_id=session["id"],
+                                   called=self.db.machine_name(iid))
             return RemoteGpuWorkspaceAdapter(iid, root, executor,
                                              allowed_roots=self._remote_allowed_roots,
                                              touch_activity=self._touch, git_pin=pin)

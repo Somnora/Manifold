@@ -49,7 +49,7 @@ def test_it_waits_while_that_one_is_starting(client, mock_client, monkeypatch):
     assert "gpu_1x_a10 has no filesystem" in now["waiting_reason"]
     # That one never came up: said at once, and not after a wait without an end.
     client.app.state.orchestrator.db.update_launch(started, status="failed")
-    assert "scratch-only" in wait_task(client, task["id"], ("failed",))["error"]
+    assert "launched without a filesystem" in wait_task(client, task["id"], ("failed",))["error"]
 
 
 def test_one_that_names_the_machine_is_refused_before_it_is_queued(client):

@@ -2062,7 +2062,7 @@ class Orchestrator:
         if (template is None or self.db.filesystem_of(instance_id) != ""
                 or templates_mod.runs_without_filesystem(template)):
             return None
-        return f"instance {instance_id} is {templates_mod.NO_FILESYSTEM}"
+        return f"{self.db.machine_name(instance_id)} {templates_mod.NO_FILESYSTEM}"
 
     def guard_job_target(self, instance_id: str, template=None,
                          parameters: dict | None = None) -> None:
@@ -2077,14 +2077,13 @@ class Orchestrator:
             raise LaunchRejected(409, why)
         if instance_id in self.db.auto_managed_instance_ids():
             raise LaunchRejected(
-                409, f"instance {instance_id} is there for one job only and "
-                     f"is terminated after it")
+                409, f"{self.db.machine_name(instance_id)} is there for one job only "
+                     f"and ends after it")
         if instance_id in self.connections:
             return
         if launch_gone(launch):
             raise LaunchRejected(
-                409, f"instance {instance_id} is not running any more "
-                     f"(its launch {launch['id']} is {launch['status']})")
+                409, f"{self.db.machine_name(instance_id)} is not running any more")
         if launch is None:
             raise LaunchRejected(
                 404, f"Manifold knows no instance {instance_id}: it did not "
@@ -4564,18 +4563,19 @@ class Orchestrator:
         """Why nothing can be asked of an instance that `connections` has no
         open connection for, in words for whoever asked (Phase 440)."""
         launch = self.db.find_launch_by_instance(instance_id)
+        name = self.db.machine_name(instance_id)
         if self._has_ended(instance_id, launch):
-            return f"instance {instance_id} has ended"
+            return f"{name} has ended"
         if launch and launch["status"] not in SETTLED_LAUNCH_STATUSES:
             how_far = launch_progress(
                 launch, self.settings.launch.boot_timeout_seconds, utcnow(),
                 self.settings.launch.provisioning_timeout_seconds)
-            return (f"instance {instance_id} is not connected yet: "
+            return (f"{name} is not connected yet: "
                     f"{how_far['phase_detail'] or how_far['phase']}")
         conn = self.connections.get(instance_id)
         if conn is None:
-            return f"Manifold has no connection to {instance_id}"
-        return (f"the connection to {instance_id} is {conn.state.value}"
+            return f"Manifold has no connection to {name}"
+        return (f"the connection to {name} is {conn.state.value}"
                 + (f" ({conn.last_error[:200]})" if conn.last_error else ""))
 
     def _has_ended(self, instance_id: str, launch: dict | None) -> bool:
