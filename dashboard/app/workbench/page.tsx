@@ -26,6 +26,7 @@ import {
 } from "@/components/SandboxField";
 import { ShootoutCapsulesPanel } from "@/components/ShootoutCapsulesPanel";
 import { SwarmTree } from "@/components/SwarmTree";
+import { ToolLine } from "@/components/ToolLine";
 import {
   ApprovalCountdown,
   ApprovalDetails,
@@ -43,24 +44,24 @@ import { describeStop } from "@/lib/sessionStatus";
 
 type WorkbenchTab = "cockpit" | "evals";
 
-function renderDiffLines(diff: string) {
-  return diff.split("\n").map((line, i) => {
-    let cls = "text-zinc-600";
-    if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git")) {
-      cls = "font-semibold text-zinc-900";
-    } else if (line.startsWith("@@")) {
-      cls = "text-sky-700";
-    } else if (line.startsWith("+")) {
-      cls = "bg-emerald-50 text-emerald-800";
-    } else if (line.startsWith("-")) {
-      cls = "bg-red-50 text-red-800";
-    }
-    return (
-      <div key={i} className={`whitespace-pre px-2 ${cls}`}>
-        {line || " "}
-      </div>
-    );
-  });
+type ToolCall = NonNullable<HarnessTurn["tool_calls"]>[number];
+
+// Which result belongs to which call. The results of a reply follow it, before
+// the next one: a model may use the same id again in every reply.
+function resultsOfCalls(turns: HarnessTurn[]) {
+  const results = new Map<ToolCall, HarnessTurn>();
+  const answered = new Set<HarnessTurn>();
+  let open: ToolCall[] = [];
+  for (const turn of turns) {
+    if (turn.role === "assistant") open = [...(turn.tool_calls ?? [])];
+    if (turn.role !== "tool") continue;
+    const at = open.findIndex((call) => call.id === turn.tool_call_id);
+    if (at < 0) continue;
+    results.set(open[at], turn);
+    answered.add(turn);
+    open.splice(at, 1);
+  }
+  return { results, answered };
 }
 
 // The end of a long path is the part that tells two folders apart, and the
@@ -156,7 +157,6 @@ export default function WorkbenchPage() {
   const [noAnswer, setNoAnswer] = useState("");
   const [liveToolOutput, setLiveToolOutput] = useState("");
   const [sseConnected, setSseConnected] = useState(false);
-  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedThink, setExpandedThink] = useState<Record<number, boolean>>({});
   const { box, onScroll, follow, following } = useFollow();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -482,6 +482,7 @@ export default function WorkbenchPage() {
       : null;
 
   const stop = session ? describeStop(session) : null;
+  const { results, answered } = resultsOfCalls(session?.turns ?? []);
 
   return (
     <div className="space-y-4">
@@ -792,74 +793,14 @@ export default function WorkbenchPage() {
                         }
 
                         if (t.role === "tool") {
-                          const toolKey = `${t.step_index}-${t.tool_call_id || idx}`;
-                          const isOpen = !!expandedTools[toolKey];
-                          const ok = t.meta?.ok;
-                          const diff =
-                            typeof (t.meta?.data as Record<string, unknown> | undefined)
-                              ?.diff === "string"
-                              ? String(
-                                  (t.meta?.data as Record<string, unknown>).diff,
-                                )
-                              : null;
+                          // Else it stands in the line of its call.
+                          if (answered.has(t)) return null;
                           return (
-                            <div
-                              key={toolKey}
-                              className="rounded-lg border border-zinc-200 bg-zinc-50/70 text-xs"
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedTools((prev) => ({
-                                    ...prev,
-                                    [toolKey]: !prev[toolKey],
-                                  }))
-                                }
-                                className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-zinc-100/70"
-                              >
-                                <div className="flex items-center gap-2 font-mono">
-                                  <span className="font-semibold text-zinc-800">
-                                    {t.tool_name || "tool"}
-                                  </span>
-                                  {ok === true ? (
-                                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] text-emerald-800">
-                                      passed
-                                    </span>
-                                  ) : ok === false ? (
-                                    <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] text-red-800">
-                                      failed
-                                    </span>
-                                  ) : (
-                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
-                                      unknown
-                                    </span>
-                                  )}
-                                  {t.meta?.approval === "session_allow" && (
-                                    <span
-                                      data-testid="workbench-not-asked"
-                                      className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] text-sky-800"
-                                    >
-                                      not asked: allowed for session
-                                    </span>
-                                  )}
-                                </div>
-                                <span className="text-[10px] text-zinc-400">
-                                  {isOpen ? "Hide" : "Expand"}
-                                </span>
-                              </button>
-                              {isOpen && (
-                                <div className="space-y-2 border-t border-zinc-200 p-3">
-                                  {diff && (
-                                    <div className="max-h-64 overflow-auto rounded border border-zinc-200 bg-zinc-950 py-1 font-mono text-[11px]">
-                                      {renderDiffLines(diff)}
-                                    </div>
-                                  )}
-                                  <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-zinc-200 bg-white p-2 font-mono text-[11px] text-zinc-700">
-                                    {t.content || "(empty output)"}
-                                  </pre>
-                                </div>
-                              )}
-                            </div>
+                            <ToolLine
+                              key={`${session.id}-${t.step_index}-${t.tool_call_id || idx}`}
+                              name={t.tool_name || "tool"}
+                              result={t}
+                            />
                           );
                         }
 
@@ -919,18 +860,13 @@ export default function WorkbenchPage() {
 
                               {t.tool_calls && t.tool_calls.length > 0 && (
                                 <div className="space-y-1 pt-1">
-                                  {t.tool_calls.map((tc) => (
-                                    <div
-                                      key={tc.id}
-                                      className="rounded border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-700"
-                                    >
-                                      <span className="font-semibold text-teal-700">
-                                        → {tc.name}
-                                      </span>{" "}
-                                      <span className="text-zinc-500">
-                                        {String(tc.arguments).slice(0, 180)}
-                                      </span>
-                                    </div>
+                                  {t.tool_calls.map((tc, nth) => (
+                                    <ToolLine
+                                      key={`${session.id}-${nth}`}
+                                      name={tc.name}
+                                      given={String(tc.arguments)}
+                                      result={results.get(tc)}
+                                    />
                                   ))}
                                 </div>
                               )}

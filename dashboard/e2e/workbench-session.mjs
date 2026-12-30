@@ -158,12 +158,24 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   const atTheEnd = () => stream.evaluate(
     (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 80);
   await until("the newest turn above the approval card", atTheEnd, 5000);
+  // Each thing the agent did is one line, in words (Phase 483).
+  const lines = stream.getByTestId("tool-line");
+  const said = async () => (await lines.allInnerTexts()).map(squash);
+  ok(String(await said()) === `Read calc.py done Expand,Change calc.py done Expand,Run ${CHECK} not done yet`,
+     "the page says in words what the agent did, and what still waits", String(await said()));
   await shot("3-asks");
   await approve.click();
   await page.getByText("Fixed add() in calc.py. The check passes.").first().waitFor();
   await until("the run to end", async () => (await view()).status === "completed");
   const check = (await results())[2];
   ok(check.content.includes("check passed"), "the approved command ran", check.content);
+  ok((await said())[2] === `Run ${CHECK} done Expand` && (await said()).length === 3,
+     "its line says that it is done", String(await said()));
+  await lines.nth(1).getByRole("button").click();
+  const opened = await lines.nth(1).innerText();
+  ok(opened.includes(`-    ${BUG}`) && opened.includes('"old_text"') && opened.includes("Hide"),
+     "a click shows what was changed, and what the model asked for", opened);
+  await lines.nth(1).getByRole("button").click();
   ok(await page.getByTestId("session-stop").count() === 0,
      "a finished run shows no stop message");
   // Below the model's answer stands what its tool results show.

@@ -24906,3 +24906,22 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - The Workbench lists the session itself under Helpers only when it has some.
 - **Not chosen:** renaming "Spending guardrails". Six refusals name it, and it is
   understood.
+
+## 2026-12-30 - Phase 483: the Workbench says in words what an agent did
+
+- Each thing an agent did took two boxes: the call with its raw JSON, cut after
+  180 characters, and further down the name of the tool with "passed".
+- **What:** one line inside the step that asked for it, such as "Change prices.py"
+  with done, failed, not known or not done yet. A click shows the change, the
+  output, and the call exactly as the model wrote it, no longer cut.
+  `lib/toolWords.ts` has the words, `components/ToolLine.tsx` the line.
+- **Which result belongs to which call:** the next one with the same id before the
+  following reply. A model may use the same id again in every reply.
+- "passed" became "done": a file that was read has passed no test.
+- A tool of an MCP server is "Ask <server> for <tool>" with its arguments, a name
+  that a model made up stays as it is.
+- `test_tool_words.py` fails when a tool or an operation of `manifold_ops` has no
+  words. `workbench-session.mjs` reads the lines of a real session.
+- **Not changed:** `manifold-agent` in the terminal, which prints the call and its
+  result as two short lines with the tool's own name, and the approval cards, which
+  show the whole command.
