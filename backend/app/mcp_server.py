@@ -2134,14 +2134,15 @@ async def list_persistent_files(
 # Stands in the place of an instance's id when none is connected: a filesystem,
 # whose files Lambda hands out and takes without a machine (Phase 509).
 NO_MACHINE = "filesystem "
-# Such a transfer that goes on, by the remote_path that was asked for. A machine
-# that is connected meanwhile does not make another one of it.
-_without_machine: dict[str, tuple[str, str]] = {}
+# Such a transfer that goes on, by the local_path and remote_path that were asked
+# for. A machine that is connected meanwhile does not make another one of it.
+_without_machine: dict[tuple[str, str], tuple[str, str]] = {}
 
 
-def _goes_without_machine(path: str, place: tuple[str, str], task: asyncio.Task) -> None:
-    _without_machine[path] = place
-    task.add_done_callback(lambda _task: _without_machine.pop(path, None))
+def _goes_without_machine(args: dict, place: tuple[str, str], task: asyncio.Task) -> None:
+    asked = args["local_path"], args["remote_path"]
+    _without_machine[asked] = place
+    task.add_done_callback(lambda _task: _without_machine.pop(asked, None))
 
 
 def _filesystem_of(target: str) -> str | None:
@@ -2154,8 +2155,8 @@ async def _pick_place(instance_id: str | None, path: str, tool: str, note: str,
     id it is the one connected instance, and with none the filesystem itself."""
     if instance_id:
         return instance_id, path
-    if path in _without_machine:
-        return _without_machine[path]
+    if (asked := (args["local_path"], path)) in _without_machine:
+        return _without_machine[asked]
     listing = await _call(tool, "GET", "/instances", note="", args={})
     if listing.get("error"):
         # An unreachable backend must surface as exactly that - reporting
@@ -2181,6 +2182,9 @@ async def _pick_place(instance_id: str | None, path: str, tool: str, note: str,
 
 async def _on_a_filesystem(path: str, tool: str) -> tuple[str, str] | str:
     """The place of a path that is not on an instance's own disk, or why it has none."""
+    if {".", ".."} & set(path.split("/")):
+        # In an address they would lead to another route of Manifold.
+        return f"{path} is no place on a filesystem: write it without . and .."
     if path.startswith("/lambda/nfs/"):
         name, _, key = path.removeprefix("/lambda/nfs/").partition("/")
         return NO_MACHINE + name, key.lstrip("/")
@@ -2779,7 +2783,7 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
         return result
     upload = upload or (_StoredUpload if stored else _Upload)(target, path, source)
     if stored:
-        _goes_without_machine(remote_path, picked, upload.task)
+        _goes_without_machine(args, picked, upload.task)
     await asyncio.wait({upload.task}, timeout=_call_seconds() - FILE_MARGIN_SECONDS)
     if not upload.task.done():
         upload.asked_again = True
@@ -3444,7 +3448,7 @@ async def download_file(remote_path: str, local_path: str,
                 if tree["kind"] == "folder" else
                 _one_file(target, path, file_place, tree))
             if _filesystem_of(target) is not None:
-                _goes_without_machine(remote_path, picked, download.task)
+                _goes_without_machine(args, picked, download.task)
     except (OSError, _FileStopped) as exc:
         result = {"error": f"cannot write {file_place}: {exc}"
                   if isinstance(exc, OSError) else str(exc)}

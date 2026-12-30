@@ -164,6 +164,19 @@ async def test_without_lambdas_keys_it_says_what_is_missing(cloud, tmp_path):
     assert not (tmp_path / "b.txt").exists()
 
 
+@pytest.mark.parametrize("place, up, down", [
+    ("/lambda/nfs/data", "must be a path below the root", "there is no file on data"),
+    ("/lambda/nfs/", "Unknown filesystem ''", "Unknown filesystem ''"),
+    ("/lambda/nfs/nope/a.txt", "Available: data", "Available: data"),
+    ("../../tasks", "without . and ..", "without . and .."),
+    ("/lambda/nfs/data/../a.txt", "without . and ..", "without . and ..")])
+async def test_a_place_that_is_none(cloud, tmp_path, place, up, down):
+    file = str(write(tmp_path / "a.txt"))
+    assert up in (await mcp_server.upload_file(file, place))["error"]
+    assert down in (await mcp_server.download_file(place, f"{tmp_path}/b/"))["error"]
+    assert cloud.files == {}
+
+
 async def test_what_is_not_there(cloud, tmp_path):
     said = await mcp_server.download_file("outputs/none.pt", f"{tmp_path}/x/none.pt")
     assert said == {"error": "there is no outputs/none.pt on data"}
@@ -224,8 +237,11 @@ async def test_it_goes_on_between_two_calls(cloud, tmp_path, monkeypatch):
         raise AssertionError("where it goes is known")
     with monkeypatch.context() as patch:
         patch.setattr(mcp_server, "_call", nobody)
-        waiting = asyncio.create_task(mcp_server._pick_place(None, "in/", "upload_file", "", {}))
-        assert await waiting == ("filesystem data", "in/")
+        assert await mcp_server._pick_place(
+            None, "in/", "upload_file", "",
+            {"local_path": str(file), "remote_path": "in/"}) == ("filesystem data", "in/")
+        with pytest.raises(AssertionError):         # another file asks anew
+            await mcp_server._pick_place(None, "in/", "upload_file", "", {"local_path": "b"})
     asks = asyncio.create_task(mcp_server.upload_file(str(file), "in/"))
     await asyncio.sleep(0.1)
     may_go_on.set()
