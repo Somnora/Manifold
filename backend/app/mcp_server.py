@@ -1055,6 +1055,11 @@ async def wait_for_launch(launch_id: str, timeout: float | None = None,
                 "startup. Call wait_for_launch again."
             ),
         }
+    if result.get("settled") is False and timeout < _call_seconds() / 2:
+        # One real launch was asked about 14 times, 45 seconds each (Phase 477).
+        result["hint"] = (
+            f"Leave `timeout` out: one call then waits up to {_call_seconds():.0f} "
+            f"seconds and answers the moment the launch is ready or has failed.")
     return result
 
 

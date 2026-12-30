@@ -107,6 +107,7 @@ from .auth import (
 )
 from . import folder_download
 from . import google_login
+from .asked_again import AskedAgain, advice, wait_for_detached
 from . import localmodels
 from . import model_keys
 from . import uploads
@@ -3537,6 +3538,8 @@ def create_app(
         db.record_audit(current_principal(), "ide_attach", f"Generated SSH config block for instance {instance_id}")
         return get_ide_urls(instance_id)
 
+    asked_again = AskedAgain()
+
     @app.post("/instances/{instance_id}/run")
     async def run_instance_command(instance_id: str, req: RunCommandRequest):
         """Run one command on the instance over the managed SSH connection.
@@ -3558,6 +3561,7 @@ def create_app(
             raise HTTPException(
                 409, f"no connected instance {instance_id}")
         dispatcher.touch_activity(instance_id)
+        times = asked_again.times(instance_id, req.command)
         handle = det.new_handle()
         # The box answers in time whether or not the command has ended.
         patience = math.ceil(req.timeout) + det.RUN_LINK_SECONDS
@@ -3596,6 +3600,12 @@ def create_app(
                     f"stops it. By itself it does not keep the box from its "
                     f"idle timeout, as run_detached does."),
             }
+        elif hint := advice(
+                times, req.command, db.open_detached(instance_id, every=True),
+                next((task["id"] for task in db.running_tasks()
+                      if task["instance_id"] == instance_id
+                      and not dispatcher._is_server(task)), None)):
+            answer["hint"] = hint
         db.record_audit(
             current_principal(), "instance_command",
             f"{instance_id}: {req.command[:200]!r} -> {how}",
@@ -3637,7 +3647,8 @@ def create_app(
             f"{instance_id}: {handle} pid {pid} "
             f"{(req.note or req.command)[:160]!r}")
         return {"handle": handle, "instance_id": instance_id, "pid": pid,
-                "log_path": f"~/.manifold/detached/{handle}.log"}
+                "log_path": f"~/.manifold/detached/{handle}.log",
+                "to_wait": wait_for_detached(instance_id, handle)}
 
     def _detached_for_reading(row: dict) -> dict:
         """A detached command as the caller may see it. What a launch's script says

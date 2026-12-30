@@ -24792,3 +24792,27 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   whole sign-in with a real account.
 - **Not chosen:** installing gcloud, or a sign-in of Manifold's own. That needs
   an app registered with Google, and Manifold would hold the login.
+
+## 2026-12-29 - Phase 477: one call that waits
+
+- **Seen** in the first real session with 0.3.5: of 244 commands an agent ran on
+  its machine, 167 were the same four, every seven seconds, to see how far a
+  detached command was. Each look is a whole turn of the model, with all of the
+  conversation read again. One call to `detached_status` with `wait_seconds`
+  would have waited; it was not used once. The same agent asked 14 times, mostly
+  for 45 seconds, whether its machine was ready.
+- The descriptions of the tools say all this, and so does the playbook. They are
+  read at the beginning. What is read in the middle of the work is the last
+  answer, and that of `run_detached` had only the path of the log.
+- **What:** the answer that starts a detached command has the call that waits for
+  it (`to_wait`), ready to copy. A command that comes for the third time within
+  ten minutes, while a detached command or a job runs on its machine, brings the
+  same as a `hint`. So does a `wait_for_launch` that was asked to wait much less
+  than its client allows.
+- **Only a word, never a refusal.** Somebody may have a reason to look again.
+  Nothing is said when nothing runs there that could be waited for, nor for a
+  model server, which never ends.
+- The backend counts, not the MCP bridge, so every client gets it. The count is
+  in memory and gone after a restart.
+- **Not chosen:** waiting for a line in a log. It needs one more argument in a
+  tool list that is nearly full, and `after` already brings only what is new.
