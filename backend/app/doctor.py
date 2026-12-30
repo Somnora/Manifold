@@ -53,6 +53,7 @@ from dotenv import dotenv_values
 from . import address
 from .breadcrumb import BREADCRUMB_DIR, register_command
 from .config import DATA_ROOT
+from .guides import guide
 from .liveness import (APP_GONE, NOT_MANIFOLD, WEDGE_SECONDS, WEDGED, classify,
                        count_live_launches, describe, last_log_timestamp,
                        no_answer, shell_running)
@@ -455,8 +456,8 @@ def check_handshake(
         info("  claude code:    " + register_command())
         info(f"  claude desktop: re-add manifold in "
              f"{claude_desktop_config(Path.home())}, then quit and reopen it")
-        info("  the full walk-through is in docs/mcp-setup.md, "
-             "\"Troubleshooting: the client says the server timed out\"")
+        info("  the full walk-through: " + guide(
+            "mcp-setup", "Troubleshooting: the client says the server timed out"))
     return lines, ok
 
 

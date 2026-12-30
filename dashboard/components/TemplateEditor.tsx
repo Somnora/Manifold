@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { api, ApiError, type Template } from "@/lib/api";
 import { ask } from "@/components/Ask";
+import { GuideLink } from "@/components/GuideLink";
 
 // Author your own job templates, right where you queue jobs. A template is
 // a YAML recipe - image, command with {{param}} placeholders, a parameter
@@ -174,7 +175,8 @@ export function TemplateEditor({
           parameter form. Write the YAML here, or ask an agent (MCP{" "}
           <span className="font-mono">save_template</span>) to draft it from a
           workflow you proved together - then rerun it forever without the
-          agent.
+          agent.{" "}
+          <GuideLink guide="custom-templates">How a template is written</GuideLink>
         </p>
       )}
 

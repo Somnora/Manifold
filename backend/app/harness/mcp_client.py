@@ -83,6 +83,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
 from app.config import opens_in, search_path
+from app.guides import guide
 from app.harness.context_engine import (canonical_json, estimate_tokens_text,
                                         storable_value, unholdable)
 
@@ -1340,7 +1341,8 @@ def _leaf_exceptions(exc: BaseException) -> Iterable[BaseException]:
         yield exc
 
 
-_REMOTE = "start it through mcp-remote (docs/agent-harness.md says how)"
+_REMOTE = ("start it through mcp-remote, as described at "
+           + guide("agent-harness", "External MCP servers"))
 
 
 def _refused(response: httpx.Response, config: McpServerConfig) -> str:

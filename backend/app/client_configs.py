@@ -18,6 +18,8 @@ import shlex
 from collections.abc import Sequence
 from typing import Any
 
+from .guides import guide
+
 SUPPORTED_CLIENTS: tuple[str, ...] = (
     "claude-code",
     "codex",
@@ -280,7 +282,7 @@ def generate_client_config(
             "Cursor cannot use a model behind Manifold. It sends every request through "
             "its own servers, and those cannot reach an address on this computer.",
             "Cursor can use Manifold's tools (launch a GPU, run a job) over MCP: see "
-            "docs/mcp-setup.md. For a coding agent on your own model, take Claude Code, "
+            f"{guide('mcp-setup')} . For a coding agent on your own model, take Claude Code, "
             "Codex, OpenCode, Aider or manifold-agent.",
         ]
     else:  # curl

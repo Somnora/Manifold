@@ -24850,3 +24850,19 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   run, so the pages still look at the status first.
 - A Google sign-in that was cancelled is said in plain words now, and no longer
   as "(missing_code) Missing code parameter in response".
+
+## 2026-12-29 - Phase 480: guides that one can open
+
+- The pages, some messages and the agents' playbook named files such as
+  docs/mcp-setup.md. That is right in a checkout. Somebody who installed the app
+  has no such folder, and neither has an agent that got the playbook over MCP.
+- **What:** they have the address on GitHub now, at the right heading where there
+  is one. `guide()` in `guides.py` and `GuideLink` on the pages make it. Four
+  cards that had no way to their guide have a link: API access, Google Cloud,
+  training config and custom templates.
+- **main, not the tag of the version:** a checkout has no tag, and a correction of
+  a guide should reach those who already have the app.
+- `test_guides.py` fails when a text names such a file without its address, and
+  when a guide or its heading is gone.
+- **Not chosen:** packing the guides into the app. They would need a page of their
+  own to be shown on, and would be as old as the app.

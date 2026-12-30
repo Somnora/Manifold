@@ -78,6 +78,7 @@ from .gateway_responses import (
     to_openai as responses_to_openai,
 )
 from .gateway_router import Gateway, RequestLog, RouteError
+from .guides import guide
 # Every /v1 answer is written by the writer that cannot fail: a model
 # server's reply can hold NaN or Infinity (some emit them in logprobs or
 # embeddings), which strict JSON cannot carry; that value is left out
@@ -148,7 +149,7 @@ def authenticate(request: Request, needed_role: str, *, settings,
         raise RouteError(
             401, "Invalid API key. Use MANIFOLD_PROXY_KEY (or, if that is "
                  f"unset, MANIFOLD_API_TOKEN) from Manifold's .env "
-                 f"({env_file}); see docs/openai-proxy.md.",
+                 f"({env_file}); see {guide('openai-proxy')}",
             "invalid_api_key", "authentication_error")
     name, role = identity
     if not role_allows(role, needed_role):

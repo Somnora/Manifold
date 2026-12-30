@@ -7,6 +7,7 @@ import { formatDate } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
 import { CopyButton } from "@/components/CopyButton";
+import { GuideLink } from "@/components/GuideLink";
 
 // What each role means, shown where the choice is made (Phase 80).
 const ROLE_HELP: Record<PrincipalRole, string> = {
@@ -89,7 +90,8 @@ export function PrincipalsPanel() {
       <p className="mt-1 text-xs text-zinc-500">
         Named tokens for other callers: agents, scripts, teammates. Whatever
         a token does is recorded under its name. Managing these needs the
-        owner token (the one in .env).
+        owner token (the one in .env).{" "}
+        <GuideLink guide="team-mode">Using Manifold as a team</GuideLink>
       </p>
 
       {authEnabled === false && (

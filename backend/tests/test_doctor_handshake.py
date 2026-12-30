@@ -165,7 +165,7 @@ def test_check_failure_carries_the_context_and_the_fix_commands(monkeypatch):
     assert "deadline 500ms" in report
     assert doctor.HANDSHAKE_FAILURE_CONTEXT in report
     assert "claude mcp add manifold" in report
-    assert "docs/mcp-setup.md" in report
+    assert "/docs/mcp-setup.md#troubleshooting-the-client-says" in report
 
 
 def test_handshake_report_has_a_header_and_a_verdict():

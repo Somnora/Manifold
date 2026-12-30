@@ -130,7 +130,7 @@ export function AuditLog() {
                       ? "The log could not be loaded."
                       : "Loading\u2026"
                     : filter === "all"
-                      ? "No activity yet. Register the MCP server (docs/mcp-setup.md) and let an agent loose."
+                      ? "Nothing has been done yet."
                       : "No entries match this filter."}
                 </td>
               </tr>

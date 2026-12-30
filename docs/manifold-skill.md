@@ -287,7 +287,7 @@ embedding model cannot chat: wait for `ready: true` and ask it at
    machine, riding the managed SSH tunnel). It speaks OpenAI Chat
    (`/v1/chat/completions`), Anthropic Messages (`/v1/messages`), OpenAI
    Responses (`/v1/responses`) and embeddings, so Claude Code, Codex and
-   OpenAI clients all work against it; see docs/openai-proxy.md. Never
+   OpenAI clients all work against it; see https://github.com/Somnora/Manifold/blob/main/docs/openai-proxy.md. Never
    expose a port on the instance itself; nothing on an instance may
    listen non-loopback. `get_gateway_metrics` shows what was served; a
    null field there means "not measured", never zero.
@@ -372,7 +372,7 @@ after a live test, and a cluster of more nodes is refused until then.
 
 ### Train a model from scratch (the Foundry)
 
-Three bundled recipes (see docs/train-your-own-model.md): `lerobot-act`
+Three bundled recipes (see https://github.com/Somnora/Manifold/blob/main/docs/train-your-own-model.md): `lerobot-act`
 trains a robot policy from random weights on episodes under
 `<filesystem>/datasets/<name>`; `smolvla-finetune` makes the same
 episodes language-conditioned (public base, no token); `nanogpt-pretrain`
@@ -385,7 +385,7 @@ hardware, never through the cloud (control loops need milliseconds).
 
 ### Fine-tune / distill
 
-The pipeline, end to end (see docs/distill-your-own-model.md):
+The pipeline, end to end (see https://github.com/Somnora/Manifold/blob/main/docs/distill-your-own-model.md):
 `vllm-serve` a teacher, `llm-synthesize` a dataset from it (set
 `output_format=alpaca` and `holdout_pct=10`), `llm-judge` to score and
 keep only the good rows, `axolotl-finetune` a student LoRA, `lora-merge`
@@ -456,7 +456,7 @@ Use it to hand a long job to an open-weight model on the user's GPU.
 
 Sessions survive a backend restart as `paused` with
 `interrupted_by_restart`; tool calls that were running say so in their
-results. Read those before resuming. Full guide: docs/agent-harness.md.
+results. Read those before resuming. Full guide: https://github.com/Somnora/Manifold/blob/main/docs/agent-harness.md.
 
 ### Research keys: one vault, every agent
 
@@ -502,7 +502,7 @@ command for this machine. `manifold-backend --doctor` (or `uv run
 manifold-doctor` in a dev checkout) reports what is wired and what is not.
 
 An agent that needs only some of the tools can be shown only those: the
-`MANIFOLD_MCP_TOOLS` setting, in docs/mcp-setup.md.
+`MANIFOLD_MCP_TOOLS` setting, in https://github.com/Somnora/Manifold/blob/main/docs/mcp-setup.md.
 
 Plain HTTP: the same operations exist on http://localhost:8000 (the
 desktop app or a dev backend must be running). GET /health confirms it.

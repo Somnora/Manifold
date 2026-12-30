@@ -1115,7 +1115,7 @@ CONFIG_MIGRATIONS: list[tuple[str, str, str]] = [
         r"^(\s*)boot_timeout_seconds:\s*900\s*$",
         r"\g<1>boot_timeout_seconds: 2400",
         "launch.boot_timeout_seconds 900 -> 2400 "
-        "(SXM boots routinely exceed 900s; see DECISIONS.md 2026-07-14)",
+        "(SXM boots routinely exceed 900s)",
     ),
 ]
 

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { CopyButton } from "@/components/CopyButton";
+import { GuideLink } from "@/components/GuideLink";
 
 // "Manifold is open" and "Manifold is connected to this agent session" are
 // different states, and Phase 88 started with a lost session where both
@@ -77,8 +78,8 @@ export function ConnectAgentPanel({
         the agent needs{" "}
         <span className="font-mono">MANIFOLD_API_TOKEN</span> in the MCP
         config&apos;s env block, or better a token of its own
-        (Settings, API access). Claude Desktop, Codex, and Gemini CLI:{" "}
-        <span className="font-mono">docs/mcp-setup.md</span>.
+        (Settings, API access). For Claude Desktop, Codex and Gemini CLI there is a{" "}
+        <GuideLink guide="mcp-setup">step-by-step guide</GuideLink>.
       </p>
       <p className="mt-2 text-xs text-zinc-500">
         An agent reads the definition of every tool it is given, in every

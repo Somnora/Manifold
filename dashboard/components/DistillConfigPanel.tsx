@@ -10,6 +10,7 @@ import {
 } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { uploadFile } from "@/lib/uploads";
+import { GuideLink } from "@/components/GuideLink";
 
 // Phase 84: draft the training config for a distillation run in plain words.
 // A training config is the YAML settings file a fine-tune reads: which base
@@ -134,7 +135,10 @@ export function DistillConfigPanel({
         A training config is the YAML settings file a fine-tune reads: which
         base model to start from, which dataset file to train on, and how long
         to run. Describe the job in plain words and a model drafts one for you
-        to review.
+        to review.{" "}
+        <GuideLink guide="distill-your-own-model">
+          The whole way to a small model of your own
+        </GuideLink>
       </p>
 
       {open && (

@@ -17,6 +17,7 @@ import { DemoButton } from "@/components/DemoButton";
 import { LocalFoldersCard } from "@/components/LocalFolders";
 import { ModelKeys } from "@/components/ModelKeys";
 import { PolicyCard } from "@/components/PolicyCard";
+import { GuideLink } from "@/components/GuideLink";
 import { PolicySettings } from "@/components/PolicySettings";
 import { PrincipalsPanel } from "@/components/PrincipalsPanel";
 import { ResearchKeysPanel } from "@/components/ResearchKeysPanel";
@@ -787,7 +788,9 @@ function ExternalMcpServersCard() {
             {MCP_EXAMPLE}
           </pre>
           <p>
-            More under &quot;External MCP servers&quot; in docs/agent-harness.md.
+            <GuideLink guide="agent-harness" at="external-mcp-servers">
+              More about external MCP servers
+            </GuideLink>
           </p>
         </div>
       ) : (

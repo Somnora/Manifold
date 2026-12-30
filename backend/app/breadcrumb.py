@@ -26,6 +26,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .guides import guide
+
 logger = logging.getLogger("manifold.breadcrumb")
 
 BREADCRUMB_DIR = Path.home() / ".config" / "manifold"
@@ -105,8 +107,8 @@ def breadcrumb_content(api_url: str) -> dict:
         ),
         "mcp_register": {
             "claude_code": register_command(),
-            "other_clients": "see docs/mcp-setup.md in the Manifold repo "
-                             "(Claude Desktop, Codex, Gemini CLI)",
+            "other_clients": f"see {guide('mcp-setup')} "
+                             f"(Claude Desktop, Codex, Gemini CLI)",
         },
         "doctor": doctor_command(),
         "install": str(Path(sys.executable).resolve()) if _FROZEN

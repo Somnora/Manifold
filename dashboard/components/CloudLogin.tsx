@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ask } from "@/components/Ask";
 import { CommandLine } from "@/components/ConnectAgentPanel";
 import { GoogleSignIn } from "@/components/GoogleSignIn";
+import { GuideLink } from "@/components/GuideLink";
 import { api, ApiError, type CloudSaved } from "@/lib/api";
 import { cloudName } from "@/lib/format";
 
@@ -177,7 +178,8 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
       />
       <p className="text-xs text-zinc-500">
         Then name the project that pays. A new project may use no GPUs at all until
-        Google raises its quota; the launch form shows it.
+        Google raises its quota; the launch form shows it.{" "}
+        <GuideLink guide="gcp">Google Cloud, step by step</GuideLink>
       </p>
       <div className="flex gap-2">
         <input

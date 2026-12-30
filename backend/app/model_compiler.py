@@ -426,7 +426,7 @@ RECIPES: tuple[AgentRecipe, ...] = (
                           "glm-4.6v"),
         reasoning_model_types=("glm4_moe", "glm4v_moe"),
         note="GLM-4.5/4.6 reason by default; their model cards name the "
-             "glm45 reasoning parser (see DECISIONS.md)"),
+             "glm45 reasoning parser"),
     AgentRecipe(
         "minimax_m3", model_types=("minimax_m3", "minimax_m3_vl"),
         name_aliases=("minimax-m3", "minimax-m3.1"),
