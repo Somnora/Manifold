@@ -163,7 +163,8 @@ const install = async (status) => {
   });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Connect a cloud" }).click();
-  await page.getByText(missing).first().waitFor();
+  await page.getByText("Lambda AI is not set up here yet.").waitFor();
+  ok(await page.getByText(missing).count() === 0, "a cloud that is not set up is no error");
   await page.getByPlaceholder("paste your Lambda Cloud API key").fill("secret_of_the_check");
   await page.getByRole("button", { name: "Validate and save" }).click();
   await page.getByText("The key works and is in use.").waitFor();
@@ -202,6 +203,30 @@ const install = async (status) => {
   ok(await page.getByText("Your Google project is saved, but").count() === 1 &&
      await page.getByText("add a cloud key").count() === 0,
      "a project without a login: the guide's last page knows that it is saved");
+  await page.close();
+}
+{
+  // A second cloud, connected where one launches. Its missing key stood there as
+  // an error, with "Try again" below it (Phase 530).
+  const status = { demo: false, demo_command: null, lambda_configured: true };
+  const { page } = await install(status);
+  let asked = 0;
+  page.on("request", (r) => { asked += /instance-types\?provider=shadeform/.test(r.url()); });
+  await page.route(`${BASE}/settings/shadeform-key`, (route) => {
+    status.shadeform_configured = true;
+    return route.fulfill({ json: { valid: true, applied_live: true, new_default: null } });
+  });
+  const tab = page.getByRole("button", { name: "Shadeform", exact: true });
+  await tab.click();
+  await page.getByRole("button", { name: "Connect Shadeform" }).click();
+  await page.waitForTimeout(500);
+  ok(asked === 0 && await page.getByRole("button", { name: "Try again" }).count() === 0,
+     "a cloud without a key is not asked, and can be connected in the launch form");
+  await page.getByPlaceholder("paste your Shadeform API key").fill("key_of_the_check");
+  await page.getByRole("button", { name: "Validate and save" }).click();
+  await page.locator("form", { hasText: "Which GPU do I need?" }).waitFor();
+  ok(asked > 0 && await tab.getAttribute("aria-pressed") === "true",
+     "then its machines are there, and it stays chosen");
   await page.close();
 }
 {

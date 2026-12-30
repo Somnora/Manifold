@@ -22,7 +22,9 @@ import { cloudName, formatMoney } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { AddThisKey } from "@/components/AddThisKey";
+import { ConnectCloud } from "@/components/CloudLogin";
 import { GoogleSignIn } from "@/components/GoogleSignIn";
+import { useSetUp } from "@/lib/useClouds";
 import { HardwareGuide } from "@/components/HardwareGuide";
 import {
   ACTIVE_TIMES,
@@ -270,10 +272,16 @@ async function offersOf(provider: string) {
 }
 
 export function LaunchForm({
+  first,
   onLaunched,
+  onConnected,
   onWatch,
 }: {
+  // The cloud to begin with. Without one it is the default cloud.
+  first?: string;
   onLaunched: () => void;
+  // A cloud was set up here, and let Manifold in.
+  onConnected: (cloud: string) => void;
   // Somebody wants a GPU that is not free: which one is not known here,
   // because the list does not let them choose it.
   onWatch: () => void;
@@ -304,15 +312,18 @@ export function LaunchForm({
   // nowhere else, so if the form drops it the person spending never sees
   // that the check was partial.
   const [launchWarning, setLaunchWarning] = useState("");
-  const [provider, setProvider] = useState("lambda");
+  const [provider, setProvider] = useState(first ?? "lambda");
   // Whether a human has picked a provider on this form. A click always
   // wins: the account default below only SEEDS the tab, and it arrives
   // asynchronously, so without this a preference landing a moment after
   // the click would silently move the launch to another cloud.
-  const providerPicked = useRef(false);
+  const providerPicked = useRef(!!first);
   // Whether that default was read, or could not be. Until then no cloud is
   // asked: it was always Lambda first, also for somebody without a key for it.
   const [settled, setSettled] = useState(false);
+  // A cloud without a login is not asked: its refusal stood here as an error.
+  const isSetUp = useSetUp(provider);
+  const asks = settled && isSetUp !== false;
   // null: Google has not answered yet. An error is not an empty list either:
   // the picker says "could not ask Google", never "you have none". A request of
   // its own, so that a slow or unconfigured project cannot take the form down.
@@ -339,9 +350,9 @@ export function LaunchForm({
     error: loadError,
     refresh: loadAgain,
   } = usePolling(
-    async () => (settled ? offersOf(provider) : null),
+    async () => (asks ? offersOf(provider) : null),
     ONCE,
-    settled ? provider : "",
+    asks ? provider : "",
   );
   const [askingAgain, setAskingAgain] = useState(false);
   const [taken, setTaken] = useState<typeof loaded>(null);
@@ -643,6 +654,19 @@ export function LaunchForm({
       </div>
     </div>
   );
+
+  if (settled && isSetUp === false) {
+    return (
+      <div className="rounded-lg border border-zinc-200 bg-white p-4">
+        {cloudSwitch}
+        <ConnectCloud
+          key={provider}
+          cloud={provider}
+          onSaved={(works) => works && onConnected(provider)}
+        />
+      </div>
+    );
+  }
 
   if (loadError && !loaded) {
     return (

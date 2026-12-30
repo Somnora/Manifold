@@ -7,9 +7,15 @@ import { ONCE, usePolling } from "@/lib/usePolling";
 // a key for it they asked it all the same, and somebody with another cloud saw
 // the missing key as an error on every page. null while nobody has answered: not
 // guessed.
-function useSetUp(cloud: "lambda" | "gcp"): boolean | null {
+export function useSetUp(cloud: string): boolean | null {
   const { data } = usePolling(() => api.settingsStatus(), ONCE);
-  return data && (data.mock || data[`${cloud}_configured`]);
+  if (!data) return null;
+  if (data.mock) return true;
+  return {
+    lambda: data.lambda_configured,
+    gcp: data.gcp_configured,
+    shadeform: data.shadeform_configured,
+  }[cloud] ?? null;
 }
 export const useLambda = () => useSetUp("lambda");
 export const useGoogle = () => useSetUp("gcp");

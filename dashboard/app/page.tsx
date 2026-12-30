@@ -73,6 +73,8 @@ export default function InstancesPage() {
   if (firstRun && !guided) setGuided(true);
   // A new form asks at once what the new key gives.
   const [setupChanges, setSetupChanges] = useState(0);
+  // The cloud that was set up in the launch form: it stays chosen there.
+  const [connected, setConnected] = useState<string>();
 
   // Launches still working their way toward an instance card.
   const inFlight = launches.filter((l) => IN_FLIGHT.includes(l.status));
@@ -116,16 +118,12 @@ export default function InstancesPage() {
       )}
       {setup && !setup.mock && !anyCloudConfigured && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <span className="font-medium">No cloud is set up yet:</span> add a key
-          for Lambda or Shadeform, or your Google login, in{" "}
-          <Link href="/settings" className="font-medium underline">
-            Settings
-          </Link>{" "}
-          to launch cloud GPUs, or open{" "}
+          <span className="font-medium">No cloud is set up yet:</span> connect
+          one below to rent a GPU. A small model also{" "}
           <Link href="/models?action=runner" className="font-medium underline">
-            Models page
-          </Link>{" "}
-          to serve local MLX / llama.cpp models on this computer at $0/hr.
+            runs on this computer
+          </Link>
+          , without a cloud and for free.
         </div>
       )}
       {setup?.demo && (
@@ -249,9 +247,15 @@ export default function InstancesPage() {
         </h2>
         <LaunchForm
           key={setupChanges}
+          first={connected}
           onLaunched={() => {
             setLaunched((n) => n + 1);
             refresh();
+          }}
+          onConnected={(cloud) => {
+            setConnected(cloud);
+            refreshSetup();
+            setSetupChanges((n) => n + 1);
           }}
           onWatch={() => setWanted({ type: "", region: "" })}
         />

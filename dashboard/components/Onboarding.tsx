@@ -147,13 +147,15 @@ function Welcome({
         Rent GPUs without losing track of the meter
       </h2>
       <p className="mt-2 text-sm text-zinc-600">
-        Manifold runs on your machine and drives cloud GPUs through one guarded
-        gateway. Three things it does whether or not you are watching:
+        Manifold runs on this computer and rents GPU machines in the cloud for
+        you: to run a model, to train one, or for your coding agent. Three
+        things it does every time:
       </p>
       <ul className="mt-3 space-y-2 text-sm text-zinc-600">
         <li>
           <span className="font-medium text-zinc-900">Refuses to overspend.</span>{" "}
-          Every launch passes a concurrency and an hourly-rate check first.
+          Before a launch it checks how many machines run and what they cost
+          per hour, against the limits you set.
         </li>
         <li>
           <span className="font-medium text-zinc-900">Saves before it destroys.</span>{" "}

@@ -25783,3 +25783,20 @@ then fills the ping, and the Jobs page shows each with its reason.
 
 **Why:** The ping is often the only thing that somebody reads who walked away,
 and its first words are all that the system shows.
+
+## 2026-12-30 - Phase 530: a cloud is connected where one launches
+
+**Decided:** The launch form knows whether the chosen cloud is set up. If it
+is not, it says so and has a button that opens the same key form as Settings
+(`ConnectCloud`). Such a cloud is not asked for its machines. After the key is
+saved the form stays at that cloud, also when another one is the default. The
+first window says what Manifold is for in plain words.
+
+**Alternatives:** A link to Settings only, as the watches and workspaces have
+it. Those work with one cloud; here somebody has just said which one they want.
+Opening the key form at once: the guide of the first visit has the same form in
+front of it.
+
+**Why:** Somebody who had skipped the guide saw a red box, "Lambda API: No
+Lambda API key configured", and a button "Try again" that could never help. It
+was found by walking through the app as a new user.

@@ -117,6 +117,31 @@ export function CloudKeyForm({
   );
 }
 
+// Where somebody chooses a cloud that is not set up here: it can be done right
+// there (Phase 530). The form comes with a click, for the guide of the first
+// visit has the same one.
+export function ConnectCloud({ cloud, onSaved }: { cloud: string; onSaved: Saved }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="space-y-3 text-sm text-zinc-600">
+      <p>{cloudName(cloud)} is not set up here yet.</p>
+      {!open ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700"
+        >
+          Connect {cloudName(cloud)}
+        </button>
+      ) : cloud === "gcp" ? (
+        <GoogleForm onSaved={onSaved} />
+      ) : (
+        <CloudKeyForm cloud={cloud as keyof typeof KEYS} onSaved={onSaved} />
+      )}
+    </div>
+  );
+}
+
 export function GoogleForm({ onSaved }: { onSaved: Saved }) {
   const [projectId, setProjectId] = useState("");
   const [zone, setZone] = useState("");
