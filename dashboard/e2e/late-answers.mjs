@@ -1043,6 +1043,18 @@ async function presetOfAModel() {
   is = await shows("32768 mistral openai_gptoss");
   ok(is === true && await page.getByRole("button", { name: "need openai here" }).count() === 1,
      `for a typed model its parsers are offered, and nothing is filled in unasked (${is})`);
+  // The answer about a model moved the field to the top of the form, away from
+  // whoever was typing in it.
+  const fit = await hold(page, (url) => url.pathname === "/estimate/model-fit");
+  await field("model_id").fill("openai/gpt-oss-120b");
+  await until(() => fit.asked() > 0);
+  await field("tool_call_parser").fill("");
+  await page.keyboard.type("llama3");
+  fit.open();
+  await page.getByRole("button", { name: "need openai here" }).waitFor();
+  await page.keyboard.type("_json");
+  ok(await field("tool_call_parser").inputValue() === "llama3_json",
+     `an answer about the model does not take the field away from somebody who types (${await field("tool_call_parser").inputValue()})`);
   await page.route(`${BASE}/tasks`, (route) => route.request().method() === "POST"
     ? route.fulfill({ status: 202, json: { task: { id: "t1", template: "vllm-serve" },
                                           advice: "This job was queued without a parser." } })

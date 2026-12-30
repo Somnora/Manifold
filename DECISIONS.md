@@ -26359,6 +26359,9 @@ Any later launch, whoever asked: a colleague's machine does not end somebody's w
   launch form, the job's own GPU, the deploy wizard and the form for a new volume propose
   it. It was used nowhere but for a region without a zone, and a new volume was proposed in
   the first zone of the alphabet: Taiwan. A volume can only be used in its own zone.
+- In the job form a field that the chosen model needs moves to the top only out of a closed
+  "More options", and stays there. It moved while somebody typed in it, whenever the answer
+  about the model came, and took the typed text along. A browser check failed by it once.
 - A quota note says "this machine needs 1", not "n1-standard-4-t4 needs 1".
 
 **Alternatives:** The place without the code: Google's and Lambda's consoles, the agents and

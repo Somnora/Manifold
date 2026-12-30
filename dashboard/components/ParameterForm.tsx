@@ -180,7 +180,12 @@ export function ParameterForm({
 
   // What has to be filled in stands first, and so does what the chosen model
   // needs. The rest is folded away when it is much: a model server has 20 of them.
-  const optional = template.parameters.filter((p) => !p.required && !suggested?.[p.name]);
+  // A field moves up only out of a closed fold and then stays: moved while
+  // somebody types in it, it loses what they type (Phase 566).
+  const [inFront, setInFront] = useState<string[]>([]);
+  const comesUp = Object.keys(suggested ?? {}).filter((name) => !inFront.includes(name));
+  if (!more && comesUp.length > 0) setInFront([...inFront, ...comesUp]);
+  const optional = template.parameters.filter((p) => !p.required && !inFront.includes(p.name));
   const folded = optional.length > FEW ? optional : [];
   const changed = folded.filter(
     (p) => values[p.name] && values[p.name] !== String(p.default ?? ""),
