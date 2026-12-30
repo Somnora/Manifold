@@ -20,7 +20,15 @@ import { TelemetryChart } from "@/components/TelemetryChart";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { ask } from "@/components/Ask";
 import { endAnyway } from "@/lib/endAnyway";
-import { cloudName, formatBytes, formatDate, formatMoney, whatIsLeft } from "@/lib/format";
+import {
+  cloudName,
+  formatBytes,
+  formatDate,
+  formatDuration,
+  formatMoney,
+  reachedBy,
+  whatIsLeft,
+} from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
 import { Terminal, MessageSquare, FileClock, FolderTree } from "lucide-react";
@@ -294,14 +302,6 @@ export function InstanceCard({
           <p className="mt-1 text-sm text-zinc-500">
             {instance.gpu_description || instance.instance_type} in{" "}
             {instance.region} at {formatMoney(instance.hourly_rate_usd)}/hr
-            {/* Which cloud, said only when it is not the default: a fleet
-                of Lambda boxes needs no label, a mixed fleet needs it
-                exactly where the money line is. */}
-            {instance.provider && instance.provider !== "lambda" && (
-              <span className="ml-1.5 rounded bg-sky-100 px-1.5 py-0.5 font-mono text-[10px] uppercase text-sky-700">
-                {instance.provider}
-              </span>
-            )}
           </p>
           <ActivityLine instance={instance} />
         </div>
@@ -425,15 +425,15 @@ export function InstanceCard({
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-zinc-400">Mode</dt>
+          <dt className="text-xs text-zinc-400">Reached by</dt>
           <dd className="mt-0.5 text-zinc-700">
-            {instance.connection_mode ?? "unknown"}
+            {reachedBy(instance.connection_mode)}
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-zinc-400">IP</dt>
+          <dt className="text-xs text-zinc-400">IP address</dt>
           <dd className="mt-0.5 font-mono text-xs text-zinc-700">
-            {instance.ip ?? "assigning..."}
+            {instance.ip ?? "none yet"}
           </dd>
         </div>
         <div>
@@ -455,16 +455,15 @@ export function InstanceCard({
         <div className="mt-2 flex items-center gap-2 text-xs">
           {instance.idle.keep_alive ? (
             <span className="text-emerald-700">
-              Idle auto-termination is off; this instance runs until you
-              terminate it
-              {instance.max_lifetime_seconds
-                ? " or it reaches its max lifetime below (keep-alive does not lift that)"
+              Kept alive: it does not end when it is idle, only when you end it
+              {instance.max_lifetime_seconds || instance.max_active_seconds
+                ? " or its time limit is reached"
                 : ""}
               .
             </span>
           ) : neverAnswered ? (
             <span className="text-zinc-500">
-              Idle timeout: {Math.round(instance.idle.timeout_seconds / 60)}m
+              Idle timeout: {formatDuration(instance.idle.timeout_seconds)}
             </span>
           ) : (
             <span
@@ -475,18 +474,13 @@ export function InstanceCard({
                   : "text-zinc-500"
               }
             >
-              Idle {Math.floor(instance.idle.idle_seconds / 60)}m; auto
-              terminates after{" "}
-              {Math.round(instance.idle.timeout_seconds / 60)}m idle (
-              {Math.max(
-                0,
-                Math.ceil(
-                  (instance.idle.timeout_seconds -
-                    instance.idle.idle_seconds) /
-                    60,
-                ),
-              )}
-              m left)
+              {instance.idle.idle_seconds < 60
+                ? `Ends when it is idle for ${formatDuration(instance.idle.timeout_seconds)}`
+                : `Idle for ${formatDuration(instance.idle.idle_seconds)}, ends after ${formatDuration(
+                    instance.idle.timeout_seconds,
+                  )} (${formatDuration(
+                    Math.max(0, instance.idle.timeout_seconds - instance.idle.idle_seconds),
+                  )} left)`}
             </span>
           )}
           {editingTimeout ? (
@@ -526,16 +520,16 @@ export function InstanceCard({
                 setEditingTimeout(true);
               }}
               className="text-zinc-400 hover:text-zinc-700"
-              title="Edit idle timeout"
+              aria-label="Change the idle timeout"
             >
-              (edit)
+              Change
             </button>
           )}
           <button
             onClick={toggleKeepAlive}
             className="rounded border border-zinc-300 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-50"
           >
-            {instance.idle.keep_alive ? "Resume auto-off" : "Keep alive"}
+            {instance.idle.keep_alive ? "End it when idle" : "Keep alive"}
           </button>
         </div>
       )}
@@ -554,14 +548,14 @@ export function InstanceCard({
           }`}
         >
           {instance.bootstrap.state === "running"
-            ? "Bootstrap script is still running. The instance counts as busy while it works, so the idle timeout will not reap it."
+            ? "Your setup script is still running. The machine counts as busy meanwhile, so the idle timeout does not end it."
             : instance.bootstrap.state === "exited"
               ? instance.bootstrap.exit_code === 0
-                ? "Bootstrap script finished successfully."
-                : `Bootstrap script failed (exit ${instance.bootstrap.exit_code}). The instance was left running and nothing was destroyed.`
+                ? "Your setup script finished."
+                : `Your setup script failed (exit ${instance.bootstrap.exit_code}). The machine runs on, and nothing on it was deleted.`
               : instance.bootstrap.state === "vanished"
-                ? "Bootstrap script ended without recording a result, so how it ended is not knowable. A reboot or something stopping it would both look like this."
-                : "Bootstrap script state unknown: this instance cannot be reached right now, which says nothing about whether the script is still running."}
+                ? "Your setup script ended without a result, so nobody can tell how. It looks like this when the machine was restarted or something stopped the script."
+                : "Manifold cannot reach the machine now, so it cannot tell whether your setup script still runs."}
           {instance.bootstrap.state === "exited" && instance.bootstrap.exit_code !== 0 ? (
             <>
               {" "}
@@ -595,22 +589,21 @@ export function InstanceCard({
                 : "text-zinc-500"
             }
           >
-            Max lifetime {Math.round(instance.max_lifetime_seconds / 3600)}h
+            Time limit: {formatDuration(instance.max_lifetime_seconds)} from its launch
             {instance.ceiling_seconds_remaining === null
-              ? " (start time unknown, so no countdown)"
+              ? " (when that was is not known)"
               : instance.ceiling_seconds_remaining > 0
-                ? ` (${Math.ceil(instance.ceiling_seconds_remaining / 60)}m left)`
+                ? ` (${formatDuration(instance.ceiling_seconds_remaining)} left)`
                 : " (reached)"}
-            . Manifold terminates it then, if it can reach it and save its
-            files first.
+            . Then Manifold ends it, if it can reach it and save its files first.
             {instance.ceiling_deferred_by
               ? ` Holding off: ${instance.ceiling_deferred_by}.`
               : ""}
           </span>
-        ) : (
+        ) : instance.max_active_seconds ? null : (
           <span className="text-zinc-400">
-            No max lifetime; this instance bills until it is idle or you stop
-            it.
+            No time limit: it costs money until{" "}
+            {instance.idle?.keep_alive ? "" : "it is idle or "}you end it.
           </span>
         )}
         {/* The ACTIVE-anchored ceiling (Phase 97): run time, boot excluded.
@@ -625,13 +618,13 @@ export function InstanceCard({
                 : "text-zinc-500"
             }
           >
-            Max active {Math.round(instance.max_active_seconds / 3600)}h
+            Time limit: {formatDuration(instance.max_active_seconds)} from when it is ready
             {instance.active_seconds_remaining === null
-              ? " (clock starts when the instance is active)"
+              ? ""
               : instance.active_seconds_remaining > 0
-                ? ` (${Math.ceil(instance.active_seconds_remaining / 60)}m left)`
+                ? ` (${formatDuration(instance.active_seconds_remaining)} left)`
                 : " (reached)"}
-            {". Counted from health-check pass, so boot never spent it."}
+            .
           </span>
         ) : null}
         {editingCeiling ? (
@@ -680,9 +673,9 @@ export function InstanceCard({
               setEditingCeiling(true);
             }}
             className="text-zinc-400 hover:text-zinc-700"
-            title="Total lifetime from launch acceptance, boot included"
+            aria-label="Change the time limit"
           >
-            (edit)
+            Change
           </button>
         )}
       </div>
@@ -692,15 +685,15 @@ export function InstanceCard({
       {everConnected && (
         <div className="mt-3 rounded border border-zinc-200 bg-zinc-50 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-medium text-zinc-700">IDE, SSH &amp; Background Runs</span>
+            <span className="text-sm font-medium text-zinc-700">Editor, SSH and background runs</span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setDetachedOpen("")}
                 className="rounded border border-zinc-300 bg-white px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100"
-                title="Inspect detached background commands and log tails on this instance"
+                title="Commands that run on without a terminal, and their logs"
               >
-                Detached Runs
+                Background runs
               </button>
               {!ideInfo ? (
                 <button
@@ -718,7 +711,7 @@ export function InstanceCard({
                   disabled={attachingIde}
                   className="rounded bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
                 >
-                  {attachingIde ? "Configuring..." : "Configure Attach"}
+                  {attachingIde ? "Setting up..." : "Set up VS Code or Cursor"}
                 </button>
               ) : (
                 <>
@@ -974,11 +967,12 @@ function DetachedCommandsModal({
         <div className="flex items-start justify-between gap-3 border-b border-zinc-200 pb-3">
           <div>
             <h3 id="detached-commands-title" className="text-base font-semibold text-zinc-900">
-              Detached Background Commands
+              Background runs
             </h3>
             <p className="text-xs text-zinc-500">
-              Instance <span className="font-mono">{instanceLabel}</span> · Survives SSH disconnects; logs live at{" "}
-              <span className="font-mono">~/.manifold/detached/</span>
+              On {instanceLabel}. They go on when the connection breaks or Manifold is
+              closed. Their logs are in{" "}
+              <span className="font-mono">~/.manifold/detached/</span> there.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1004,14 +998,14 @@ function DetachedCommandsModal({
             error={error}
             stale={stale}
             lastSuccess={lastSuccess}
-            what="detached commands"
+            what="background runs"
           />
 
           {rows === null ? (
-            <p className="text-xs text-zinc-400">Loading detached commands...</p>
+            <p className="text-xs text-zinc-400">Loading...</p>
           ) : rows.length === 0 ? (
             <p className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-xs text-zinc-500">
-              No detached commands recorded on this instance.
+              Nothing was started in the background on this machine.
             </p>
           ) : (
             <div className="space-y-2">
@@ -1034,15 +1028,15 @@ function DetachedCommandsModal({
                           <Badge
                             label={
                               row.exit_code === 0
-                                ? "exit 0"
+                                ? "done"
                                 : row.exit_code != null
-                                  ? `exit ${row.exit_code}`
-                                  : "vanished"
+                                  ? `failed (exit ${row.exit_code})`
+                                  : "ended, nobody knows how"
                             }
                             tone={row.exit_code === 0 ? "green" : "amber"}
                           />
                         ) : (
-                          <Badge label="active / unprobed" tone="zinc" />
+                          <Badge label="started" tone="zinc" />
                         )}
                         {row.note && (
                           <span className="truncate text-xs text-zinc-600">{row.note}</span>
@@ -1057,7 +1051,7 @@ function DetachedCommandsModal({
                           }
                           className="rounded border border-zinc-300 bg-white px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100"
                         >
-                          {active ? "Hide tail" : "Probe & tail"}
+                          {active ? "Hide log" : "Show log"}
                         </button>
                       </div>
                     </div>
@@ -1100,12 +1094,12 @@ function DetachedCommandTail({
   if (error) {
     return (
       <p className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
-        Probe failed: {error}
+        Could not ask the machine: {error}
       </p>
     );
   }
   if (!data) {
-    return <p className="mt-2 text-xs text-zinc-400">Probing live status &amp; log tail...</p>;
+    return <p className="mt-2 text-xs text-zinc-400">Asking the machine...</p>;
   }
   return (
     <div className="mt-2 space-y-1.5 border-t border-zinc-200 pt-2">
@@ -1123,7 +1117,7 @@ function DetachedCommandTail({
           }
         />
         {data.exit_code !== null && (
-          <span className="font-mono text-zinc-600">exit_code={data.exit_code}</span>
+          <span className="font-mono text-zinc-600">exit {data.exit_code}</span>
         )}
         {data.created_by && (
           <span className="text-zinc-400">by {data.created_by}</span>
@@ -1135,7 +1129,7 @@ function DetachedCommandTail({
         </pre>
       ) : (
         <p className="text-xs text-zinc-500">
-          Log tail unavailable ({data.state === "unreachable" ? "instance unreachable" : "no log returned"}).
+          {data.state === "unreachable" ? "The machine cannot be reached now, so its log cannot be read." : "The machine gave no log."}
         </p>
       )}
     </div>

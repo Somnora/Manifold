@@ -323,11 +323,30 @@ const top = async (name) => (await page.getByRole("heading", { name, exact: true
 ok(await top("Running instances") < await top("Launch an instance"), "what runs is above the launch form");
 const lists = page.locator("form", { hasText: "Which GPU do I need?" });
 await lists.locator("option", { hasText: "manifold-data" }).first().waitFor({ state: "attached" });
-ok(!await lists.getByText("Max lifetime", { exact: true }).isVisible(), "what most launches leave alone is folded away");
+ok(!await lists.getByText("Time limit from the launch").isVisible(), "what most launches leave alone is folded away");
 await lists.getByText("More options").click();
-await lists.locator("label", { hasText: /^Max lifetime/ }).locator("select").selectOption("7200");
+await lists.locator("label", { hasText: /^Time limit from the launch/ }).locator("select").selectOption("7200");
 await lists.getByText("More options").click();
 ok(await lists.getByText("1 set").isVisible(), "and what is set in there is counted while it is folded");
+
+// When it ends (Phase 488). An hour and a half was called "2h", and a machine
+// that is kept alive "bills until it is idle".
+const limits = { max_lifetime_seconds: null, ceiling_seconds_remaining: null, ceiling_deferred_by: null,
+  max_active_seconds: null, active_seconds_remaining: null };
+const idle = { idle_seconds: 720, timeout_seconds: 1800, keep_alive: false };
+for (const [now, says, never] of [
+  [{ idle }, ["Idle for 12m, ends after 30m (18m left)", "No time limit: it costs money until it is idle or you end it."], "Time limit:"],
+  [{ idle: { ...idle, idle_seconds: 0 }, max_lifetime_seconds: 5400, ceiling_seconds_remaining: 3570 },
+   ["Ends when it is idle for 30m", "Time limit: 1h 30m from its launch (1h left)."], "No time limit"],
+  [{ idle: { ...idle, keep_alive: true } }, ["Kept alive: it does not end when it is idle, only when you end it.",
+   "No time limit: it costs money until you end it."], "idle or"],
+  [{ idle, max_active_seconds: 14400 }, ["Time limit: 4h from when it is ready."], "No time limit"]]) {
+  answer = { instances: [{ ...box, ...limits, ...now }], clouds_not_answering: [], turned_off: [] };
+  await open();
+  await page.getByText(says[0]).waitFor({ timeout: 10000 });
+  const card = (await body.innerText()).replace(/\s+/g, " ");
+  ok(says.every((text) => card.includes(text)) && !card.includes(never), `the card says when it ends: ${says.at(-1)}`);
+}
 
 // Nobody has looked yet, or nobody could tell: only the second is worth a word.
 const cannot = "the instance did not answer";

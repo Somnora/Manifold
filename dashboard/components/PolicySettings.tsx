@@ -35,8 +35,8 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
   },
   instance_ceiling: {
     about: "Money",
-    label: "An instance is near, or past, its max lifetime",
-    hint: "The heads-up before Manifold terminates on a lifetime ceiling, and the cases where it hit the ceiling and deliberately did not destroy the box.",
+    label: "A machine is near, or past, its time limit",
+    hint: "Before Manifold ends it, and when it was not ended because its files could not be saved.",
   },
   instance_unreachable: {
     about: "Money",
@@ -90,8 +90,8 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
   },
   bootstrap_failed: {
     about: "Machines",
-    label: "A launch's bootstrap script fails",
-    hint: "The instance is left running either way: nothing is destroyed because a setup script exited nonzero, so this notification is how you find out.",
+    label: "A launch's setup script fails",
+    hint: "The machine runs on and costs money, so this is how you find out.",
   },
   disk_nearly_full: {
     about: "Machines",

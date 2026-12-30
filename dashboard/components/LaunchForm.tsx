@@ -807,7 +807,7 @@ export function LaunchForm({
                   </option>
                 ))}
             <option value={SCRATCH_ONLY}>
-              None - scratch only
+              None, only the machine&rsquo;s own disk
               {isGcp
                 ? volumeAnswer === null
                   ? " (asking Google for your volumes...)"
@@ -832,8 +832,8 @@ export function LaunchForm({
             onChange={(e) => setPurpose(e.target.value)}
           />
           <span className="mt-1 block text-[11px] font-normal text-zinc-400">
-            Shown wherever this instance is listed. It is how agents and
-            other sessions know not to touch your box.
+            Shown wherever the machine is listed, so that agents and other
+            people leave it alone.
           </span>
         </label>
       </div>
@@ -842,16 +842,15 @@ export function LaunchForm({
           said where the choice is made rather than in a doc. */}
       {selectedVolume ? (
         <p className="mt-2 text-[11px] text-zinc-500">
-          {selectedVolume.name} mounts at {selectedVolume.mount_point} and
-          survives this instance. It is zonal, so the zone above is locked to{" "}
-          {selectedVolume.zone}; only one volume attaches per instance; and it
-          bills for its full {selectedVolume.size_gb} GiB whether an instance
-          is attached or not (about $
-          {selectedVolume.list_price_usd_per_month.toFixed(2)}/month at
-          Google&rsquo;s list price).
+          {selectedVolume.name} is the folder {selectedVolume.mount_point} on the
+          machine, and stays when the machine ends. It can only be used in its own
+          zone, {selectedVolume.zone}. All of its {selectedVolume.size_gb} GiB cost
+          money, also while no machine uses it: about $
+          {selectedVolume.list_price_usd_per_month.toFixed(2)} a month at
+          Google&rsquo;s list price.
           {selectedVolume.formatted_at
             ? ""
-            : " Manifold formats it on first use, before this launch reports ready."}
+            : " It is new, so Manifold formats it while the machine starts."}
         </p>
       ) : null}
 
@@ -900,18 +899,18 @@ export function LaunchForm({
             </label>
           )}
           <label className="block text-xs font-medium text-zinc-600">
-            Connection
+            Reached by
             <select
               className={`${field} mt-1`}
               value={mode}
               onChange={(e) => setMode(e.target.value)}
             >
-              <option value="direct-ssh">direct-ssh</option>
-              <option value="tailscale">tailscale</option>
+              <option value="direct-ssh">its public address</option>
+              <option value="tailscale">Tailscale</option>
             </select>
           </label>
           <label className="block text-xs font-medium text-zinc-600">
-            Idle Timeout
+            Idle timeout
             <select
               className={`${field} mt-1`}
               value={idleTimeout}
@@ -924,9 +923,12 @@ export function LaunchForm({
               <option value="14400">4 hours</option>
               <option value="28800">8 hours</option>
             </select>
+            <span className="mt-1 block text-[11px] font-normal text-zinc-400">
+              Ends the machine when nothing used it for this long.
+            </span>
           </label>
           <label className="block text-xs font-medium text-zinc-600">
-            Max lifetime
+            Time limit from the launch
             <select
               className={`${field} mt-1`}
               value={maxLifetime}
@@ -939,9 +941,12 @@ export function LaunchForm({
               <option value="86400">24 hours</option>
               <option value="259200">3 days</option>
             </select>
+            <span className="mt-1 block text-[11px] font-normal text-zinc-400">
+              Ends it also while it is in use. Starting counts, 5 to 40 minutes.
+            </span>
           </label>
           <label className="block text-xs font-medium text-zinc-600">
-            Max active time
+            Time limit once it is ready
             <select
               className={`${field} mt-1`}
               value={maxActive}
@@ -955,17 +960,15 @@ export function LaunchForm({
               <option value="86400">24 hours</option>
             </select>
             <span className="mt-1 block text-[11px] font-normal text-zinc-400">
-              Counted from when the instance becomes active; boot never
-              spends it. Max lifetime above stays the outer bound.
+              The same, without the time it takes to start.
             </span>
           </label>
         </div>
-        {maxLifetime ? (
+        {maxLifetime || maxActive ? (
           <p className="mt-2 text-xs text-zinc-500">
-            Maximum total lifetime, from launch acceptance - includes boot (5-40
-            min). Unlike the idle timeout, nothing on the instance can push this
-            out, not even a model that it serves. Manifold terminates the
-            instance at that point if it can reach it and save its files first.
+            At the limit Manifold ends the machine, also one that serves a model or
+            runs your commands, if it can reach it and save its files first. A job
+            that is running may finish.
           </p>
         ) : null}
         {/* Extra filesystems: deliberately quiet and below the main grid. One
@@ -977,7 +980,7 @@ export function LaunchForm({
           <div className="mt-3 border-t border-zinc-100 pt-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-zinc-600">
-                Also mounted
+                More filesystems
               </span>
               {extraFilesystems.map((name) => (
                 <span
@@ -999,7 +1002,7 @@ export function LaunchForm({
               ))}
               {extraFilesystems.length === 0 && (
                 <span className="text-[11px] text-zinc-400">
-                  just {filesystem}
+                  only {filesystem}
                 </span>
               )}
               {attachableFilesystems.length > 0 &&
@@ -1024,17 +1027,15 @@ export function LaunchForm({
             </div>
             <p className="mt-1 text-[11px] text-zinc-400">
               {extraFilesystems.length >= MAX_EXTRA_FILESYSTEMS
-                ? `${MAX_EXTRA_FILESYSTEMS} extra filesystems is the limit. `
+                ? `More than ${MAX_EXTRA_FILESYSTEMS} are not possible. `
                 : ""}
-              Extras mount at /lambda/nfs/&lt;name&gt; and are yours to read and
-              write from the terminal, a command, or the Files browser. Jobs
-              still use {filesystem}, the filesystem chosen above. Filesystems
-              attach only at launch, so pick them now.
+              Each is the folder /lambda/nfs/&lt;name&gt; on the machine. Jobs keep
+              using {filesystem}, chosen above. One cannot be added later.
             </p>
           </div>
         ) : null}
         <label className="mt-3 block text-xs font-medium text-zinc-600">
-          Bootstrap script
+          Setup script
           <textarea
             className={`${field} mt-2 font-mono`}
             rows={6}
@@ -1045,18 +1046,15 @@ export function LaunchForm({
           />
         </label>
         <p className="mt-1 text-[11px] text-zinc-500">
-          Bash, run once on the instance when it comes up. It keeps running
-          if you close this page or restart Manifold, and the instance
-          counts as busy while it works, so the idle timeout will not reap
-          it mid-install. If the script fails, the instance is left running
-          and you get a notification - nothing is destroyed over a bad setup
-          line. Up to 16 KiB.
+          Bash, run once when the machine is ready, also with this page closed.
+          The idle timeout waits for it. If it fails, the machine runs on and you
+          get a notification. Up to 16 KiB.
         </p>
       </details>
 
       <p className="mt-2 text-xs text-zinc-500">
-        Manifold keeps the idle timeout and both maximum times, not the cloud.
-        While it is closed or its computer sleeps, the instance runs on.
+        Manifold ends machines, not the cloud. While Manifold is closed or this
+        computer sleeps, a machine runs on and costs money.
       </p>
 
       <div className="mt-3 flex items-center justify-between gap-4">
@@ -1081,11 +1079,11 @@ export function LaunchForm({
             </span>
           ) : loaded && scratchOnly ? (
             <span className="text-amber-700">
-              Scratch only: everything on this instance is deleted when it
-              terminates. Transfer your files first, or turn on
+              Without a filesystem, everything on the machine is deleted when it
+              ends. Copy your files before that, or turn on
               &ldquo;Download to this machine&rdquo; under Settings,
-              &ldquo;When an instance shuts down&rdquo;, and termination will
-              save them automatically. Models can
+              &ldquo;When an instance shuts down&rdquo;, and Manifold saves them by
+              itself. Models can
               be served on it, but trainings, scripts and most other jobs keep
               their files on a filesystem and do not run there. One cannot be
               attached later

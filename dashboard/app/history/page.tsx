@@ -9,7 +9,7 @@ import { AuditLog } from "@/components/AuditLog";
 import { PageTitle } from "@/components/PageTitle";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { SpendSummaryPanel } from "@/components/SpendSummary";
-import { formatDate, formatDuration, formatMoney } from "@/lib/format";
+import { formatDate, formatDuration, formatMoney, reachedBy } from "@/lib/format";
 
 // Activity: everything that happened, in three ledgers. "Spend" is the
 // backend's spend summary over the launch history; "Audit" is the full
@@ -247,7 +247,7 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
           )}
         </td>
         <td className="px-4 py-2 text-zinc-600">{l.region}</td>
-        <td className="px-4 py-2 text-zinc-600">{l.connection_mode}</td>
+        <td className="px-4 py-2 text-zinc-600">{reachedBy(l.connection_mode)}</td>
         <td className="px-4 py-2">
           <StatusBadge status={l.status} />
           {script && (
@@ -286,7 +286,7 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
           <td colSpan={8} className="px-4 py-3">
             {script && (
               <p className="mb-1.5 break-words text-xs text-red-700">
-                Bootstrap script failed (exit {script.exit_code}).{" "}
+                The setup script failed (exit {script.exit_code}).{" "}
                 {script.reason ?? "Its log gave no reason, or could not be read."}
               </p>
             )}

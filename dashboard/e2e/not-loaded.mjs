@@ -434,7 +434,7 @@ async function noFilesystem() {
   ok(await until(async () => await choice.count() === 1
                  && await choice.inputValue() === `manifold-${region}`)
      && asked.every(([name, where]) => name === `manifold-${region}` && where === region)
-     && !(await page.getByText(/Scratch only: everything/).count()),
+     && !(await page.getByText(/Without a filesystem, everything/).count()),
      "one click makes a filesystem, and the launch takes it");
   await page.close();
 }

@@ -68,7 +68,7 @@ function RulesBlock({ label, rules }: { label: string; rules: PolicyRules }) {
     lines.push(`regions: ${rules.allowed_regions.join(", ")}`);
   if (rules.max_hourly_rate_usd)
     lines.push(`rate cap: $${rules.max_hourly_rate_usd.toFixed(2)}/hr per instance`);
-  if (rules.require_max_lifetime) lines.push("max lifetime required");
+  if (rules.require_max_lifetime) lines.push("a time limit from the launch is required");
   if (rules.allow_remote_code !== null)
     lines.push(
       `code from a model's repo: ${rules.allow_remote_code ? "permitted" : "refused"}`,

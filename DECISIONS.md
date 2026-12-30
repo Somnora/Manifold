@@ -24990,3 +24990,21 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - The audit log keeps the full id: it is looked up there, not read aloud.
 - "Max lifetime", "max active time" and "bootstrap script" are "time limit" and
   "setup script" in these messages.
+
+## 2026-12-30 - Phase 488: the machine card and the launch form in plain words
+
+- These two are what the owner uses most, and they still said "direct-ssh",
+  "auto terminates after 30m idle", "max lifetime", "Bootstrap script", "Configure
+  Attach" and "Probe & tail". They say "Reached by: public address", "Idle for 12m,
+  ends after 30m (18m left)", "Time limit", "Setup script", "Set up VS Code or
+  Cursor" and "Show log" now.
+- Three texts were wrong and not only hard to read. A time limit of an hour and a
+  half showed as "2h" (rounded to hours), 59.5 minutes as "60m" or "1h 60m". A
+  machine that is kept alive "bills until it is idle". A machine with a limit from
+  when it is ready also said that it has none.
+- Two limits stay two fields ("from the launch", "once it is ready"): the first
+  bounds the bill, the second the work. Each has a line that says what counts.
+- Not renamed: the names in the API, the tools of agents and the audit log
+  (`max_lifetime_seconds`, `bootstrap`, `run_detached`). "Idle timeout" and "Keep
+  alive" stay too, because messages of the backend and the bell use them.
+- The cloud stood twice in the head of a card; the second is gone.

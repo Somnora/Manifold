@@ -21,9 +21,16 @@ export function formatDate(iso: string): string {
 
 export function formatDuration(seconds: number): string {
   if (seconds < 60) return `${Math.round(seconds)}s`;
-  const h = Math.floor(seconds / 3600);
-  const m = Math.round((seconds % 3600) / 60);
-  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  const minutes = Math.round(seconds / 60);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return [h && `${h}h`, m && `${m}m`].filter(Boolean).join(" ");
+}
+
+// How Manifold reaches a machine, for the modes "direct-ssh" and "tailscale".
+export function reachedBy(mode: string | null): string {
+  if (mode === "direct-ssh") return "public address";
+  return mode === "tailscale" ? "Tailscale" : (mode ?? "not known");
 }
 
 const CLOUD_NAMES: Record<string, string> = {
