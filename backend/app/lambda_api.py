@@ -44,6 +44,15 @@ class LambdaAPIError(Exception):
         self.status = status
 
     @property
+    def said(self) -> str:
+        """What a person is told: what is wrong, and what Lambda advises. The
+        advice was left out everywhere until Phase 551."""
+        wrong, advice = self.message.strip(), self.suggestion.strip()
+        if not advice or advice in wrong:
+            return wrong
+        return f"{wrong}{'' if wrong.endswith(('.', '!', '?')) else '.'} {advice}"
+
+    @property
     def is_capacity_error(self) -> bool:
         return self.code == INSUFFICIENT_CAPACITY
 

@@ -778,7 +778,7 @@ class Autopilot:
         except TerminationRefused as exc:
             return {"error": exc.for_a_model}
         except LambdaAPIError as exc:
-            return {"error": exc.message}
+            return {"error": exc.said}
         except ProviderError as exc:
             return {"error": str(exc)}
         except (KeyError, TypeError, ValueError) as exc:

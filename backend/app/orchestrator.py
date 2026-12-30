@@ -6643,7 +6643,7 @@ class Orchestrator:
                     # Non-capacity errors are not retryable: fail loudly.
                     self.db.update_launch(
                         plan.launch_id, status="failed",
-                        error=f"{err.code}: {err.message}",
+                        error=f"Lambda refused the launch: {err.said} ({err.code})",
                         **_NO_CREATE_PENDING,
                     )
                     return None

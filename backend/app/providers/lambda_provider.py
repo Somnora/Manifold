@@ -68,7 +68,7 @@ class LambdaProvider(CloudProvider):
                 return None
             # A 5xx, a rate limit, a key that is refused right now: nothing was
             # said about the machine.
-            raise ProviderUnreachable(f"Lambda API: {exc.message}") from exc
+            raise ProviderUnreachable(f"Lambda API: {exc.said}") from exc
         except ProviderUnreachable:
             raise
         except Exception as exc:        # an answer in a shape nobody expected

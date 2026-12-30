@@ -26114,3 +26114,16 @@ runs nothing of ours.
 
 **Not tried:** any of this against the real Google. The texts are from its
 documentation and from reports of others.
+
+## 2026-12-30 - Phase 551: Lambda's advice is shown with its refusal
+
+**Decided:** Lambda's errors have a message and a `suggestion`. Manifold read both
+and showed only the first. `LambdaAPIError.said` is both, and whoever tells a person
+or an agent takes it. A failed launch says "Lambda refused the launch: ...", with
+Lambda's code in brackets at the end instead of in front.
+
+**Alternatives:** Sentences of our own, as for Google (536, 549, 550): Lambda's are
+already written for the person, and they change with its rules.
+
+**Why:** The first refusal that a new account meets is "Your account is inactive".
+That a payment method is missing stood in the part that nobody saw.

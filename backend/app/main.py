@@ -2064,7 +2064,7 @@ def create_app(
     async def _lambda_error(request, exc: LambdaAPIError):
         return SafeJSONResponse(
             status_code=exc.status if exc.status >= 400 else 502,
-            content={"detail": f"Lambda API: {exc.message}",
+            content={"detail": f"Lambda API: {exc.said}",
                      "code": exc.code, "suggestion": exc.suggestion},
         )
 
@@ -2348,7 +2348,7 @@ def create_app(
         except LambdaAPIError as exc:
             await candidate.close()
             raise HTTPException(
-                400, f"Lambda rejected this key: {exc.message}"
+                400, f"Lambda rejected this key: {exc.said}"
             )
         except ProviderUnreachable as exc:
             await candidate.close()
@@ -3109,7 +3109,7 @@ def create_app(
                 f"{PLACEMENT_READ_TIMEOUT_SECONDS:.0f} seconds; its "
                 f"capacity is unknown, not empty")
         except LambdaAPIError as exc:
-            return name, None, None, f"Lambda API: {exc.message}"
+            return name, None, None, f"Lambda API: {exc.said}"
         except ProviderError as exc:
             return name, None, None, str(exc) or type(exc).__name__
         except Exception as exc:   # noqa: BLE001 - named in the answer
@@ -8930,7 +8930,7 @@ def create_app(
                 "provider" if exc.status_code == 503 else "plan")
         except LambdaAPIError as exc:
             raise autowake_module.WakeRefused(
-                f"Lambda API: {exc.message}", "provider")
+                f"Lambda API: {exc.said}", "provider")
         except ProviderError as exc:
             raise autowake_module.WakeRefused(str(exc), "provider")
 
