@@ -46,7 +46,7 @@ from .db import LIVE_LAUNCH_STATUSES, NOT_FINITE, Database, not_finite, utcnow
 from .data_safety import describe_size
 from .disk import disk_is_full
 from .image_checker import ImageChecker
-from .lambda_api import LambdaAPIError, LambdaClient
+from .lambda_api import REGION_NAMES, LambdaAPIError, LambdaClient
 from .model_client import ModelClientError, engine_hint, served_models
 from .job_errors import LOOK_AT, what_the_log_says
 from .job_files import JobFiles, earlier_name, sha256_of_the_first
@@ -100,6 +100,15 @@ class StoppedMeanwhile(Exception):
 class NothingSent(ConnectionError):
     """The connection was gone, or the machine took no more, before a job's
     command was sent: nothing of it runs (Phase 290)."""
+
+
+def _places(regions: list[str], most: int = 4) -> str:
+    """Regions by their names, as the pages call them."""
+    named = [f"{REGION_NAMES[code]} ({code})" if code in REGION_NAMES else code
+             for code in regions[:most]]
+    if len(regions) > most:
+        named.append(f"{len(regions) - most} more")
+    return " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))
 
 
 def _what_it_said(exc: Exception) -> str:
@@ -7213,12 +7222,12 @@ class Dispatcher:
         checker reads 'watching' rows only, so this runs once per watch.
         """
         self.db.update_watch(watch["id"], status="unanswerable")
-        what = f"{watch['instance_type']} in {watch['region']}"
+        what = f"{watch['instance_type']} in {watch['region'] or 'any region'}"
         self.db.record_audit(
             "backend", "capacity_watch_unanswerable",
             f"watch {watch['id']}: the {provider} catalog lists where "
             f"{watch['instance_type']} is sold, not whether "
-            f"{watch['region']} has capacity; the watch will not fire")
+            f"{watch['region'] or 'a region'} has capacity; the watch will not fire")
         if self.notifier is not None:
             # Sent under capacity_available because that is the capacity
             # watches' own toggle (the "Job parked" notice shares it too).
@@ -7366,9 +7375,8 @@ class Dispatcher:
             if types is None:
                 continue
             info = types.get(watch["instance_type"])
-            has_capacity = (info.capacity_in(watch["region"])
-                            if info is not None else False)
-            if has_capacity is None:
+            free_in = info.regions_with_capacity if info is not None else []
+            if free_in is None:
                 # This cloud's catalog lists where the type is SOLD, not
                 # where it is in stock. There is no reading to match, so
                 # the watch neither fires nor launches, and last_checked
@@ -7378,7 +7386,9 @@ class Dispatcher:
                 continue
             self.db.update_watch(watch["id"], last_checked=now)
             lost = watch["triggered_at"]        # its last launch got no machine
-            if not has_capacity:
+            if watch["region"]:
+                free_in = [region for region in free_in if region == watch["region"]]
+            if not free_in:
                 if lost:        # the catalog knows it now: the next one is new
                     self.db.update_watch(watch["id"], triggered_at=None)
                 continue
@@ -7388,10 +7398,11 @@ class Dispatcher:
             if self._watch_cancelled(watch):
                 continue
             # Capacity found.
-            self.db.update_watch(watch["id"], status="available", triggered_at=now)
+            self.db.update_watch(watch["id"], status="available", triggered_at=now,
+                                 free_in=free_in)
             self.db.record_audit(
                 "backend", "capacity_available",
-                f"{watch['instance_type']} in {watch['region']} (watch {watch['id']})",
+                f"{watch['instance_type']} in {', '.join(free_in)} (watch {watch['id']})",
             )
             launches = (watch["auto_launch"] and watch["filesystem"]
                         and self.settings.watches.auto_launch_enabled)
@@ -7400,10 +7411,9 @@ class Dispatcher:
             # One with it says what came of the launch.
             if not launches:
                 self._ring_watch(
-                    watch,
-                    f"{watch['instance_type']} available in {watch['region']}",
-                    "Capacity watch matched. Launch it from the dashboard "
-                    "while it lasts.")
+                    watch, f"{info.description} is free",
+                    f"In {_places(free_in)}. Launch it on the Machines page while it "
+                    f"lasts.")
             if self.on_capacity_available:
                 try:
                     self.on_capacity_available(watch)

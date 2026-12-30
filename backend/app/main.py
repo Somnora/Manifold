@@ -766,7 +766,7 @@ class CreateVolumeRequest(RequestModel):
 
 class WatchRequest(RequestModel):
     instance_type: str
-    region: str
+    region: str | None = None          # None: any region (Phase 556)
     filesystem: str | None = None      # required only for auto_launch
     auto_launch: bool = False
     # Which cloud's catalog to watch (Phase 114). None = the account default
@@ -6829,11 +6829,18 @@ def create_app(
                      f"could never be admitted. Create the watch without "
                      f"auto_launch to be notified when {req.instance_type} "
                      f"has capacity, then launch it yourself.")
+        if req.region is not None and not req.region.strip():
+            raise HTTPException(
+                422, "region is empty: name one, or leave it out to watch every region")
         if req.auto_launch:
             if not req.filesystem:
                 raise HTTPException(
                     400, "auto_launch requires a filesystem to attach"
                 )
+            if req.region is None:
+                raise HTTPException(
+                    400, "auto_launch attaches a filesystem, and a filesystem belongs to "
+                         "one region: name that region.")
             try:
                 await orchestrator.check_later_launch(
                     instance_type=req.instance_type, region=req.region,
@@ -6852,7 +6859,7 @@ def create_app(
         )
         db.record_audit(
             current_principal(), "watch_create",
-            f"{watch_id}: {req.instance_type} in {req.region}"
+            f"{watch_id}: {req.instance_type} in {req.region or 'any region'}"
             f"{' (auto-launch)' if req.auto_launch else ''}",
         )
         return {"watch": db.get_watch(watch_id)}

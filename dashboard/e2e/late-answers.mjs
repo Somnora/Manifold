@@ -231,8 +231,13 @@ async function capacityWatch() {
   ok(await button.isDisabled() && (await storage.inputValue()) === ""
      && (await page.getByText(/you have none in r1/).count()) === 1,
      "without one there it says so, instead of being refused");
+  await region.selectOption("");
+  ok(await button.isDisabled() && (await page.getByText(/a filesystem belongs to one region/).count()) === 1,
+     "a machine that is launched at once needs its region");
   await form.getByLabel("Launch it at once").uncheck();
   ok(await button.isEnabled(), "only watching needs none");
+  got = await watched();
+  ok(got === "undefined undefined", `any region can be watched (${got})`);
   await page.close();
 }
 

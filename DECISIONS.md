@@ -26177,3 +26177,19 @@ the refusal in place of the way to set the cloud up, and one more click later do
 somebody new. "Rejected this key" sends them to make another key, which ends the same.
 Seen by walking through the first launch with a stand-in for Lambda that says so. The
 notice above the machines and a waiting job now give the advice too (Phase 551).
+
+## 2026-12-30 - Phase 556: a watch for any region
+
+**Decided:** `POST /watches` without a region watches all of them (`region: null`), and
+`free_in` holds where the GPU was free when it was found. The form proposes "Any
+region" to whoever has no filesystem, and otherwise the region of their files as
+before. The bell names the GPU and the places in words, and the launch form calls a
+region without capacity "none free now": Lambda does not say more than that.
+
+**Alternatives:** Launching at once in any region: such a launch attaches a filesystem,
+which belongs to one region, so it is refused and the form asks for the region.
+Launching without a filesystem instead: what the machine makes would be lost with it,
+and nobody is there to say so to.
+
+**Why:** Walked through a first launch while Lambda had nothing free. The way out was a
+watch, and it asked a stranger to pick one of 18 regions and hope.

@@ -39,7 +39,7 @@ import {
 //   1. Pick a GPU — available types first, cheapest to priciest; the ones
 //      that are out of capacity are greyed out and unselectable.
 //   2. Pick a region — only the regions where that GPU is available are
-//      selectable; the rest are greyed with "not available for this type".
+//      selectable; the rest are greyed with "none free now".
 //   3. Filesystem narrows to the chosen region (they are region-locked) —
 //      or "scratch only": no filesystem at all, launchable in ANY region
 //      with capacity. Everything on a scratch-only instance dies with it,
@@ -829,7 +829,9 @@ export function LaunchForm({
                   ? r.hasFs
                     ? " · has filesystem"
                     : ""
-                  : " (not available for this type)"}
+                  : capacityKnown
+                    ? " (none free now)"
+                    : " (not offered there)"}
               </option>
             ))}
           </select>

@@ -297,15 +297,20 @@ await page.route(`${BASE}/watches**`, (route) => {
   }
   return route.fulfill({ json: { auto_launch_enabled: true, watches: [
     { ...watch, status: "watching", detail: "somebody else was faster" },
-    { ...watch, id: "w-2", status: "available", detail: "One instance runs already." }] } });
+    { ...watch, id: "w-2", status: "available", detail: "One instance runs already." },
+    { ...watch, id: "w-3", status: "available", detail: null, auto_launch: 0, region: null,
+      free_in: ["us-east-1", "us-west-1"] }] } });
 });
 await open();
 await page.getByText("Still watching: somebody else was faster", { exact: true }).waitFor({ timeout: 10000 });
 ok(true, "a watch whose launch got no machine says that it goes on");
 await page.getByText("Not launched: One instance runs already.", { exact: true }).waitFor();
 ok(true, "one whose launch was refused says why");
+const anywhere = await page.locator("li", { hasText: "in any region" }).innerText();
+ok(/free on .* in us-east-1, us-west-1/.test(anywhere.replace(/\s+/g, " ")),
+   `one for any region says where it was free (${anywhere.replace(/\s+/g, " ")})`);
 await shot("watches");
-await page.getByRole("button", { name: "Remove", exact: true }).click();
+await page.getByRole("button", { name: "Remove", exact: true }).first().click();
 await page.waitForTimeout(200);
 ok(removed === "w-2", "and can be removed from the list");
 await page.unroute(`${BASE}/watches**`);

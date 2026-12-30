@@ -762,7 +762,7 @@ def test_a_gcp_watch_does_not_report_capacity_nobody_observed(
         titles = [n["title"] for n in
                   client.get("/notifications").json()["notifications"]]
         assert titles.count("Watch cannot see Google Cloud capacity") == 1
-        assert not any("available in" in t for t in titles)
+        assert not any("is free" in t for t in titles)
         # The owner can still clear it away like any other watch.
         cancelled = client.delete(f"/watches/{watch_id}").json()["watch"]
         assert cancelled["status"] == "cancelled"

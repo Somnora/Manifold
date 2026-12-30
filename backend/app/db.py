@@ -551,14 +551,15 @@ CREATE TABLE IF NOT EXISTS watches (
     id              TEXT PRIMARY KEY,
     created_at      TEXT NOT NULL,
     instance_type   TEXT NOT NULL,
-    region          TEXT NOT NULL,
+    region          TEXT NOT NULL,      -- "" = any region (Phase 556), read as None
     filesystem      TEXT,               -- needed only for auto-launch
     auto_launch     INTEGER NOT NULL DEFAULT 0,
     status          TEXT NOT NULL,      -- watching|available|launching|launched|failed|cancelled|unanswerable
     last_checked    TEXT,
     triggered_at    TEXT,               -- when capacity was first seen; on a watch that goes on after a lost launch, when that was
     launch_id       TEXT,               -- its launch, while and after it runs
-    detail          TEXT                -- why it was not launched, or goes on
+    detail          TEXT,               -- why it was not launched, or goes on
+    free_in         TEXT                -- where it was free, as a JSON list
 );
 
 -- Periodic GPU telemetry, sampled by the dispatcher while an instance is
@@ -1190,6 +1191,7 @@ class Database:
         self._ensure_column("watches", "created_by", "TEXT")
         self._ensure_column("watches", "launch_id", "TEXT")     # Phase 274
         self._ensure_column("watches", "detail", "TEXT")
+        self._ensure_column("watches", "free_in", "TEXT")       # Phase 556
         self._ensure_column("agent_runs", "created_by", "TEXT")
         # Phase 453. NULL on the runs before: nobody counted.
         self._ensure_column("agent_runs", "token_budget", "INTEGER")
@@ -3852,7 +3854,14 @@ class Database:
 
     # -- capacity watches -----------------------------------------------------------
 
-    def create_watch(self, *, instance_type: str, region: str,
+    @staticmethod
+    def _watch_row(row: sqlite3.Row) -> dict:
+        watch = dict(row)
+        watch["region"] = watch["region"] or None       # any region
+        watch["free_in"] = json.loads(watch["free_in"]) if watch["free_in"] else None
+        return watch
+
+    def create_watch(self, *, instance_type: str, region: str | None,
                      filesystem: str | None, auto_launch: bool,
                      created_by: str | None = None,
                      provider: str = "lambda") -> str:
@@ -3862,16 +3871,19 @@ class Database:
                (id, created_at, instance_type, region, filesystem,
                 auto_launch, status, created_by, provider)
                VALUES (?, ?, ?, ?, ?, ?, 'watching', ?, ?)""",
-            (watch_id, utcnow(), instance_type, region, filesystem,
+            (watch_id, utcnow(), instance_type, region or "", filesystem,
              int(auto_launch), created_by, provider),
         )
         return watch_id
 
     def update_watch(self, watch_id: str, **fields: Any) -> None:
-        allowed = {"status", "last_checked", "triggered_at", "launch_id", "detail"}
+        allowed = {"status", "last_checked", "triggered_at", "launch_id", "detail",
+                   "free_in"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unknown watch fields: {unknown}")
+        if "free_in" in fields:
+            fields["free_in"] = json.dumps(fields["free_in"])
         cols = ", ".join(f"{k} = ?" for k in fields)
         self._execute(
             f"UPDATE watches SET {cols} WHERE id = ?", (*fields.values(), watch_id)
@@ -3881,19 +3893,19 @@ class Database:
         row = self._execute(
             "SELECT * FROM watches WHERE id = ?", (watch_id,)
         ).fetchone()
-        return dict(row) if row else None
+        return self._watch_row(row) if row else None
 
     def list_watches(self) -> list[dict]:
         rows = self._execute(
             "SELECT * FROM watches ORDER BY created_at DESC"
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [self._watch_row(r) for r in rows]
 
     def active_watches(self, status: str = "watching") -> list[dict]:
         rows = self._execute(
             "SELECT * FROM watches WHERE status = ?", (status,)
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [self._watch_row(r) for r in rows]
 
     # -- clusters ------------------------------------------------------------------
 

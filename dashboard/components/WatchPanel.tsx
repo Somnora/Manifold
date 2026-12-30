@@ -31,7 +31,10 @@ export type Wanted = { type: string; region: string };
 export function WatchPanel({ want }: { want?: Wanted | null }) {
   const [open, setOpen] = useState(!!want);
   const [pickedType, setPickedType] = useState(want?.type ?? "");
-  const [pickedRegion, setPickedRegion] = useState(want?.region ?? "");
+  // "" is "any region", null is not chosen yet.
+  const [pickedRegion, setPickedRegion] = useState<string | null>(
+    want?.region || null,
+  );
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (want) panel.current?.scrollIntoView({ block: "center" });
@@ -79,8 +82,9 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
     pickedType ||
     (machines.find(([, t]) => launchRegions(t).length === 0) ?? machines[0])?.[0] ||
     "";
-  // Where your files are, until something else is picked.
-  const region = pickedRegion || filesystems[0]?.region || regions[0]?.code || "";
+  // Where your files are, until something else is picked. Without files it
+  // does not matter where.
+  const region = pickedRegion ?? filesystems[0]?.region ?? "";
   // A filesystem can only be attached in its own region.
   const storageHere = filesystems.filter((f) => f.region === region);
   const filesystem =
@@ -108,7 +112,7 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
         // The cloud every option on this form was read from.
         provider: LAMBDA_PROVIDER,
         instance_type: instanceType,
-        region,
+        region: region || undefined,
         filesystem: autoLaunch ? filesystem : undefined,
         auto_launch: autoLaunch,
       });
@@ -182,6 +186,9 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
             value={region}
             onChange={(e) => setPickedRegion(e.target.value)}
           >
+            <option value="">
+              Any region{hasCapacityNow.size > 0 ? " · has capacity now" : ""}
+            </option>
             {regions.map((r) => (
               <option key={r.code} value={r.code}>
                 {r.name} ({r.code})
@@ -209,7 +216,9 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
               onChange={(e) => setPickedStorage(e.target.value)}
             >
               {storageHere.length === 0 && (
-                <option value="">None in this region</option>
+                <option value="">
+                  {region ? "None in this region" : "Choose a region first"}
+                </option>
               )}
               {storageHere.map((f) => (
                 <option key={f.name} value={f.name}>
@@ -230,8 +239,10 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
       {lambda !== false && open && <LambdaOnlyNote className="mt-2" />}
       {offer && autoLaunch && !filesystem && (
         <p className="mt-2 text-xs text-amber-700">
-          A machine launched this way gets a filesystem, and you have none in {region}.
-          Pick another region, or create one there on the Storage page.
+          A machine launched this way gets a filesystem, and{" "}
+          {region
+            ? `you have none in ${region}. Pick another region, or create one there on the Storage page.`
+            : "a filesystem belongs to one region. Choose the region to watch."}
         </p>
       )}
       {autoLaunch && data && !data.auto_launch_enabled && (
@@ -261,7 +272,7 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
                 <StatusBadge status={w.status} />
                 <span>
                   {types[w.instance_type]?.description ?? w.instance_type} in{" "}
-                  {w.region}
+                  {w.region ?? "any region"}
                 </span>
                 {/* The list shows every watch, including one an agent
                     created on another cloud. The form above is Lambda's,
@@ -277,6 +288,7 @@ export function WatchPanel({ want }: { want?: Wanted | null }) {
                 {w.status === "available" && w.triggered_at && (
                   <span className="font-medium text-emerald-700">
                     free on {formatDate(w.triggered_at)}
+                    {!w.region && w.free_in && ` in ${w.free_in.join(", ")}`}
                   </span>
                 )}
                 {w.status !== "launching" && (

@@ -10,8 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import IdleSettings, LaunchPolicy, TaskSettings, WatchSettings
-from app.dispatcher import Dispatcher
-from app.lambda_api import INSUFFICIENT_CAPACITY, LambdaAPIError, MockLambdaClient
+from app.dispatcher import Dispatcher, _places
+from app.lambda_api import (INSUFFICIENT_CAPACITY, REGION_NAMES, LambdaAPIError,
+                            MockLambdaClient)
 from app.main import create_app
 from app.orchestrator import LaunchRejected, Orchestrator
 from app.providers.base import ProviderUnreachable
@@ -45,6 +46,46 @@ def make_watch_app(tmp_path, mock_client, mock_storage, mock_sidecar,
         connect_fn=mock_connect_fn,
         sidecar_factory=lambda conn: mock_sidecar,
     )
+
+
+def test_a_watch_for_any_region_says_where_it_became_free(
+    tmp_path, mock_client, mock_storage, mock_sidecar
+):
+    """Phase 556. Somebody without files does not care where, and had to pick one of
+    18 regions and hope."""
+    app = make_watch_app(tmp_path, mock_client, mock_storage, mock_sidecar)
+    with TestClient(app) as client:
+        def ask(**more):
+            return client.post("/watches", json={"instance_type": "gpu_1x_gh200", **more})
+
+        def now():
+            return client.get("/watches").json()["watches"][0]
+
+        watch = ask().json()["watch"]
+        assert (watch["region"], watch["free_in"]) == (None, None)
+        wait_until(lambda: now()["last_checked"], message="the first look")
+        assert now()["status"] == "watching"
+        mock_client.instance_types["gpu_1x_gh200"].regions_with_capacity = [
+            "us-west-2", "somewhere-new"]
+        wait_until(lambda: now()["status"] == "available", message="capacity to be seen")
+        assert now()["free_in"] == ["us-west-2", "somewhere-new"] and now()["region"] is None
+        bell = client.get("/notifications").json()["notifications"][0]
+        assert bell["title"].endswith(" is free")
+        assert bell["body"] == ("In Arizona, USA (us-west-2) and somewhere-new. Launch it "
+                                "on the Machines page while it lasts.")
+        said = [e["detail"] for e in client.get("/audit").json()["entries"]]
+        assert any("gpu_1x_gh200 in any region" in one for one in said)
+        assert any("gpu_1x_gh200 in us-west-2, somewhere-new" in one for one in said)
+
+        launches = ask(auto_launch=True, filesystem="manifold-data")
+        assert launches.status_code == 400 and "name that region" in launches.json()["detail"]
+        assert ask(region=" ").status_code == 422
+
+
+def test_many_places_are_counted():
+    codes = list(REGION_NAMES)
+    assert _places(["x"]) == "x" and _places(["a", "b", "c"]) == "a, b and c"
+    assert _places(codes).endswith(f" and {len(codes) - 4} more")
 
 
 def test_watch_flips_to_available_when_capacity_appears(

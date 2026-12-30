@@ -926,7 +926,10 @@ export type Watch = {
   id: string;
   created_at: string;
   instance_type: string;
-  region: string;
+  // null: any region.
+  region: string | null;
+  // Where it was free when it was found.
+  free_in?: string[] | null;
   filesystem: string | null;
   // The cloud whose catalog is watched, recorded at creation (Phase 114).
   // null on a watch created before the column existed.
@@ -2091,7 +2094,7 @@ export const api = {
     // against the account default's catalog, whatever the form listed.
     provider: string;
     instance_type: string;
-    region: string;
+    region?: string;        // left out: any region
     filesystem?: string;
     auto_launch?: boolean;
   }) =>
