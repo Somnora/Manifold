@@ -62,18 +62,18 @@ hourly ceiling:
 - **role** - `viewer` observes (spend, instances, logs; launches
   nothing), `operator` works (launches, jobs, terminals, files),
   `admin` governs (secrets, policy, credentials). Admin tokens can only
-  be minted by the owner token (the one in `.env`).
+  be made by the owner token (the one in `.env`).
 - **What a viewer does not read** - keys. Where a command or a log holds
   one, a viewer sees `[REDACTED]`. Manifold finds the usual forms: its own
   keys, those of Hugging Face, OpenAI, GitHub and others, and what follows a
   name like `PASSWORD=`. A secret of another form stays, so keep secrets in a
   `.env` on the filesystem and not in a command.
-- **$/hr cap** - an ENFORCED ceiling on that principal's attributed
+- **$/hr cap** - an ENFORCED ceiling on that token's attributed
   hourly burn. A launch that would cross it is refused with the numbers
   in the message. Jobs and capacity watches count against whoever
   created them, so an auto-managed job cannot outspend its author.
 
-Every launch, job, and audit row carries the principal's name, and the
+Every launch, job, and audit row carries the token's name, and the
 Activity page's "Where it went" groups spend **by who** caused it.
 
 ## What stays local-only
@@ -102,7 +102,7 @@ write `hub: {cli_brains: []}` into `config.yaml`.
 launches are possible - instance-type and region allowlists, a
 per-instance rate cap, a required max lifetime, and whether a model server
 may run code from the model's repo - globally and per role,
-binding every principal **including the owner**. Role blocks tighten the
+binding everybody **including the owner**. Role blocks tighten the
 global block; they can never widen it. The
 [`policy.yaml` of the repository](../policy.yaml) explains every rule and can
 be copied.

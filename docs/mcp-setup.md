@@ -33,16 +33,16 @@ from.
 "env": {"MANIFOLD_API_TOKEN": "<the value from .env>"}
 ```
 
-**Better: give the agent its own token.** On the Settings page (API
-access), mint a principal named for the agent, e.g. `claude-mcp`, and put
+**Better: give the agent its own token.** In Settings, API access,
+make a token named for the agent, e.g. `claude-mcp`, and put
 THAT token in the config instead of the owner token. Every launch, job,
 and audit row the agent causes then carries its name instead of yours,
-and revoking the agent's access is one click that does not touch your own
+and taking the agent's access away is one click that does not touch your own
 credential.
 
-Mint it with role `operator` (the default): the agent can launch, run
+Make it with role `operator` (the default): the agent can launch, run
 jobs, and manage files, but cannot read or write secrets, change policy,
-or mint more tokens. A monitoring-only agent gets `viewer` and can
+or make more tokens. A monitoring-only agent gets `viewer` and can
 observe everything while spending nothing.
 
 Mock mode enforces nothing, so the variable is optional there. If you

@@ -81,7 +81,7 @@ laptop:
 | A public OpenAI-compatible API | Yes |
 | Ollama or LM Studio on your laptop | **No**, and no setting can make it so |
 
-That last row catches people. Manifold's own brain registry can talk to your
+That last row catches people. Manifold itself can talk to your
 laptop's Ollama, because the BACKEND runs on your laptop. A job runs in a
 container on a rented GPU in a datacenter, and your laptop is not on its
 network.
@@ -119,7 +119,7 @@ opens, the teacher is answering. The jobs below that ask it wait for that in
 the queue.
 
 Leave this job RUNNING while the next two steps ask it. It is a server, and
-servers do not finish. Stop it (**Cancel** on its job card) before you train:
+servers do not finish. Stop it (**Stop** on its job card) before you train:
 vLLM keeps all the memory of the GPU for itself, so `axolotl-finetune`,
 `lora-merge` and `llm-eval` wait in the queue until it is stopped, and say so.
 An instance whose server nobody asks any more is ended after the idle timeout,
@@ -206,9 +206,9 @@ and it costs less.
 Both files stay under `synthesized/` because that is the only dataset
 directory `axolotl-finetune` mounts. Nothing needs moving between steps.
 
-## 5. Write the training config (a brain writes it, you review it)
+## 5. Write the training config (a model writes it, you review it)
 
-Jobs page -> the **Training config** panel. Describe what you want in plain
+Jobs page -> **Training config** -> **Draft a config**. Describe what you want in plain
 words, pick the model that writes it, and read what comes back:
 
 > distill film-shot tagging into a 3B LoRA that fits an A10, dataset
@@ -216,11 +216,11 @@ words, pick the model that writes it, and read what comes back:
 
 The backend sends that plus the fixed facts a model cannot know (the exact
 container paths, the allowlist of settings, the shelf of student bases) to
-whichever brain you chose, then CHECKS the answer before you ever see it.
+whichever model you chose, then CHECKS the answer before you ever see it.
 The check is a security boundary, not a lint: `axolotl-finetune` executes
 this file on the GPU box, so a config that sets `trust_remote_code`, points
 at an unvetted repo, globs a whole directory, or writes outside the mounts
-is refused with the offending key named. A brain that answers with prose
+is refused with the offending key named. A model that answers with prose
 gets a 502 that quotes what it actually said.
 
 Same thing from an agent: MCP `generate_training_config`.
@@ -390,8 +390,7 @@ the CPU, and the log says so. That is slow: good for a 20-row smoke test, not fo
 a 500-row scorecard. Two ways to the GPU:
 
 1. **Recommended: run it after the teacher is stopped, with an API judge.**
-   Cancel the `vllm-serve` job from its job card (Manifold can stop a running
-   server), then queue `llm-eval` with `judge_base_url`. The teacher's answers
+   Press **Stop** on the card of the `vllm-serve` job, then queue `llm-eval` with `judge_base_url`. The teacher's answers
    are already in the holdout file, so nothing is lost.
 2. **Give the judge a smaller share.** On a card with room for both, serve it
    with `extra_args` `--gpu-memory-utilization 0.6`, and the student takes what
@@ -436,9 +435,9 @@ making sure that the file on the instance is still the same one. Manifold says
 so before it starts when the model does not fit on this computer. An earlier
 model of the same name stays, as `<name>-before-<time>.gguf`.
 
-> **Pull before you terminate.** The persistent filesystem is only reachable
-> through a running instance. Once the box is gone the file is still on the
-> filesystem, but nothing can fetch it until you attach another instance.
+> **Pull before you terminate.** Once the machine is gone the file is still on the
+> filesystem. The Storage page can download it from there, with S3 keys and in a
+> region where Lambda offers that. Otherwise it takes another machine.
 
 **Run it.** With llama.cpp on your machine (`brew install llama.cpp`), **Run**
 beside the file starts it, and Manifold stops it when it quits. If Ollama is on
@@ -446,10 +445,9 @@ your machine, the list also offers **Install into Ollama**. Manifold writes a on
 .gguf and nothing else, because a GGUF carries its own chat template and a
 guessed one would make the model babble) and runs `ollama create`.
 
-Then the part worth waiting for: **it appears in the brain picker**, in Ollama
-as `local:ollama/my-student`, within about ten seconds. No new setting, no new
-brain type - the backend already probes `127.0.0.1:11434`, so a model
-installed into Ollama is simply a brain. The model you distilled can now
+Then the part worth waiting for: **it appears in every list of models**, in Ollama
+as `local:ollama/my-student`, within about ten seconds, with nothing to set. The
+backend asks `127.0.0.1:11434` what Ollama has. The model you distilled can now
 drive Autopilot, answer in the chat, or write the config for the next
 distillation, running on your own hardware for nothing.
 

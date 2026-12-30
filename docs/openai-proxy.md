@@ -58,7 +58,7 @@ The key is one of two values from Manifold's `.env`:
 1. `MANIFOLD_PROXY_KEY`, if you set one: a key you can hand to model
    clients without giving them the rest of the Manifold API.
 2. Otherwise `MANIFOLD_API_TOKEN`, the backend's own token, or any
-   principal token minted on the Settings page. A principal needs the
+   token that you made in Settings, API access. Such a token needs the
    **operator** role to generate (`chat/completions`, `messages`,
    `responses`, `embeddings`) and only **viewer** to list models or count
    tokens.

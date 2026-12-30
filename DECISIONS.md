@@ -25676,3 +25676,18 @@ is missing today; every table and column was compared.
 fails while the version in `pyproject.toml` has none, and says the command that writes it
 (`tests/write_schema.py`).
 
+## 2026-12-30 - Phase 523: the guides name what stands on the pages
+
+The pages got plainer words in some forty phases, and the guides went on naming "Boost Next Turn
+to Deep Model", "Hybrid Deep Escalation Model", the "Approvals drawer" and the "brain picker".
+Somebody who follows a guide looks for exactly these words. One sentence was wrong as well: a
+file on the filesystem can be fetched without a machine since Phase 507, from the Storage page.
+
+All guides were read against the pages. A button, tab or part is named in bold right behind
+"press", "click", "choose", "tick", "open", "under", "behind the" or an arrow, and
+`test_guides_name_buttons.py` looks for each on the pages. It is the rule of Phase 472 ("Settings,
+<a card's title>") for everything else.
+
+**Not done:** Looking for every bold or quoted text. Most of them are not buttons, and a list of
+exceptions would grow with each guide.
+

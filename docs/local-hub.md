@@ -1,4 +1,4 @@
-# The local hub: brains, approvals, and a terminal on your own machine
+# The local hub: models, approvals, and a terminal on your own machine
 
 Manifold's backend runs on your machine. The hub makes that side of the
 system first-class: models running locally (or frontier APIs) can drive
@@ -23,7 +23,7 @@ No cloud account is needed for this.
    from this computer only. The Models page says "loading" until the model
    answers, then "ready". A start that failed says why, with the server's last
    lines below.
-5. **Use it.** It is in every list of brains now: Workbench, Autopilot, chat,
+5. **Use it.** It is in every list of models now: Workbench, Autopilot, chat,
    and the `/v1` gateway for other programs. Small models make mistakes that
    large ones do not; look at what one changed before you rely on it.
 
@@ -60,7 +60,7 @@ OpenAI-compatible interface:
 - Local detection probes `127.0.0.1:11434` (Ollama) and `:1234`
   (LM Studio) for `/v1/models` - nothing to configure, results cached a
   few seconds. Endpoints are editable under `hub.local_endpoints`.
-- CLI brains are the subscription path - "OAuth without the API bill".
+- CLI models are the subscription path - "OAuth without the API bill".
   You log into each CLI once with the provider's OWN official OAuth
   (`claude`, `codex`, or `gemini` in any terminal); Manifold then invokes
   the CLI as a subprocess per turn and never sees a token. This is the
@@ -73,7 +73,7 @@ OpenAI-compatible interface:
 - On Windows a CLI is offered when it is an `.exe`. Installed with npm it is a
   `.cmd` file, which Windows runs with its command shell. Manifold leaves it
   out, because that has not been tried yet.
-- API brains use each provider's OpenAI-compatible endpoint. Save the key
+- API models use each provider's OpenAI-compatible endpoint. Save the key
   under Settings, "Keys for models". It is tried with a question that costs
   nothing, and counts at once. Keys live in .env (`ANTHROPIC_API_KEY`,
   `OPENAI_API_KEY`, `GEMINI_API_KEY`) and are never stored anywhere else.
@@ -97,7 +97,7 @@ The page shows how many tokens each run used, with a "~" when the model did not
 say and it is an estimate. A run that reaches its token limit (`token_budget` in
 `POST /autopilot/runs`) ends as "exhausted", as at its step limit.
 
-The safety model does not change with the brain: same fixed action
+The safety model does not change with the model: same fixed action
 allowlist, same budget/concurrency/region guards, same step caps, same
 audit trail. A frontier model gets no more power than a 4B local one.
 
@@ -121,9 +121,10 @@ Every request and decision is audited (`approval_requested`,
 ## Local terminal
 
 The `>_` button in the header opens a login shell on the machine running
-the backend, as a bottom drawer available on every page - the same xterm
-panel the instances use, pointed at your own box. Once opened it keeps
-running behind a closed drawer (type `exit` to end the shell). In the
+the backend, at the bottom or the side of every page - the same terminal
+that the machines have, pointed at your own computer. **Hide** puts it away
+and lets it run on. The x on its tab ends the shell, and asks first when
+something runs in it. In the
 desktop app it opens in your home folder. Use it
 to prep datasets, run scripts, or drive the MCP tools without leaving the
 dashboard.

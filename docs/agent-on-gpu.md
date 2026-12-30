@@ -19,7 +19,7 @@ automatically (via cloud-init, before you ever touch it):
 
 ## 2. Open a terminal
 
-On a running instance's card, wait for the SSH badge to show **connected**,
+On a running machine's card, wait until it says that it is connected,
 then click **Terminal**. That is a real shell on the GPU machine,
 running over the same managed SSH connection the backend uses for
 everything else. (Nothing web-facing was installed on the instance: if you
@@ -64,11 +64,11 @@ API, which the on-box agent has no credentials for.
 
 ### Watching what it does
 
-While the agent (or any job) works, the instance card gives you:
+While the agent (or any job) works, the machine's card gives you:
 
-- **Telemetry**: live GPU utilization / VRAM / temperature sparklines
+- how busy the GPU is, its memory and its temperature, live
 - **Files**: a newest-first list of files recently created or modified on
-  both volumes, so you can watch outputs appear as they are produced
+  both disks, so you can watch outputs appear as they are produced
 - The **Storage page**: browse, upload, download and clean up the persistent
   filesystem, on Lambda even after the instance is gone. That needs the S3 keys from Lambda's
   console, under Settings, and a filesystem in one of the

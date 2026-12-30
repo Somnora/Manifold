@@ -30,7 +30,7 @@ with `manifold-agent`, over HTTP, or from an agent through the MCP bridge
 install is on the Models page, under **Connect Any Agent**; with the Mac app
 it is `/Applications/Manifold.app/Contents/MacOS/manifold-backend --agent`.
 Approvals they ask for appear in the Workbench
-and in the Approvals drawer on every page. See "What is not done" at the
+and behind the **Approvals** button at the top of every page. See "What is not done" at the
 end before relying on it.
 
 ## Starting a session
@@ -1100,10 +1100,10 @@ check that passed counts only until files may have changed after it.
 
 ## A deeper model for one turn
 
-A session can work on a small model and give single hard turns to a larger one. Name it when you start the session ("Hybrid
-Deep Escalation Model" in the Workbench, `model_tier_policy.deep_model` in the API). A turn goes there when
+A session can work on a small model and give single hard turns to a larger one. Name it when you start the session ("Deeper
+model" in the Workbench, `model_tier_policy.deep_model` in the API). A turn goes there when
 
-- you ask for it: "Boost Next Turn to Deep Model", or `/model <name>` in `manifold-agent`,
+- you ask for it: press **Use the deeper model for the next turn**, or `/model <name>` in `manifold-agent`,
 - the model asks for it with its `escalate_turn` tool,
 - `verify_workspace` failed `auto_escalate_after_failures` times in a row (2 unless you say otherwise, 0 switches it off).
 
