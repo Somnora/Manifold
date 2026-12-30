@@ -234,10 +234,10 @@ export function VolumesPanel() {
             onChange={(e) => setNewName(e.target.value)}
           />
         </label>
-        <label className="block text-xs font-medium text-zinc-600">
+        <label className="block min-w-0 max-w-full text-xs font-medium text-zinc-600">
           Zone
           <select
-            className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
+            className="mt-1 block max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
             value={newZone}
             onChange={(e) => setPickedZone(e.target.value)}
           >
