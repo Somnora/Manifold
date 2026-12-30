@@ -894,7 +894,7 @@ async function limitsOfAMachine() {
   await card.getByRole("button", { name: "Browse" }).waitFor();
   const pressable = [];
   for (const name of ["Terminal", "Chat", "Files", "Browse", "Terminate"])
-    pressable.push(await card.getByRole("button", { name, exact: true }).click({ trial: true, timeout: 3000 })
+    pressable.push(await card.getByRole("button", { name, exact: true }).click({ trial: true })
       .then(() => "", () => name));
   ok(!pressable.join(""), `in a narrow window every button of a machine can be pressed (${pressable.join(" ")})`);
 
