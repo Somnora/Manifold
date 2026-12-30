@@ -45,6 +45,11 @@ filesystem, so name what it reads from there on, like `datasets/rows.jsonl`.
 Then: instance card → **Browse** → **Upload folder**, and choose `scripts`.
 To replace one file later, open `scripts/` there and use **Upload here**.
 
+Without a machine it works from the Storage page: name the folder on the
+filesystem there and choose **Upload a folder**. That needs the S3 keys from
+Lambda's console, and Lambda offers them in some regions only. Results come
+back the same way, with **Download** beside each file.
+
 If the script needs an API key, upload a `.env` as well, for example into
 `research/`, and name it in the job's `env_file` (`research/.env`). The key is
 then in the script's environment and in no job log.

@@ -25343,3 +25343,27 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - A repository inside the session's folder is one name for git, and none of its files went,
   without a word. It is named now, and so are `.venv`, `node_modules` and `__pycache__` in a
   folder without git, which the listing skips.
+
+## 2026-12-30 - Phase 507: files go to a filesystem and come from it without a machine
+
+- The README said "browse, upload, download" of the Storage page, and it could only list and
+  delete. To fetch one result, or to put a dataset there, somebody had to rent a GPU. Lambda's
+  S3 adapter does both: its own guide shows it with rclone and s5cmd.
+- `PUT /storage/files/<key>` takes the file as its body and hands it on in parts of 16 MB, one
+  in memory at a time, so a slow line to Lambda slows the browser down and fills nothing up.
+  **Nothing has the file's name before all of it is there**: a break, a stop or a wrong length
+  gives the parts up. Afterwards Lambda is asked how large the file is there.
+- **The backend tries again, not the browser.** A part that does not get through is sent again
+  for five minutes at least, and a download goes on at its byte with a range, after comparing
+  the file's mark (ETag): no file is ever made of two. Uploads to a machine go on in the
+  browser instead (Phase 138), because there what arrived can be asked for. Here an upload
+  that fails for good, or a Manifold that is closed meanwhile, begins again from the start.
+  Keeping the parts' names to go on later was left out until somebody needs it.
+- A name that is taken is refused (409) unless `replace=true`: the adapter keeps no earlier
+  version. The page asks first, because a browser that is still sending does not get to see
+  a refusal.
+- A folder is sent file by file: nobody is there to unpack an archive.
+- Checked with the real boto3 against a small stand-in (`tests/s3_box.py`), not with Lambda:
+  that needs S3 keys. It works in the regions where Lambda offers the adapter; the others
+  say so, as before.
+- Not built: the same for the agents' `upload_file` and `download_file`.

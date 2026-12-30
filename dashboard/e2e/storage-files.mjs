@@ -1,0 +1,141 @@
+// Files go to a filesystem and come from it on the Storage page, while no
+// machine runs: chosen, sent, seen in the list, replaced only after a yes,
+// and downloaded byte for byte.
+//
+// Same setup as harness-workbench.mjs (a mock backend that serves the static
+// export, zero spend):
+//   BASE=http://127.0.0.1:8123 node e2e/storage-files.mjs
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { chromium } from "playwright";
+
+const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
+const fail = [];
+const ok = (cond, msg, seen = "") => {
+  console.log(`${cond ? "PASS" : "FAIL"}  ${msg}${cond || !seen ? "" : `: ${seen}`}`);
+  if (!cond) fail.push(msg);
+};
+
+const mine = fs.mkdtempSync(path.join(os.tmpdir(), "storage-files-"));
+const put = (name, content) => {
+  const file = path.join(mine, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+  return file;
+};
+
+const browser = await chromium.launch({ channel: process.env.PW_CHANNEL });
+const page = await browser.newPage({ viewport: { width: 1320, height: 880 } });
+page.setDefaultTimeout(20000);
+page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+
+const box = page.locator("[data-storage-upload]");
+const [files, folder] = [0, 1].map((i) => box.locator('input[type="file"]').nth(i));
+const into = box.getByLabel("Upload from this computer into");
+const row = (key) => page.locator("tr", { has: page.getByRole("cell", { name: key, exact: true }) });
+const said = (text) => box.getByText(text).waitFor();
+const comes = async (key) => {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    row(key).getByRole("button", { name: "Download" }).click(),
+  ]);
+  return { name: download.suggestedFilename(), text: fs.readFileSync(await download.path(), "utf8") };
+};
+const shot = (name) =>
+  process.env.SHOTS && page.screenshot({ path: path.join(process.env.SHOTS, `storage-${name}.png`) });
+
+try {
+  await page.goto(`${BASE}/storage`, { waitUntil: "domcontentloaded" });
+  await into.waitFor();
+  ok(await into.inputValue() === "datasets/", "the folder that jobs read from is proposed");
+
+  // One file, there and back.
+  const name = "rows #1 of 100% ü.jsonl"; // (a browser saves a "?" as "_")
+  await files.setInputFiles(put(name, "one\n"));
+  await said(`Uploaded ${name} to datasets/${name}.`);
+  await row(`datasets/${name}`).waitFor();
+  ok(true, "a file is sent, and stands in the list");
+  const came = await comes(`datasets/${name}`);
+  ok(came.name === name && came.text === "one\n", "it comes back as it was", JSON.stringify(came));
+  await shot("sent");
+
+  // The same name again.
+  put(name, "two\n");
+  await files.setInputFiles(path.join(mine, name));
+  const question = page.getByRole("dialog");
+  await question.getByText(`manifold-data has datasets/${name} already (4.0 B,`).waitFor();
+  await shot("question");
+  await question.getByRole("button", { name: "Send nothing" }).click();
+  await said("Nothing was sent.");
+  ok((await comes(`datasets/${name}`)).text === "one\n", "after a no the file there stays");
+  await files.setInputFiles(path.join(mine, name));
+  await question.getByRole("button", { name: "Replace", exact: true }).click();
+  await said(`Uploaded ${name} to`);
+  ok((await comes(`datasets/${name}`)).text === "two\n", "after a yes the new one is there");
+
+  // A folder, with what must stay here.
+  put("talks/day 1/x.txt", "x");
+  put("talks/y.txt", "y");
+  put("talks/.env", "KEY=1");
+  await into.fill(" models ");
+  ok((await box.innerText()).includes("/lambda/nfs/manifold-data/models/"),
+     "it says where that is on a machine");
+  await folder.setInputFiles(path.join(mine, "talks"));
+  await said("Uploaded talks/ to models/talks/.");
+  await row("models/talks/day 1/x.txt").waitFor();
+  ok(await row("models/talks/y.txt").count() === 1 && await row("models/talks/.env").count() === 0
+     && (await box.innerText()).includes("Not sent: .env"),
+     "a folder arrives with its folders, and without its .env");
+
+  // Several files into the filesystem itself.
+  await into.fill("");
+  await files.setInputFiles([put("a.txt", "a"), put("b.txt", "b")]);
+  await said("Uploaded 2 files to manifold-data.");
+  ok(await row("a.txt").count() === 1 && await row("b.txt").count() === 1,
+     "several files go where no folder is named");
+
+  await into.fill("/lambda/nfs/manifold-data/x");
+  ok(await box.getByRole("button", { name: "Upload files" }).isDisabled()
+     && (await box.innerText()).includes("Leave out the / at the beginning"),
+     "a place that is none is said before anything is sent");
+  await into.fill("datasets/");
+
+  // Lambda is gone while a file is on its way: the browser sees only that the
+  // connection broke, and the page finds out why.
+  let gone = false;
+  await page.route((url) => url.pathname.startsWith("/storage/files"), (route) => {
+    if (route.request().method() === "PUT") {
+      gone = true;
+      return route.abort();
+    }
+    return gone
+      ? route.fulfill({ status: 504, json: { detail: "Lambda gave no usable answer." } })
+      : route.continue();
+  });
+  await files.setInputFiles(put("late.txt", "late"));
+  await said("Not uploaded: Lambda gave no usable answer.");
+  ok(true, "a transfer that failed says why");
+  await shot("failed");
+  await page.unrouteAll();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await box.getByRole("button", { name: "Dismiss" }).click();
+  ok(await row("datasets/late.txt").count() === 0, "and it is not in the list");
+
+  // What the demo only invented.
+  const invented = page.locator("tr", { hasText: "model.safetensors" }).first();
+  await invented.getByRole("button", { name: "Download" }).click();
+  await page.getByText("This is the demo: the file is invented").waitFor();
+  ok(new URL(page.url()).pathname.startsWith("/storage"), "a download that is refused keeps the page");
+} catch (e) {
+  ok(false, `the check stopped: ${e.message.split("\n").slice(0, 4).join(" ")}`);
+  await shot("error");
+} finally {
+  await browser.close();
+  fs.rmSync(mine, { recursive: true, force: true });
+}
+if (fail.length) {
+  console.error(`\n${fail.length} FAILED`);
+  process.exit(1);
+}
+console.log("\nall passed");

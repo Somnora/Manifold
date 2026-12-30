@@ -1,7 +1,8 @@
 """Persistent-filesystem access via Lambda's Filesystem S3 Adapter.
 
-Lets the dashboard browse and delete files on a persistent filesystem with
-NO instance running. Facts from the Lambda docs:
+Lets the dashboard browse, fetch, send and delete files on a persistent
+filesystem with NO instance running. What a whole transfer does about a line
+that breaks is in storage_transfer.py. Facts from the Lambda docs:
 - Regional endpoints: https://files.<region>.lambda.com. Only a few regions have
   one (docs.lambda.com/platform/regions); the address of any other does not exist.
 - A key pair is made for one region.
@@ -19,6 +20,7 @@ from __future__ import annotations
 import abc
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 import boto3
 from botocore.config import Config
@@ -41,6 +43,19 @@ class StoredFile:
     last_modified: str  # ISO 8601
 
 
+class Reading(abc.ABC):
+    """A file while it is read, from some byte of it on."""
+
+    total: int      # of the whole file
+    mark: str       # another one when the file was changed
+
+    @abc.abstractmethod
+    def read(self, size: int) -> bytes: ...
+
+    @abc.abstractmethod
+    def close(self) -> None: ...
+
+
 class StorageError(Exception):
     """Why the storage did not do it. `kind`: "no_address" (Lambda has no file
     access in this region), "keys" (not accepted), "refused" (another no), or
@@ -55,13 +70,64 @@ class StorageError(Exception):
 
 
 class StorageClient(abc.ABC):
-    """Browse/delete files on one persistent filesystem."""
+    """The files on one persistent filesystem."""
 
     @abc.abstractmethod
     def list_files(self, prefix: str = "", limit: int | None = None) -> list[StoredFile]: ...
 
     @abc.abstractmethod
     def delete_file(self, key: str) -> None: ...
+
+    @abc.abstractmethod
+    def look(self, key: str) -> StoredFile | None:
+        """The file, or None when there is none of that name."""
+
+    @abc.abstractmethod
+    def read(self, key: str, offset: int = 0) -> Reading:
+        """KeyError when there is none of that name."""
+
+    @abc.abstractmethod
+    def put(self, key: str, data: bytes) -> None:
+        """A whole file at once. It takes the place of one of its name."""
+
+    # A large one in parts. Nothing of it is there before `finish`.
+
+    @abc.abstractmethod
+    def begin(self, key: str) -> str:
+        """Returns the name of this upload, which the others want."""
+
+    @abc.abstractmethod
+    def put_part(self, key: str, upload: str, number: int, data: bytes) -> str:
+        """`number` counts from 1. Returns the part's mark, for `finish`."""
+
+    @abc.abstractmethod
+    def finish(self, key: str, upload: str, marks: list[str]) -> None: ...
+
+    @abc.abstractmethod
+    def give_up(self, key: str, upload: str) -> None: ...
+
+
+class S3Reading(Reading):
+    def __init__(self, storage: S3AdapterStorage, answer: dict, offset: int):
+        self._storage, self._body = storage, answer["Body"]
+        self.mark = answer.get("ETag", "")
+        if not offset:
+            self.total = answer["ContentLength"]
+            return
+        first, _, total = answer.get("ContentRange", "").partition("/")
+        if not first.startswith(f"bytes {offset}-") or not total.isdigit():
+            self.close()
+            raise StorageError("refused", (
+                f"Lambda's file access was asked for a file from byte {offset} on "
+                f"and sent something else."))
+        self.total = int(total)
+
+    def read(self, size: int) -> bytes:
+        with self._storage.in_words("read a file of"):
+            return self._body.read(size)
+
+    def close(self) -> None:
+        self._body.close()
 
 
 class S3AdapterStorage(StorageClient):
@@ -91,12 +157,12 @@ class S3AdapterStorage(StorageClient):
 
     def check(self) -> None:
         """Raises StorageError unless these keys open this filesystem."""
-        with self._in_words("open"):
+        with self.in_words("open"):
             self._s3.list_objects_v2(Bucket=self._bucket, MaxKeys=1)
 
     def list_files(self, prefix: str = "", limit: int | None = None) -> list[StoredFile]:
         files: list[StoredFile] = []
-        with self._in_words("list the files of"):
+        with self.in_words("list the files of"):
             paginator = self._s3.get_paginator("list_objects_v2")
             for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
                 for obj in page.get("Contents", []):
@@ -110,11 +176,56 @@ class S3AdapterStorage(StorageClient):
         return files
 
     def delete_file(self, key: str) -> None:
-        with self._in_words("delete a file of"):
+        with self.in_words("delete a file of"):
             self._s3.delete_object(Bucket=self._bucket, Key=key)
 
+    def look(self, key: str) -> StoredFile | None:
+        with self.in_words("look at a file of"):
+            try:
+                found = self._s3.head_object(Bucket=self._bucket, Key=key)
+            except ClientError as exc:
+                if exc.response["ResponseMetadata"]["HTTPStatusCode"] == 404:
+                    return None
+                raise
+        return StoredFile(key=key, size_bytes=found["ContentLength"],
+                          last_modified=found["LastModified"].isoformat())
+
+    def read(self, key: str, offset: int = 0) -> Reading:
+        part = {"Range": f"bytes={offset}-"} if offset else {}
+        with self.in_words("read a file of"):
+            try:
+                answer = self._s3.get_object(Bucket=self._bucket, Key=key, **part)
+            except self._s3.exceptions.NoSuchKey:
+                raise KeyError(key) from None
+        return S3Reading(self, answer, offset)
+
+    def put(self, key: str, data: bytes) -> None:
+        with self.in_words("write to"):
+            self._s3.put_object(Bucket=self._bucket, Key=key, Body=data)
+
+    def begin(self, key: str) -> str:
+        with self.in_words("write to"):
+            return self._s3.create_multipart_upload(
+                Bucket=self._bucket, Key=key)["UploadId"]
+
+    def put_part(self, key: str, upload: str, number: int, data: bytes) -> str:
+        with self.in_words("write to"):
+            return self._s3.upload_part(Bucket=self._bucket, Key=key, UploadId=upload,
+                                        PartNumber=number, Body=data)["ETag"]
+
+    def finish(self, key: str, upload: str, marks: list[str]) -> None:
+        parts = [{"PartNumber": number, "ETag": mark}
+                 for number, mark in enumerate(marks, 1)]
+        with self.in_words("write to"):
+            self._s3.complete_multipart_upload(Bucket=self._bucket, Key=key, UploadId=upload,
+                                               MultipartUpload={"Parts": parts})
+
+    def give_up(self, key: str, upload: str) -> None:
+        with self.in_words("write to"):
+            self._s3.abort_multipart_upload(Bucket=self._bucket, Key=key, UploadId=upload)
+
     @contextmanager
-    def _in_words(self, what: str):
+    def in_words(self, what: str):
         try:
             yield
         except (ClientError, BotoCoreError, ResponseParserError) as exc:
@@ -151,6 +262,19 @@ class S3AdapterStorage(StorageClient):
             f"or this computer may be offline. {WITHOUT_IT}"))
 
 
+class MockReading(Reading):
+    def __init__(self, data: bytes, mark: str, offset: int):
+        self.total, self.mark = len(data), mark
+        self._rest = data[offset:]
+
+    def read(self, size: int) -> bytes:
+        piece, self._rest = self._rest[:size], self._rest[size:]
+        return piece
+
+    def close(self) -> None:
+        pass
+
+
 class MockStorage(StorageClient):
     """In-memory stand-in for tests and mock-mode dashboard development."""
 
@@ -162,6 +286,8 @@ class MockStorage(StorageClient):
             "outputs/whisper/day1.srt": 48_211,
         }
         self.modified: dict[str, str] = {}      # key -> when, where it is known
+        self.contents: dict[str, bytes] = {}    # of what was really sent here
+        self.uploads: dict[str, dict[int, bytes]] = {}      # not finished
 
     def list_files(self, prefix: str = "", limit: int | None = None) -> list[StoredFile]:
         return [
@@ -175,3 +301,35 @@ class MockStorage(StorageClient):
         if key not in self.files:
             raise KeyError(key)
         del self.files[key]
+        self.contents.pop(key, None)
+
+    def look(self, key: str) -> StoredFile | None:
+        return next((f for f in self.list_files(key) if f.key == key), None)
+
+    def read(self, key: str, offset: int = 0) -> Reading:
+        if key not in self.files:
+            raise KeyError(key)
+        if key not in self.contents:
+            raise StorageError("refused", (
+                "This is the demo: the file is invented, so there is nothing to download."))
+        return MockReading(self.contents[key], self.modified.get(key, ""), offset)
+
+    def put(self, key: str, data: bytes) -> None:
+        self.files[key], self.contents[key] = len(data), data
+        self.modified[key] = datetime.now(timezone.utc).isoformat()
+
+    def begin(self, key: str) -> str:
+        upload = f"upload-{len(self.uploads) + 1}"
+        self.uploads[upload] = {}
+        return upload
+
+    def put_part(self, key: str, upload: str, number: int, data: bytes) -> str:
+        self.uploads[upload][number] = data
+        return f"part-{number}"
+
+    def finish(self, key: str, upload: str, marks: list[str]) -> None:
+        parts = self.uploads.pop(upload)
+        self.put(key, b"".join(parts[number] for number in sorted(parts)))
+
+    def give_up(self, key: str, upload: str) -> None:
+        self.uploads.pop(upload, None)

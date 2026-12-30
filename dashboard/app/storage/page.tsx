@@ -8,11 +8,13 @@ import {
   type Filesystem,
   type StoredFile,
 } from "@/lib/api";
+import { API_BASE } from "@/lib/backend";
 import { formatBytes, formatDate } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { useGoogle, useLambda } from "@/lib/useClouds";
 import { NeedsCloud } from "@/components/LambdaOnlyNote";
 import { PageTitle } from "@/components/PageTitle";
+import { StorageUpload } from "@/components/StorageUpload";
 import { VolumesPanel } from "@/components/VolumesPanel";
 
 export default function StoragePage() {
@@ -39,8 +41,8 @@ export default function StoragePage() {
   );
 }
 
-// Browse and delete files on a persistent filesystem via the backend's S3
-// adapter endpoints. Works with no instance running: that is the point.
+// Browse, send, fetch and delete files on a persistent filesystem via the
+// backend's S3 adapter endpoints. Works with no instance running: that is the point.
 function Filesystems() {
   const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
   const [selected, setSelected] = useState("");
@@ -195,6 +197,15 @@ function Filesystems() {
     }
   }
 
+  async function downloadFile(key: string) {
+    setError("");
+    try {
+      await api.startDownload(`${API_BASE}${api.storageFilePath(selected, key)}`);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    }
+  }
+
   const fs = filesystems.find((f) => f.name === selected);
   const known = listing !== null && listing.of === selected;
   const files = known ? listing.files : [];
@@ -229,7 +240,8 @@ function Filesystems() {
               onChange={(e) => setPrefix(e.target.value)}
             />
           </label>
-          {fs && (
+          {/* Otherwise the box for uploads says it. */}
+          {fs && failure && !known && (
             <p className="pb-1.5 text-xs text-zinc-500">
               On a machine it is the folder{" "}
               <span className="font-mono">{fs.mount_point}</span>.
@@ -271,6 +283,16 @@ function Filesystems() {
             </button>
           )}
         </p>
+      )}
+
+      {/* Not before a first list: without the keys, or in a region where Lambda
+          has no such service, nothing can be sent either. */}
+      {fs && known && (
+        <StorageUpload
+          key={fs.name}
+          filesystem={fs}
+          onStored={() => setAttempt((n) => n + 1)}
+        />
       )}
 
       {/* overflow-x-auto, not overflow-hidden: a 120-character HF cache key
@@ -331,14 +353,22 @@ function Filesystems() {
                       </button>
                     </span>
                   ) : (
-                    <button
-                      onClick={() =>
-                        setConfirming({ of: selected, key: f.key })
-                      }
-                      className="rounded border border-red-200 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50"
-                    >
-                      Delete
-                    </button>
+                    <span className="inline-flex gap-2">
+                      <button
+                        onClick={() => downloadFile(f.key)}
+                        className="rounded border border-zinc-300 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100"
+                      >
+                        Download
+                      </button>
+                      <button
+                        onClick={() =>
+                          setConfirming({ of: selected, key: f.key })
+                        }
+                        className="rounded border border-red-200 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50"
+                      >
+                        Delete
+                      </button>
+                    </span>
                   )}
                 </td>
               </tr>

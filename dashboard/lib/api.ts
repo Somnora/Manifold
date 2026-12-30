@@ -2081,12 +2081,15 @@ export const api = {
       `/storage/files?filesystem=${encodeURIComponent(filesystem)}&prefix=${encodeURIComponent(prefix)}`,
     ),
 
+  // Uploading there is in lib/uploads.ts.
+  storageFilePath: (filesystem: string, key: string) =>
+    // Piece by piece: encodeURI leaves # and ? alone, which end a path.
+    `/storage/files/${key.split("/").map(encodeURIComponent).join("/")}?filesystem=${encodeURIComponent(filesystem)}`,
+
   deleteFile: (filesystem: string, key: string) =>
-    request<{ deleted: string }>(
-      // Piece by piece: encodeURI leaves # and ? alone, which end a path.
-      `/storage/files/${key.split("/").map(encodeURIComponent).join("/")}?filesystem=${encodeURIComponent(filesystem)}`,
-      { method: "DELETE" },
-    ),
+    request<{ deleted: string }>(api.storageFilePath(filesystem, key), {
+      method: "DELETE",
+    }),
 
   clusters: () =>
     request<{ clusters: Cluster[] }>("/clusters").then((r) => r.clusters),

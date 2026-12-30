@@ -1,8 +1,8 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef } from "react";
+import { ChooseFiles } from "@/components/ChooseFiles";
 import { notSent } from "@/components/UploadFolderButton";
-import { fromHandle, fromInput, pickFolder, type Chosen } from "@/lib/folderPick";
 import { formatBytes } from "@/lib/format";
 import { sizeOf, type Along, type Picked } from "@/lib/jobFiles";
 
@@ -20,25 +20,6 @@ export function BringAlong({
   picked: Picked | undefined;
   onPick: (picked: Picked | undefined) => void;
 }) {
-  const files = useRef<HTMLInputElement>(null);
-  const folders = useRef<HTMLInputElement>(null);
-  const [reading, setReading] = useState(false);
-  const [problem, setProblem] = useState("");
-
-  async function take(read: () => Chosen | Promise<Chosen>) {
-    setReading(true);
-    setProblem("");
-    try {
-      const chosen = await read();
-      if (chosen.items.length > 0) onPick(chosen);
-      else setProblem(`There is no file to send in ${chosen.name}.${notSent(chosen)}`);
-    } catch (err) {
-      setProblem(`The folder could not be read: ${err instanceof Error ? err.message : err}`);
-    } finally {
-      setReading(false);
-    }
-  }
-
   const what = !picked ? null : Array.isArray(picked)
     ? {
         name: picked.length === 1 ? picked[0].name : `${picked.length} files`,
@@ -53,34 +34,19 @@ export function BringAlong({
 
   return (
     <div className="mt-1.5 text-xs text-zinc-500" data-along>
-      <input
-        ref={files}
-        type="file"
-        multiple={folder}
-        className="hidden"
-        onChange={(e) => {
-          const chosen = [...(e.target.files ?? [])];
-          e.target.value = ""; // the same file can be chosen again
-          setProblem("");
-          if (chosen.length > 0) onPick(chosen);
+      <ChooseFiles
+        several={folder}
+        words={{
+          files: folder ? "Choose files" : "Choose a file",
+          folder: "Choose a folder",
         }}
-      />
-      {folder && (
-        <input
-          ref={(element) => {
-            folders.current = element;
-            element?.setAttribute("webkitdirectory", "");
-          }}
-          type="file"
-          className="hidden"
-          onChange={(e) => {
-            const chosen = [...(e.target.files ?? [])];
-            e.target.value = "";
-            if (chosen.length > 0) take(() => fromInput(chosen));
-          }}
-        />
-      )}
-      {what ? (
+        className={button}
+        hidden={what !== null}
+        onPick={onPick}
+      >
+        <span>from this computer, if it is not there yet.</span>
+      </ChooseFiles>
+      {what && (
         <p className="flex flex-wrap items-center gap-2">
           <span className="break-all text-teal-700">
             {what.name}, {formatBytes(what.size)}, comes from this computer with the job.
@@ -90,33 +56,7 @@ export function BringAlong({
           </button>
           {what.left && <span className="w-full">{what.left.trim()}</span>}
         </p>
-      ) : (
-        <p className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className={button}
-            disabled={reading}
-            onClick={() => files.current?.click()}
-          >
-            {folder ? "Choose files" : "Choose a file"}
-          </button>
-          {folder && (
-            <button
-              type="button"
-              className={button}
-              disabled={reading}
-              onClick={async () => {
-                const handle = await pickFolder(() => folders.current?.click());
-                if (handle) take(() => fromHandle(handle));
-              }}
-            >
-              {reading ? "Reading the folder..." : "Choose a folder"}
-            </button>
-          )}
-          <span>from this computer, if it is not there yet.</span>
-        </p>
       )}
-      {problem && <p className="mt-1 text-red-600">{problem}</p>}
     </div>
   );
 }

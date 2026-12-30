@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import os
+import posixpath
 import re
 import secrets
 import shlex
@@ -53,12 +54,13 @@ from fastapi.exception_handlers import (http_exception_handler,
                                         request_validation_exception_handler)
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
 
 from .safe_json import SafeJSONResponse
 from .sidecar_client import SidecarError, SidecarRefused
@@ -154,6 +156,7 @@ from . import spend
 from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
 from .ssh_keys import LocalKeys, make_key
+from . import storage_transfer
 from .storage import (LIST_LIMIT, MockStorage, S3AdapterStorage, StorageClient,
                       StorageError)
 from .strict_yaml import yes_or_no
@@ -4348,7 +4351,6 @@ def create_app(
         dispatcher.touch_activity(instance_id)
 
         import json
-        from fastapi.responses import StreamingResponse
 
         # This one server. The gateway asks again for fewer tokens when a
         # model's window has no room for that many (Phase 335).
@@ -4891,7 +4893,6 @@ def create_app(
         Relative paths land on the instance's persistent filesystem. The
         result must stay under the same sanctioned roots templates may
         mount — no traversal out of them."""
-        import posixpath
         if not path.startswith("/"):
             filesystem = db.filesystem_of(instance_id)
             if not filesystem:
@@ -5049,8 +5050,6 @@ def create_app(
         download_file tool makes sure of a file that has come. `check` only
         says whether the file can be had, as for a folder.
         """
-        import posixpath
-        from fastapi.responses import StreamingResponse
         conn = _connected(instance_id)
         remote = _resolve_remote_path(instance_id, path)
 
@@ -5235,7 +5234,6 @@ def create_app(
         the empty boot-disk directory and hand back a valid, well-formed,
         empty archive of the data they were trying to save - and they would
         have no way to tell until they needed it."""
-        import posixpath
         conn = _connected(instance_id)
         remote = _resolve_remote_path(instance_id, path)
         await _assert_archivable(instance_id, remote)
@@ -5279,7 +5277,6 @@ def create_app(
     @app.post("/instances/{instance_id}/files/archive")
     async def fs_archive_some(instance_id: str, body: SomeFilesBody):
         """Some files of a folder as one .tar.gz, by their names in it."""
-        import posixpath
         conn = _connected(instance_id)
         remote = _resolve_remote_path(instance_id, body.path)
         for name in body.names:
@@ -5303,7 +5300,6 @@ def create_app(
     def _packed(instance_id: str, conn, remote: str, name: str,
                 names: list[str] | None = None, as_root: bool = False):
         """The answer that carries an archive while tar makes it."""
-        from fastapi.responses import StreamingResponse
         dispatcher.touch_activity(instance_id)
 
         def tell(title: str, body: str) -> None:
@@ -6000,7 +5996,6 @@ def create_app(
     async def stream_task_logs(task_id: str, poll_interval: FiniteFloat = 0.2):
         """Stream task log lines as Server-Sent Events (SSE) as they arrive until completion."""
         import json
-        from fastapi.responses import StreamingResponse
         if queue.get(task_id) is None:
             raise HTTPException(404, f"task {task_id} not found")
         poll_interval = stream_poll_seconds(poll_interval)
@@ -6047,7 +6042,6 @@ def create_app(
         history each tick. A heartbeat comment keeps a long-quiet training run
         alive; max_seconds caps a stuck 'running' task."""
         import json
-        from fastapi.responses import StreamingResponse
         if queue.get(task_id) is None:
             raise HTTPException(404, f"task {task_id} not found")
         poll_interval = stream_poll_seconds(poll_interval)
@@ -7133,7 +7127,6 @@ def create_app(
                 answer["did"] = harness.did(now)
             return answer
 
-        from fastapi.responses import StreamingResponse
         limit_seconds = max(0.0, min(float(max_seconds), 86400.0))
 
         async def event_stream():
@@ -9625,13 +9618,25 @@ def create_app(
                 ) from exc
         return storage_cache[fs.id]
 
+    @contextmanager
+    def _storage_errors(key: str = "", unsure: str = ""):
+        """`key`: what is not there when the storage says KeyError. `unsure`:
+        what to do when Lambda did not answer."""
+        try:
+            yield
+        except KeyError:
+            if not key:
+                raise
+            raise HTTPException(404, f"file '{key}' not found")
+        except StorageError as exc:
+            more = f" {unsure}" if unsure and exc.kind == "silent" else ""
+            raise HTTPException(exc.status, f"{exc}{more}") from exc
+
     @app.get("/storage/files")
     async def list_storage_files(filesystem: str, prefix: str = ""):
         storage = await _storage_for(filesystem)
-        try:
+        with _storage_errors():
             files = await run_in_threadpool(storage.list_files, prefix, LIST_LIMIT + 1)
-        except StorageError as exc:
-            raise HTTPException(exc.status, str(exc)) from exc
         cut = {"only_first": LIST_LIMIT} if len(files) > LIST_LIMIT else {}
         return {
             "filesystem": filesystem,
@@ -9646,16 +9651,56 @@ def create_app(
     @app.delete("/storage/files/{key:path}")
     async def delete_storage_file(key: str, filesystem: str):
         storage = await _storage_for(filesystem)
-        try:
+        with _storage_errors(key, "Whether the file was deleted is not known: load the "
+                                  "list again."):
             await run_in_threadpool(storage.delete_file, key)
-        except KeyError:
-            raise HTTPException(404, f"file '{key}' not found")
-        except StorageError as exc:
-            unsure = (" Whether the file was deleted is not known: load the list again."
-                      if exc.kind == "silent" else "")
-            raise HTTPException(exc.status, f"{exc}{unsure}") from exc
         db.record_audit(current_principal(), "file_delete", f"{filesystem}:{key}")
         return {"deleted": key}
+
+    @app.get("/storage/files/{key:path}")
+    async def download_storage_file(key: str, filesystem: str, check: bool = False):
+        """A file of the filesystem, without a machine. `check` only says
+        whether it can be had, as for a file on a machine."""
+        storage = await _storage_for(filesystem)
+        with _storage_errors(key):
+            download = await run_in_threadpool(storage_transfer.Download, storage, key)
+        if check:
+            download.close()
+            return {"key": key, "size_bytes": download.total}
+        db.record_audit(current_principal(), "file_download", f"{filesystem}:{key}")
+        return StreamingResponse(
+            download.pieces(), media_type="application/octet-stream",
+            headers={"Content-Disposition": _as_attachment(posixpath.basename(key)),
+                     "Content-Length": str(download.total)})
+
+    @app.put("/storage/files/{key:path}")
+    async def upload_storage_file(request: Request, key: str, filesystem: str,
+                                  total: ByteCount, replace: bool = False):
+        """Put a file of `total` bytes, the body of this request, on the
+        filesystem without a machine. It has its name there when all of it has
+        arrived. One of that name is replaced only with `replace`."""
+        try:
+            key = place(key)
+        except ValueError as exc:
+            raise HTTPException(422, f"Nothing was sent: {key!r} is no place on the "
+                                     f"filesystem: {exc}.")
+        storage = await _storage_for(filesystem)
+        try:
+            with _storage_errors(unsure="Load the list again to see whether the file is there."):
+                await storage_transfer.receive(storage, key, request.stream(), total,
+                                               replace=replace)
+        except storage_transfer.AlreadyThere as exc:
+            raise HTTPException(
+                409, f"Nothing was sent: {key} is on {filesystem} already, with "
+                     f"{exc.file.size_bytes} bytes from {exc.file.last_modified}. "
+                     f"replace=true puts this file in its place.")
+        except (NotComplete, ClientDisconnect) as exc:
+            raise HTTPException(
+                400, f"The file is not on {filesystem}: "
+                     f"{str(exc) or 'whoever sent it left'}.")
+        db.record_audit(current_principal(), "file_upload",
+                        f"{filesystem}:{key} ({total} bytes)")
+        return {"filesystem": filesystem, "key": key, "bytes": total}
 
     # -- the dashboard itself (static export) ------------------------------------------
     # When the exported dashboard exists (dashboard/out in dev, ui/ inside a

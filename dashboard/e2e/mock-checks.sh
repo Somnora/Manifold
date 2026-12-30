@@ -26,6 +26,7 @@ checks=(
   questions
   follow
   own-model
+  storage-files
   first-visit
   readable
 )

@@ -265,8 +265,8 @@ function SettingsTabs() {
               <li>
                 Generate storage keys under{" "}
                 <span className="font-mono">S3 Adapter Keys</span>, for the
-                region of your filesystem. Only the file list on the Storage
-                page needs them, and Lambda offers it in some regions only.
+                region of your filesystem. Only the files on the Storage page
+                need them, and Lambda offers that in some regions only.
               </li>
               <li>
                 The launch form adds this computer&rsquo;s SSH key to your
@@ -936,8 +936,8 @@ function S3KeysForm({ onSaved }: { onSaved: () => void }) {
         S3 storage keys
       </h2>
       <p className="mt-2 text-xs text-zinc-500">
-        Only for looking into a Lambda filesystem on the Storage page while no
-        machine has it. Launches, jobs and saved files work without them. On
+        Only for the files on the Storage page: to list, upload and download
+        them while no machine runs. Launches, jobs and saved files work without them. On
         Lambda&rsquo;s website they are called S3 Adapter Keys, and each belongs
         to one region.
       </p>

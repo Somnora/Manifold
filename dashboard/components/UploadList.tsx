@@ -3,7 +3,8 @@
 import { formatBytes } from "@/lib/format";
 import { dismissUpload, stopUpload, useUploads } from "@/lib/uploads";
 
-// The uploads to one instance that are under way, and those that failed.
+// The uploads to one instance, or to the filesystem of a storageId(), that are
+// under way, and those that failed.
 export function UploadList({ instanceId }: { instanceId: string }) {
   const uploads = useUploads(instanceId);
   return uploads.map((u) => (
@@ -28,10 +29,9 @@ export function UploadList({ instanceId }: { instanceId: string }) {
           {u.sent !== null && `${formatBytes(u.sent)} of `}
           {formatBytes(u.total)}
         </span>
+        {u.sent === u.total && <span className="shrink-0">{u.atEnd}</span>}
         {/* What is being unpacked cannot be taken back. */}
-        {u.isFolder && u.sent === u.total ? (
-          <span className="shrink-0">Unpacking there...</span>
-        ) : (
+        {!(u.isFolder && u.sent === u.total) && (
           <button
             onClick={() => (u.failed ? dismissUpload(u.id) : stopUpload(u.id))}
             className="shrink-0 rounded border border-zinc-300 bg-white px-1.5 py-0.5 hover:bg-zinc-100"

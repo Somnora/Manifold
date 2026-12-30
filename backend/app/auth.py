@@ -201,6 +201,8 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/filesystems"): "viewer",
     ("GET", "/volumes"): "viewer",
     ("GET", "/storage/files"): "viewer",
+    ("GET", "/storage/files/{key:path}"): "operator",
+    ("PUT", "/storage/files/{key:path}"): "operator",
     ("GET", "/principals"): "viewer",
     ("GET", "/policy"): "viewer",
     ("GET", "/v1/models"): "viewer",
@@ -607,12 +609,12 @@ def is_exempt_path(path: str) -> bool:
     return False
 
 
-# The two browser-download escapes. An <a href>/location navigation cannot
+# The browser-download escapes. An <a href>/location navigation cannot
 # carry the Authorization header, so exactly these GETs may authenticate
 # with a single-use ?nonce= instead (minted by POST /downloads/token,
-# which requires the normal auth). GET only, these two paths only: the
+# which requires the normal auth). GET only, these paths only: the
 # nonce is a download credential, not a general query-token scheme.
-_DOWNLOAD_PATH = re.compile(r"^/instances/[^/]+/files/(download|archive)$")
+_DOWNLOAD_PATH = re.compile(r"^/(instances/[^/]+/files/(download|archive)|storage/files/.+)$")
 
 
 def is_nonce_path(method: str, path: str) -> bool:

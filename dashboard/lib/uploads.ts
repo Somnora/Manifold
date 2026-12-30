@@ -1,4 +1,5 @@
-// Files on their way from this browser to an instance.
+// Files on their way from this browser to an instance, or to a filesystem
+// while no machine runs (uploadToStorage).
 //
 // A file goes up in one request, and the backend writes it on to the
 // instance while it comes in. What breaks off goes on from what has arrived.
@@ -14,13 +15,15 @@ import { authHeaders, notifyUnauthorized } from "./token";
 
 export type Upload = {
   id: number;
-  instanceId: string;
+  instanceId: string; // or storageId() of a filesystem
   name: string;
   // Sent as one archive, which is unpacked there when all of it has arrived.
   isFolder: boolean;
   // null after a break, until the instance has said how much arrived.
   sent: number | null;
   total: number;
+  // What goes on there when all of it was sent. Empty where nothing does.
+  atEnd: string;
   // Why it is not moving right now. Empty while it is.
   problem: string;
   // It does not go on. It stays on the list until somebody has read why:
@@ -118,28 +121,85 @@ export async function uploadFolder(
   );
 }
 
-async function upload(
-  instanceId: string,
-  cargo: Cargo,
-): Promise<Arrived | null> {
+function upload(instanceId: string, cargo: Cargo): Promise<Arrived | null> {
+  const { name, isFolder, body } = cargo;
+  const atEnd = isFolder ? "Unpacking there..." : "";
+  return listed(
+    { instanceId, name, isFolder, total: body.size, atEnd },
+    (id, stop) => run(id, instanceId, cargo, stop),
+  );
+}
+
+export const storageId = (filesystem: string) => `storage:${filesystem}`;
+
+// Puts the files there one after the other and resolves with how many
+// arrived: fewer when it was stopped. The backend itself tries again what
+// does not get through to Lambda, so nothing goes on here after a break.
+export function uploadToStorage(
+  filesystem: string,
+  name: string,
+  files: { key: string; file: File }[],
+  replace: boolean,
+): Promise<number> {
+  const total = files.reduce((sum, { file }) => sum + file.size, 0);
+  const atEnd = "Storing it there...";
+  return listed(
+    { instanceId: storageId(filesystem), name, isFolder: false, total, atEnd },
+    async (id, stop) => {
+      let before = 0;
+      for (const [arrived, { key, file }] of files.entries()) {
+        try {
+          await send(
+            "PUT",
+            `${API_BASE}${api.storageFilePath(filesystem, key)}&total=${file.size}&replace=${replace}`,
+            file,
+            (bytes) => update(id, { sent: before + bytes }),
+            stop,
+          );
+        } catch (err) {
+          if (stop.aborted) return arrived;
+          const why = (await canRead(file))
+            ? await whyRefused(err, () => api.storageFiles(filesystem, key))
+            : `${file.name} was changed or moved on this computer. Choose it again.`;
+          const others =
+            files.length > 1
+              ? ` ${arrived} of the ${files.length} files arrived.`
+              : "";
+          throw new ApiError(0, `${why}${others}`);
+        }
+        before += file.size;
+      }
+      return files.length;
+    },
+  );
+}
+
+// A browser that is still sending does not get to see why it was refused.
+// A small question in the same matter does.
+async function whyRefused(
+  err: unknown,
+  ask: () => Promise<unknown>,
+): Promise<string> {
+  if (err instanceof ApiError && err.status !== 0) return err.message;
+  try {
+    await ask();
+  } catch (other) {
+    return reason(other);
+  }
+  return reason(err);
+}
+
+// Keeps an upload on the list for as long as `work` goes on.
+async function listed<Done>(
+  what: Pick<Upload, "instanceId" | "name" | "isFolder" | "total" | "atEnd">,
+  work: (id: number, stop: AbortSignal) => Promise<Done>,
+): Promise<Done> {
   const id = ++lastId;
   const stop = new AbortController();
   stops.set(id, stop);
-  show([
-    ...uploads,
-    {
-      id,
-      instanceId,
-      name: cargo.name,
-      isFolder: cargo.isFolder,
-      sent: 0,
-      total: cargo.body.size,
-      problem: "",
-      failed: false,
-    },
-  ]);
+  show([...uploads, { id, ...what, sent: 0, problem: "", failed: false }]);
   try {
-    const done = await run(id, instanceId, cargo, stop.signal);
+    const done = await work(id, stop.signal);
     dismissUpload(id);
     return done;
   } catch (err) {
