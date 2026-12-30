@@ -246,7 +246,7 @@ async def test_the_machines(cloud, google_says):
 async def test_a_list_that_cannot_be_read_is_not_an_empty_one(cloud, google_says, answer):
     for what in ("GET instances", "GET disks", "GET acceleratorTypes", "GET "):
         google_says(what, answer)
-    said = "disabled" if isinstance(answer, tuple) else "Google|Cloud"
+    said = "not switched on" if isinstance(answer, tuple) else "Google|Cloud"
     for ask in (cloud.list_instances, cloud.list_volumes, cloud.list_instance_types,
                 lambda: cloud.gpu_quota("us-central1"), lambda: cloud.find_volume("crops")):
         with pytest.raises(ProviderUnreachable, match=said):
