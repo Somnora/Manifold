@@ -184,7 +184,7 @@ async def test_the_list_of_models_shows_what_is_loaded_and_loads_nothing(monkeyp
         return ["llama3.1:latest", "qwen3:8b"] if "11434" in url else None
 
     registry = BrainRegistry(Settings(), None, None, None, http_get=models)
-    monkeypatch.setattr(registry, "_external_client", lambda url: brain(ollama))
+    monkeypatch.setattr(registry, "_external_client", lambda url, api_key: brain(ollama))
     loaded, other = [b for _, b in await registry._all_local_brains(speeds={})]
     assert (loaded.context_length, loaded.raise_context) == (4096, RAISE_OLLAMAS_WINDOW)
     assert (other.context_length, other.raise_context) == (None, None)
@@ -255,7 +255,7 @@ async def test_what_is_clearly_too_long_is_refused(tokens, window, expected, str
 async def test_an_api_elsewhere_is_never_asked():
     sent = []
     client = with_window(4096, sent)
-    client._headers["Authorization"] = "Bearer x"
+    client.may_cut = ExternalBrainClient("https://api.example.com/v1", api_key="x").may_cut
     await client.chat_completion(0, question(12000))
     assert sent == ["sent"]
 

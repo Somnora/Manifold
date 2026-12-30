@@ -116,7 +116,7 @@ def test_its_models_can_be_used_at_once_and_not_after_it_is_removed(client, box)
     [brain] = [b for b in client.get("/brains").json()["brains"] if b["kind"] == "server"]
     assert brain["ref"] == "local:my-box/qwen" and brain["location"] == "own_server"
     assert brain["label"] == "qwen (my-box, your own server)"
-    assert brain["context_length"] == 32768
+    assert brain["context_length"] == 32768 and brain["engine"] is None
     # vLLM said it with its models, so its log is not filled with questions for Ollama.
     assert {path for path, _ in box.asked} == {"/v1/models"}
     assert "local:my-box/qwen" in [m["id"] for m in client.get("/v1/models").json()["data"]]

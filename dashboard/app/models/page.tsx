@@ -261,12 +261,12 @@ export default function ModelsHubPage() {
                           </div>
                         </td>
                         <td className="px-3 py-2.5">
-                          <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-700">
-                            {b.engine || b.kind}
-                          </span>
-                          <span className="ml-1.5 text-[11px] text-zinc-500">
-                            {RUNS_ON[b.kind]}
-                          </span>
+                          {b.engine && (
+                            <span className="mr-1.5 rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-700">
+                              {b.engine}
+                            </span>
+                          )}
+                          <span className="text-[11px] text-zinc-500">{RUNS_ON[b.kind]}</span>
                           {b.quantization && (
                             <span className="ml-1.5 font-mono text-[10px] text-zinc-400">
                               {b.quantization}

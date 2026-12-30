@@ -26404,3 +26404,20 @@ Letting agents add one: a model could then point all sessions at a server that i
 
 **Why:** the owner asked whether a model on a VM works. It did, but only by editing
 `config.yaml`, without a key, and Manifold called such a server "this computer".
+
+## 2026-12-30 - Phase 568: an agent that is too early is told which call waits
+
+**Decided:** while a launch is under way, its row in `/instances` has `starting` (how far it
+is, in words). `list_instances` of the MCP server then ends with a hint that names
+`wait_for_launch` with the id of the launch, and so does a refusal of `run_command`,
+`run_detached`, `upload_file` and `download_file`. The refusal itself says how far the
+machine is, as the other routes did already; it was "no connected instance i-...".
+
+**Alternatives:** letting `run_command` wait by itself until the machine is ready: a call that
+is given 50 seconds would take minutes, and the agent could not say why. A sentence in the
+description of `list_instances`: agents follow the answer that they have just read (Phase
+477). The id of the launch in the backend's sentence: people read that one too.
+
+**Why:** the audit log of a real launch. The agent asked for the list eleven times and sent two
+commands to a machine that was still starting. In eight of 67 launches by agents something
+was sent too early.

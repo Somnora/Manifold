@@ -151,6 +151,11 @@ class ExternalBrainClient:
         # "ollama" or "lmstudio", once it answered a question that only it knows.
         self._engine: str | None = None
 
+    @property
+    def engine(self) -> str | None:
+        """Known of Ollama and LM Studio alone, once they were asked."""
+        return self._engine
+
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or getattr(self._client, "is_closed", False):
             self._client = httpx.AsyncClient(
@@ -763,7 +768,8 @@ class BrainRegistry:
                 model=model, detail=engine.base_url,
                 context_length=window.tokens if window else reads[model],
                 raise_context=window and window.raise_it,
-                engine=engine.name.lower(),
+                # Of a server of one's own only its name is ours, not its program.
+                engine=client.engine if engine.elsewhere else engine.name.lower(),
                 location="own_server" if engine.elsewhere else "local_machine",
                 observed_tok_per_sec=speeds.get(ref) or speeds.get(model),
             )))
