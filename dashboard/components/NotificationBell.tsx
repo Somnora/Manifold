@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { WithLinks } from "@/components/WithLinks";
 import { api, type Notification, type NotificationKind } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { formatDate } from "@/lib/format";
@@ -174,7 +175,7 @@ export function NotificationBell() {
                 </div>
                 {n.body && (
                   <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-zinc-500">
-                    {n.body}
+                    <WithLinks text={n.body} />
                   </p>
                 )}
               </div>

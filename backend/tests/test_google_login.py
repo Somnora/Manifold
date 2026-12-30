@@ -211,6 +211,50 @@ async def test_google_s_answer_says_whether_somebody_has_to_sign_in(monkeypatch)
     assert cloud.login_needed is False
 
 
+# Google's own words for each, as its client library hands them on.
+ASKED = "GET https://compute.googleapis.com/compute/v1/projects/crop-models/aggregated/instances: "
+
+
+@pytest.mark.parametrize("kind, words, said, page", [
+    ("NotFound", "The resource 'projects/crop-models' was not found",
+     "Google knows no project 'crop-models'", "/cloud-resource-manager"),
+    ("Forbidden", "Compute Engine API has not been used in project 1234 before or it is disabled. "
+                  "Enable it by visiting https://console.developers.google.com/x then retry.",
+     "is not switched on in the project 'crop-models'",
+     "/apis/library/compute.googleapis.com?project=crop-models"),
+    ("Forbidden", "This API method requires billing to be enabled. Please enable billing on "
+                  "project #1234 by visiting https://console.developers.google.com/y then retry.",
+     "has no billing account", "/billing/linkedaccount?project=crop-models"),
+    ("Forbidden", "Required 'compute.instances.list' permission for 'projects/crop-models'",
+     "has no right to do that in the project 'crop-models' (compute.instances.list)",
+     "/iam-admin/iam?project=crop-models")])
+async def test_what_is_wrong_with_the_project_is_said_in_words(monkeypatch, kind, words, said, page):
+    """A wrong ID was "404 GET https://compute.googleapis.com/...", beside a
+    button to sign in, which somebody had just done (Phase 536)."""
+    from google.api_core import exceptions
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    cloud = RealGCPProvider("crop-models", "us-central1-a")
+    cloud.login_needed = True
+    for call in (cloud._read, lambda ask: cloud._order("delete the machine", ask)):
+        with pytest.raises(ProviderAuthRefused) as refused:
+            await call(raises(getattr(exceptions, kind)(ASKED + words)))
+        text = str(refused.value)
+        assert said in text and text.endswith("https://console.cloud.google.com" + page)
+        assert "GET http" not in text and cloud.login_needed is False
+
+
+async def test_any_other_no_of_google_is_passed_on_as_it_is(monkeypatch):
+    from google.api_core import exceptions
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    cloud = RealGCPProvider("crop-models", "us-central1-a")
+    for no in (exceptions.NotFound(ASKED + "The resource 'projects/crop-models/zones/x' was not found"),
+               exceptions.Forbidden(ASKED + "Quota 'GPUS_ALL_REGIONS' exceeded.  Limit: 0.0 globally."),
+               exceptions.InternalServerError(ASKED + "Required 'x' permission, it seems")):
+        with pytest.raises(ProviderUnreachable, match="Google gave no usable answer: ") as said:
+            await cloud._read(raises(no))
+        assert not isinstance(said.value, ProviderAuthRefused) and cloud.login_needed is None
+
+
 async def test_a_refused_file_is_not_called_an_expired_login(monkeypatch):
     monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
     cloud = RealGCPProvider("crop-models", "us-central1-a", "/keys/robot.json")

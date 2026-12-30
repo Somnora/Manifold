@@ -1,3 +1,4 @@
+import { WithLinks } from "@/components/WithLinks";
 import { LAMBDA_PROVIDER, type Launch } from "@/lib/api";
 import { cloudName } from "@/lib/format";
 
@@ -41,7 +42,9 @@ export function StartingUp({ launch }: { launch: Launch }) {
         <p className="mt-2 text-xs text-amber-800">{launch.phase_detail}</p>
       )}
       {launch.error && (
-        <p className="mt-2 text-xs text-amber-800">{launch.error}</p>
+        <p className="mt-2 text-xs text-amber-800">
+          <WithLinks text={launch.error} />
+        </p>
       )}
     </>
   );

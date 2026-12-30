@@ -25871,3 +25871,22 @@ log keep the id, because they are read when the machine is long gone.
 
 **Why:** After a machine was ended, the file tabs said "instance
 0f3a... has ended" for a machine whose card had said "trainer" all day.
+
+## 2026-12-30 - Phase 536: what is wrong with a Google project, in words
+
+**Decided:** Four refusals of Google that somebody meets who has just connected
+it are translated, each with the page of Google's console where it is mended: a
+project ID that does not exist, Compute Engine not switched on, no billing
+account, no right in the project. They count as a refusal and not as an
+outage, and as proof that the login works. A web address in a message is a
+link (`WithLinks`). Every other refusal is passed on as Google words it.
+
+**Alternatives:** Google's own text behind ours: it names an address of the
+API, which cannot be opened, and is long. Switching Compute Engine on for the
+person: it is a change in their account, and needs a right of its own.
+
+**Why:** A mistyped project ID was "404 GET https://compute.googleapis.com/..."
+above a button to sign in, which the person had just done. Google answers a
+wrong ID and a missing right with 404 and 403 in the words of its error
+reference (docs.cloud.google.com/compute/docs/reference/rest/v1/errors); the
+words for billing are known from other APIs only, so they are matched loosely.

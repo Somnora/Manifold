@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ask } from "@/components/Ask";
 import { CommandLine } from "@/components/ConnectAgentPanel";
 import { GoogleSignIn } from "@/components/GoogleSignIn";
+import { WithLinks } from "@/components/WithLinks";
 import { GuideLink } from "@/components/GuideLink";
 import { api, ApiError, type CloudSaved } from "@/lib/api";
 import { cloudName } from "@/lib/format";
@@ -112,7 +113,11 @@ export function CloudKeyForm({
         </button>
       </div>
       {notice && <p className="mt-2 text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+      {error && (
+        <p className="mt-2 break-words text-xs text-red-700">
+          <WithLinks text={error} />
+        </p>
+      )}
     </form>
   );
 }
@@ -255,7 +260,11 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
         </div>
       </details>
       {notice && <p className="text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="break-words text-xs text-red-700">{error}</p>}
+      {error && (
+        <p className="break-words text-xs text-red-700">
+          <WithLinks text={error} />
+        </p>
+      )}
     </form>
   );
 }

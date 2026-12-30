@@ -15,6 +15,7 @@ import {
   type RunCapsule,
 } from "@/lib/api";
 import { ask } from "@/components/Ask";
+import { WithLinks } from "@/components/WithLinks";
 import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { ModalPortal } from "@/components/ModalPortal";
 import { endAnyway } from "@/lib/endAnyway";
@@ -448,7 +449,7 @@ export default function JobsPage() {
   const said = (
     <>
       {notice && <p className="mt-3 text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="mt-3 text-xs text-red-700">{error}</p>}
+      {error && <p className="mt-3 text-xs text-red-700"><WithLinks text={error} /></p>}
     </>
   );
   const active = (tasks ?? []).filter(isActiveJob);

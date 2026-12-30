@@ -19,6 +19,7 @@ import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { isListed, serversNow } from "@/lib/modelServers";
 import { AddThisKey } from "@/components/AddThisKey";
+import { WithLinks } from "@/components/WithLinks";
 import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
 import { ModelServersDialog } from "@/components/ModelServersDialog";
@@ -1251,7 +1252,7 @@ function DeployModelWizard({
             role="alert"
             className="max-h-40 shrink-0 overflow-y-auto border-t border-red-200 bg-red-50 px-5 py-3 text-xs text-red-800"
           >
-            {err}
+            <WithLinks text={err} />
           </p>
         )}
       </div>

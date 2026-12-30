@@ -24,6 +24,7 @@ import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { AddThisKey } from "@/components/AddThisKey";
 import { ConnectCloud } from "@/components/CloudLogin";
 import { GoogleSignIn } from "@/components/GoogleSignIn";
+import { WithLinks } from "@/components/WithLinks";
 import { useSetUp } from "@/lib/useClouds";
 import { HardwareGuide } from "@/components/HardwareGuide";
 import {
@@ -373,11 +374,11 @@ export function LaunchForm({
     ONCE,
     String(namesAKey),
   );
-  const sshKey =
-    keyPick ||
-    (sshKeys?.default && sshKeys.ssh_keys.includes(sshKeys.default)
+  const proposedKey =
+    sshKeys?.default && sshKeys.ssh_keys.includes(sshKeys.default)
       ? sshKeys.default
-      : (sshKeys?.ssh_keys[0] ?? ""));
+      : (sshKeys?.ssh_keys[0] ?? "");
+  const sshKey = keyPick || proposedKey;
   // The tab opens on the account's default cloud (Settings, Default
   // cloud), so the form agrees with what an agent launching right now
   // would get. The form always SENDS the provider explicitly, so what is
@@ -581,7 +582,7 @@ export function LaunchForm({
     !!selectedType &&
     !launchRegions(selectedType).includes(selectedVolume.zone);
   const setInMore = [
-    namesAKey && keyPick,
+    namesAKey && keyPick && keyPick !== proposedKey,
     mode !== "direct-ssh",
     idleTimeout,
     maxLifetime,
@@ -674,7 +675,9 @@ export function LaunchForm({
         {/* The other cloud may well answer. */}
         {cloudSwitch}
         <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-          <p>{loadError}</p>
+          <p className="break-words">
+            <WithLinks text={loadError} />
+          </p>
           {provider === "gcp" && (
             <div className="mt-2">
               <GoogleSignIn onDone={loadAgain} />
@@ -1149,7 +1152,7 @@ export function LaunchForm({
 
       {error && (
         <p className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-          {error}
+          <WithLinks text={error} />
         </p>
       )}
       {launchWarning && (

@@ -266,6 +266,13 @@ const install = async (status) => {
        .then(() => true, () => false) &&
      await page.getByRole("button", { name: "Continue" }).count() === 0,
      "a login that is missing is said at once");
+  problem = "Google knows no project 'crop-models' (see https://console.cloud.google.com/cloud-resource-manager).";
+  await page.getByRole("button", { name: "Save project" }).click();
+  const list = page.getByRole("link", { name: /cloud-resource-manager$/ }).first();
+  ok(await list.waitFor().then(() => true, () => false) &&
+     await list.getAttribute("href") === "https://console.cloud.google.com/cloud-resource-manager" &&
+     await list.getAttribute("target") === "_blank",
+     "an address in a message is a link, without the bracket and the point behind it");
   problem = null;
   await page.getByRole("button", { name: "Save project" }).click();
   await page.getByText("Saved. Google let Manifold in.").waitFor();

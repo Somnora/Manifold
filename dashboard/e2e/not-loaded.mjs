@@ -587,6 +587,9 @@ async function sshKey() {
      && await until(async () => await choice.inputValue() === "manifold") && added === 1
      && !(await page.getByText(/None of the SSH keys/).count()),
      "one click adds it, and the launch takes it");
+  ok(await until(async () => /connection, time limits, setup script$/.test(
+       (await page.locator("summary", { hasText: "More options" }).innerText()).trim())),
+     "and it does not count as something that somebody set");
   await page.close();
 }
 

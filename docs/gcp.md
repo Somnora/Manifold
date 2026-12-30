@@ -26,8 +26,9 @@ service account's JSON file instead.
 Then tell Manifold which project pays: in the guide of the first start, or
 under Settings, **Google Cloud Configuration**. Only the project ID is needed;
 the default zone and the path of a service account's file are optional.
-Manifold asks Google at once and says what is still missing, the login for
-example. It is saved in `.env` as `GCP_PROJECT_ID`, `GCP_DEFAULT_ZONE` and
+Manifold asks Google at once and says what is still missing: the login, a
+billing account, or Compute Engine itself, which a new project has to switch on
+once. The message links the page of Google's console for it. It is saved in `.env` as `GCP_PROJECT_ID`, `GCP_DEFAULT_ZONE` and
 `GOOGLE_APPLICATION_CREDENTIALS`. You can change to **another** project at any
 time. Manifold sees only the project in use, so it names the machines it started
 in the one before, and asks, before it saves the change. Data volumes stay in the

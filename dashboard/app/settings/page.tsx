@@ -7,6 +7,7 @@ import { SETTINGS_TABS, type SettingsTab } from "@/lib/settingsTabs";
 import { cloudName } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
+import { WithLinks } from "@/components/WithLinks";
 import { Badge } from "@/components/Badge";
 import { CloudKeyForm, GoogleForm } from "@/components/CloudLogin";
 import { ConnectAgentPanel } from "@/components/ConnectAgentPanel";
@@ -914,7 +915,7 @@ function ExternalMcpServersCard() {
               )}
               {(srv.connect_error || srv.error) && (
                 <p className="mt-1 text-[11px] text-red-700">
-                  {srv.connect_error || srv.error}
+                  <WithLinks text={srv.connect_error || srv.error || ""} />
                 </p>
               )}
             </div>

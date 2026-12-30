@@ -6,6 +6,7 @@ import { api, LAMBDA_PROVIDER, type Launch } from "@/lib/api";
 import { endAnyway } from "@/lib/endAnyway";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { LaunchForm } from "@/components/LaunchForm";
+import { WithLinks } from "@/components/WithLinks";
 import { InstanceCard } from "@/components/InstanceCard";
 import { SilentClouds } from "@/components/SilentClouds";
 import { StartingUp } from "@/components/StartingUp";
@@ -364,7 +365,9 @@ function FailedLaunchCard({
         </button>
       </div>
       {launch.error && (
-        <p className="mt-2 text-xs text-red-800">{launch.error}</p>
+        <p className="mt-2 text-xs text-red-800">
+          <WithLinks text={launch.error} />
+        </p>
       )}
       {launch.found_no_gpu && (launch.provider ?? LAMBDA_PROVIDER) === LAMBDA_PROVIDER && (
         <button

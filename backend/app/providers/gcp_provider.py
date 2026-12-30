@@ -96,6 +96,36 @@ def _in_short(exc: BaseException) -> str:
     return " ".join(str(exc).split())[:400] or type(exc).__name__
 
 
+def _about_the_project(exc: BaseException, project: str) -> str | None:
+    """What is wrong with the project somebody named, when Google's no is about
+    that: a wrong ID, a new project that cannot run machines yet, or an account
+    without a right to it. Google names the address it was asked at instead
+    (Phase 536)."""
+    code, text, lower = getattr(exc, "code", None), str(exc), str(exc).lower()
+    console = "https://console.cloud.google.com"
+    if code == 404 and f"'projects/{project}' was not found" in text:
+        return (f"Google knows no project '{project}'. Take the ID of the project "
+                f"and not its name: both stand in the list at "
+                f"{console}/cloud-resource-manager")
+    if code != 403:
+        return None
+    if "billing" in lower and ("enable" in lower or "disabled" in lower):
+        return (f"The project '{project}' has no billing account, so it cannot run "
+                f"machines. Choose one at {console}/billing/linkedaccount"
+                f"?project={project}")
+    if "has not been used in project" in lower or "service_disabled" in lower:
+        return (f"Compute Engine, which runs Google's machines, is not switched on "
+                f"in the project '{project}'. Switch it on, and ask again a few "
+                f"minutes later: {console}/apis/library/compute.googleapis.com"
+                f"?project={project}")
+    if missing := re.search(r"Required '([\w.]+)' permission", text):
+        return (f"The Google account that Manifold uses has no right to do that in "
+                f"the project '{project}' ({missing[1]}). The owner of the project "
+                f"can give it the role Compute Admin at "
+                f"{console}/iam-admin/iam?project={project}")
+    return None
+
+
 def _is_full(text: str) -> bool:
     return ("RESOURCE_POOL_EXHAUSTED" in text.upper()
             or "does not have enough resources" in text)
@@ -501,6 +531,9 @@ class RealGCPProvider(GCPProvider):
                     "application-default login` (browser OAuth, keyless) or "
                     "set GOOGLE_APPLICATION_CREDENTIALS to a service-account "
                     "file.") from exc
+            if refused := _about_the_project(exc, self.project_id):
+                self.login_needed = False       # Google took the login
+                raise ProviderAuthRefused(refused) from exc
             raise
 
     # -- catalog ------------------------------------------------------------------
