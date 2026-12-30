@@ -11,7 +11,7 @@ export const SETTINGS_TABS = [
   {
     id: "models",
     label: "Models",
-    holds: "Keys for models, names for models (aliases), research API keys",
+    holds: "Keys for models, your own model servers, names for models (aliases), research API keys",
   },
   {
     id: "agents",

@@ -21,6 +21,12 @@ export function NoModelYet({ onLeave }: { onLeave?: () => void }) {
           . You see the price per hour first.
         </li>
         <li>
+          <Link href="/settings?tab=models#model-servers" onClick={onLeave} className={link}>
+            Add a server of your own
+          </Link>{" "}
+          that already runs one.
+        </li>
+        <li>
           <Link href="/settings?tab=models#model-keys" onClick={onLeave} className={link}>
             Save an API key
           </Link>{" "}

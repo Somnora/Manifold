@@ -907,6 +907,15 @@ CREATE TABLE IF NOT EXISTS harness_command_allows (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_harness_command_allows_key
     ON harness_command_allows(session_id, command, cwd, sandbox);
 
+-- Phase 567: model servers of somebody's own, reached at an address. The key of one
+-- stands in .env (model_servers.key_name), never here.
+CREATE TABLE IF NOT EXISTS model_servers (
+    name        TEXT PRIMARY KEY,
+    base_url    TEXT NOT NULL,
+    created_by  TEXT,
+    created_at  TEXT NOT NULL
+);
+
 -- Phase 123: append-only, immutable Agent Run Capsules. Inserted once when
 -- sealed; no update or delete API. Protected by SHA-256 verified on read.
 CREATE TABLE IF NOT EXISTS agent_capsules (
@@ -2116,6 +2125,21 @@ class Database:
                    created_at = excluded.created_at""",
             (instance_id, port, model_id, note, created_by, utcnow()),
         )
+
+    def add_model_server(self, name: str, base_url: str, created_by: str | None) -> bool:
+        """False when there is one by this name."""
+        return self._execute(
+            """INSERT INTO model_servers (name, base_url, created_by, created_at)
+               VALUES (?, ?, ?, ?) ON CONFLICT(name) DO NOTHING""",
+            (name, base_url, created_by, utcnow())).rowcount > 0
+
+    def list_model_servers(self) -> list[dict]:
+        return [dict(r) for r in self._execute(
+            "SELECT * FROM model_servers ORDER BY created_at, name").fetchall()]
+
+    def delete_model_server(self, name: str) -> bool:
+        return self._execute(
+            "DELETE FROM model_servers WHERE name = ?", (name,)).rowcount > 0
 
     def list_registered_endpoints(self,
                                   instance_id: str | None = None) -> list[dict]:

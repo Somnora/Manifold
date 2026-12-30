@@ -35,7 +35,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import asyncssh
 from fastapi import (
@@ -116,6 +116,7 @@ from .asked_again import AskedAgain, advice, wait_for_detached
 from . import localmodels
 from .job_files import JobFiles, NotComplete, folder_place, place
 from . import model_keys
+from . import model_servers
 from . import uploads
 from . import volumes
 from .dispatcher import Dispatcher, ParameterError, coerce_parameters
@@ -960,6 +961,12 @@ class S3KeysRequest(RequestModel):
 class ModelKeyRequest(RequestModel):
     name: str                   # as it is called in .env
     key: str = Field(min_length=8)
+
+
+class ModelServerRequest(RequestModel):
+    name: str = Field(max_length=32)
+    address: str = Field(min_length=1, max_length=500)
+    key: str = Field(default="", max_length=1000)
 
 
 class KeepAliveRequest(RequestModel):
@@ -1975,7 +1982,8 @@ def create_app(
     async def _request_invalid(request, exc: RequestValidationError):
         def unknown(error) -> bool:
             return error.get("type") == "extra_forbidden"
-        secrets = request.url.path.startswith(("/settings/", "/research-keys"))
+        secrets = request.url.path.startswith(
+            ("/settings/", "/research-keys", "/model-servers"))
         if secrets or any(map(unknown, exc.errors())):
             # The settings routes and the research-key vault carry secrets. FastAPI's answer repeats
             # the offending input (a misnamed field holding the key, a key
@@ -2690,6 +2698,76 @@ def create_app(
         _use_model_key(name, "")
         db.record_audit(current_principal(), "settings_model_key",
                         f"{name} taken out of .env")
+        return {"removed": name}
+
+    # -- model servers of somebody's own (Phase 567) --------------------------------
+
+    @app.get("/model-servers")
+    async def list_model_servers():
+        """The servers added under Settings. `models` is null while one does not answer."""
+        return {"servers": [{
+            "name": row["name"], "address": row["base_url"],
+            "has_key": bool(os.environ.get(model_servers.key_name(row["name"]))),
+            "added_by": row["created_by"], "added_at": row["created_at"],
+            "models": await brains.models_on(row["name"]),
+            "warning": model_servers.read_along(row["base_url"]),
+        } for row in db.list_model_servers()]}
+
+    @app.post("/model-servers", status_code=201)
+    async def add_model_server(req: ModelServerRequest):
+        """Ask the server for its models, and keep its address when it answers. Its
+        models can be used from now on, as "local:<name>/<model>"."""
+        name, key = req.name.strip().lower(), req.key.strip()
+        if not model_servers.NAME.fullmatch(name):
+            raise HTTPException(422, "The name may hold lowercase letters, digits and "
+                                     "dashes, 32 at most, and begins with a letter or digit.")
+        try:
+            address = model_servers.address(req.address)
+        except model_servers.NotAnAddress as exc:
+            raise HTTPException(422, str(exc)) from None
+        if key:
+            _require_header_safe_key(key, name)
+            _require_one_line(f"The key of {name}", key)
+            _must_count({model_servers.key_name(name): key})
+        taken = {ep.name: ep.base_url for ep in settings.hub.local_endpoints}
+        taken |= {row["name"]: row["base_url"] for row in db.list_model_servers()}
+        runners = {ep["name"] for ep in local_runners.running_endpoints()}
+        if name in taken or name in runners:
+            raise HTTPException(409, f"There is a model server called {name} already. "
+                                     f"Take another name, or remove that one first.")
+        same = next((n for n, url in taken.items() if url.rstrip("/") == address), None)
+        if same:
+            raise HTTPException(409, f"Manifold knows this address already, as {same}.")
+        parts = urlsplit(address)
+        if model_servers.is_here(address) and str(parts.port) == own_port():
+            raise HTTPException(422, "That is the address of Manifold itself.")
+        paid = next((b.name for b in settings.hub.api_brains
+                     if urlsplit(b.base_url).hostname == parts.hostname), None)
+        if paid:
+            raise HTTPException(422, f"That is the paid API of {paid}. Save its key under "
+                                     f"Settings, Keys for models.")
+        try:
+            models = await model_servers.look(address, key)
+        except model_servers.NoServer as exc:
+            raise HTTPException(502, f"Not added. {exc}") from None
+        if key:
+            _use_model_key(model_servers.key_name(name), key)
+        db.add_model_server(name, address, current_principal())
+        brains.look_again()
+        db.record_audit(current_principal(), "model_server_add",
+                        f"{name}: {address}{', with a key' if key else ''}")
+        return {"name": name, "address": address, "models": models,
+                "warning": model_servers.read_along(address)}
+
+    @app.delete("/model-servers/{name}")
+    async def remove_model_server(name: str):
+        """Forget its address and its key. The server itself is left as it is."""
+        if not db.delete_model_server(name):
+            raise HTTPException(404, f"There is no model server called {name}.")
+        if os.environ.get(model_servers.key_name(name)):
+            _use_model_key(model_servers.key_name(name), "")
+        brains.look_again()
+        db.record_audit(current_principal(), "model_server_remove", name)
         return {"removed": name}
 
     # -- preferences (the Settings-page policies; not secrets) ---------------------
@@ -4755,7 +4833,7 @@ def create_app(
                 # they are switched on there; by their full name they answer.
                 # A model that costs nothing for each request goes first.
                 ready_models = [m["id"] for m in listed if m["id"] not in paid] + [
-                    b.ref for b in known if b.kind == "local" and b.ready
+                    b.ref for b in known if b.kind in ("local", "server") and b.ready
                 ] + paid or ready_models
             except Exception:
                 logger.exception("could not list the gateway's models")

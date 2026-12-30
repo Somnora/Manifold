@@ -441,7 +441,8 @@ await newSessionHeading.waitFor({ state: "detached", timeout: 5000 });
   await pane.getByText("An agent needs a model, and none is running yet.").waitFor();
   const ways = await pane.getByRole("link").evaluateAll((all) =>
     all.map((a) => a.getAttribute("href").replace("/?", "?").replace("/#", "#")));
-  ok(ways.join(" ") === "/models?action=runner /models?action=deploy /settings?tab=models#model-keys",
+  ok(ways.join(" ") === "/models?action=runner /models?action=deploy " +
+     "/settings?tab=models#model-servers /settings?tab=models#model-keys",
      "without a model the Workbench says how to get one, the free way first");
   ok(await fresh.getByRole("button", { name: "Details" }).count() === 0 &&
      await fresh.getByText(/^Go back/).count() === 0,

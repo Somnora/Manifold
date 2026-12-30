@@ -409,7 +409,7 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
                     plan.append(Resolution("local", requested, "alias",
                                            brain_ref=target, alias=requested))
                 else:
-                    skipped.append(f"{target} (not answering on this computer)")
+                    skipped.append(f"{target} (not answering)")
             else:
                 hit = resolve_served(target, endpoints)
                 if hit is None:
@@ -429,8 +429,8 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
             return [Resolution("local", requested, "local_ref",
                                brain_ref=requested)]
         raise RouteError(
-            404, f"Local model '{requested}' is not answering on this "
-                 f"computer. Running now: {', '.join(local_refs) or 'none'}.",
+            404, f"'{requested}' does not answer now. "
+                 f"These do: {', '.join(local_refs) or 'none'}.",
             "model_not_found")
     if requested.startswith("api:"):
         raise RouteError(
@@ -1052,7 +1052,8 @@ class Gateway:
                 if getattr(b, "ready", True)]
 
     async def _managed_local_refs(self) -> list[str]:
-        """Ready refs for local runners explicitly started by Manifold.
+        """Ready refs for local runners explicitly started by Manifold, and for the
+        servers that somebody added under Settings (Phase 567).
 
         Unmanaged third-party engines (Ollama, LM Studio) remain opt-in via
         `include_local_engines`, whereas a runner the user started through
@@ -1062,9 +1063,9 @@ class Gateway:
         if self._brains is None:
             return []
         mgr = getattr(self._brains, "local_runners", None)
-        if mgr is None:
-            return []
-        managed_eps = {ep["name"] for ep in mgr.running_endpoints()}
+        managed_eps = {ep["name"] for ep in mgr.running_endpoints()} if mgr else set()
+        own_servers = getattr(self._brains, "own_servers", None)
+        managed_eps |= own_servers() if own_servers else set()
         if not managed_eps:
             return []
         refs: list[str] = []

@@ -4,6 +4,7 @@ import type { Brain } from "./api";
 export const RUNS_ON: Record<Brain["kind"], string> = {
   instance: "GPU machine",
   local: "this computer",
+  server: "your own server",
   api: "a company's API",
   cli: "your own login",
 };

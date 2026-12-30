@@ -26378,3 +26378,29 @@ Setting the default zone from the first launch: a choice nobody made.
 **Why:** A walk of somebody with Google alone. "asia-east1-a, europe-west4-a, us-central1-a"
 asks a newcomer to know Google's map, and the zone they had typed at the start had no effect
 that they could see.
+
+## 2026-12-30 - Phase 567: a model server of your own is added in the app
+
+**Decided:** a model that already runs on a VM or another computer is added under
+Settings, Your own model servers: address, name, and a key if the server wants one.
+Manifold asks the server for its models first and keeps only an address that answers.
+The address stands in the database, the key in `.env` as `MODEL_SERVER_KEY_<NAME>`, and it
+is sent to that server only (redirects are not followed). Its models are
+`local:<name>/<model>`, have the kind `server`, and are in every list and in `/v1/models` at
+once. An endpoint of `config.yaml` whose address is another computer gets the same kind.
+Only an admin may add or remove one.
+
+Plain http to an address outside one's own network is taken, and named: the text and the
+key can be read on the way. When nothing answers, the refusal names the usual reason (the
+program answers only its own computer) and the SSH tunnel that solves it without opening
+a port. A server that gave no answer is left alone for 30 seconds, because a computer that
+is off takes seconds to say so and would hold up every list of models.
+
+**Alternatives:** a prefix of its own (`server:<name>/<model>`): every place that takes a
+model name would need it, and nothing would work differently. Dialling the server over SSH
+as with a GPU machine: Manifold would need a login there, and `ssh -N -L` does it today.
+Refusing plain http outside one's own network: a person may have a VPN that we cannot see.
+Letting agents add one: a model could then point all sessions at a server that it chose.
+
+**Why:** the owner asked whether a model on a VM works. It did, but only by editing
+`config.yaml`, without a key, and Manifold called such a server "this computer".

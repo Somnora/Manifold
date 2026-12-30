@@ -9,6 +9,7 @@
 // Before, only somebody who knew the exact name of a file could download it,
 // the page then said that nothing could run it, and a start that failed gave
 // no reason.
+import http from "node:http";
 import { chromium } from "playwright";
 
 const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
@@ -137,6 +138,42 @@ await look.click();
 await row.waitFor();
 ok(await until(async () => await row.getByRole("button", { name: "Download" }).count() === 1),
    "and it can be downloaded again", await row.innerText());
+
+// 6. One that runs on another computer (Phase 567). A small server here is that
+// computer, and everything else is real: the page, the backend and its question.
+await page.unroute(`${BASE}/brains`);
+const asked = [];
+const box = http.createServer((request, response) => {
+  asked.push([request.url, request.headers.authorization]);
+  const known = request.headers.authorization === "Bearer the-key-of-it";
+  response.writeHead(known ? 200 : 401, { "Content-Type": "application/json" });
+  response.end(JSON.stringify(known ? { data: [{ id: "org/coder", max_model_len: 32768 }] } : {}));
+});
+await new Promise((r) => box.listen(0, "127.0.0.1", r));
+const at = `http://127.0.0.1:${box.address().port}`;
+await page.goto(`${BASE}/settings?tab=models#model-servers`, { waitUntil: "domcontentloaded" });
+const servers = page.locator("#model-servers");
+const add = servers.getByRole("button", { name: "Try and add" });
+await servers.getByLabel("Address").fill(at);
+ok(await add.isDisabled(), "a server needs a name");
+await servers.getByLabel("Name").fill("my-box");
+await add.click();
+const card = async (text) => until(async () => (await servers.innerText()).includes(text));
+ok(await card("The server wants a key"), "one that wants a key says so");
+ok((await servers.getByLabel("Address").inputValue()) === at, "and what was typed stays");
+await servers.getByLabel(/^Key/).fill("the-key-of-it");
+await add.click();
+ok(await card("Added. It serves org/coder."), "with the key it is added", await servers.innerText());
+ok(await card("Models: org/coder"), "and listed with its models");
+ok(!(await page.content()).includes("the-key-of-it"), "the key is not shown again");
+await page.goto(`${BASE}/models`, { waitUntil: "domcontentloaded" });
+ok(await says("your own server"), "its model is among those that can be used now");
+await page.goto(`${BASE}/settings?tab=models#model-servers`, { waitUntil: "domcontentloaded" });
+await servers.getByRole("button", { name: "Remove" }).click();
+await form.getByRole("button", { name: "Remove it" }).click();
+ok(await until(async () => !(await servers.innerText()).includes("my-box ")
+   && await servers.locator("li").count() === 0), "and it can be removed");
+box.close();
 
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");

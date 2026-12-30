@@ -29,6 +29,7 @@ const GATE_LABEL: Record<GateableAction, string> = {
 const KIND_TONE: Record<Brain["kind"], string> = {
   instance: "bg-emerald-100 text-emerald-800",
   local: "bg-sky-100 text-sky-800",
+  server: "bg-sky-100 text-sky-800",
   api: "bg-indigo-100 text-indigo-800",
   cli: "bg-amber-100 text-amber-800",
 };

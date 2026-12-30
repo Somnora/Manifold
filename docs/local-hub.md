@@ -45,6 +45,37 @@ A runner started with the name of a repository instead of a file downloads the
 model itself, without showing how far it is, and keeps it in `~/.cache`, not in
 Manifold's library.
 
+## A model on a server of your own
+
+A model that already runs on a virtual machine, a workstation or a server you rent
+elsewhere works too, as long as its program has an OpenAI-compatible API: vLLM,
+SGLang, llama-server, Ollama and others do.
+
+1. In Manifold: Settings, Models, **Your own model servers**. Enter the address, such as
+   `http://192.168.1.20:8000`, a name, and the key if the server wants one.
+2. **Try and add** asks the server for its models. When it answers, they are in every
+   list of models: Workbench, Autopilot, and the `/v1` gateway for other programs, as
+   `local:<name>/<model>`.
+
+If nothing answers there, the program may answer only its own computer, which is
+the usual setting of llama-server, SGLang and Ollama. An SSH tunnel reaches it without
+opening a port to anybody else:
+
+```bash
+ssh -N -L 8001:127.0.0.1:8000 you@the-server
+```
+
+Then `http://127.0.0.1:8001` is its address, for as long as that command runs.
+
+- Over plain `http` to a server outside your own network, others can read what you send
+  and the key. The card says so. Use `https` or the tunnel.
+- The key is saved in `.env` and sent to that server only.
+- An agent session needs a model that can call tools. For vLLM that takes
+  `--enable-auto-tool-choice` and the `--tool-call-parser` of the model.
+- Manifold only asks such a server. It does not start it, end it, or know its price,
+  and an agent cannot work with the files on it: a session's folder is on this computer
+  or on a GPU machine that Manifold launched.
+
 ## Models that can drive a run
 
 The API and the MCP tools call such a model a *brain*. Four kinds, one
@@ -54,6 +85,7 @@ OpenAI-compatible interface:
 | --- | --- | --- |
 | `instance:` | Qwen3.6 on your H100 | queue vllm-serve; appears when running |
 | `local:` | llama3.1 via Ollama on your Mac | start Ollama/LM Studio (auto-detected), or run a model from the Models page |
+| `local:` | Qwen3.6 on a server of yours | add its address under Settings, Your own model servers |
 | `cli:` | Claude via your Max subscription | log into the claude/codex/gemini CLI once; auto-detected |
 | `api:` | Claude / GPT / Gemini | save the API key under Settings, Keys for models |
 

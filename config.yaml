@@ -312,7 +312,9 @@ preferences:
 
 hub:
   # The local half of Manifold: brains on this machine and frontier APIs.
-  # Local model servers probed for brains (appear automatically when up).
+  # Local model servers probed for brains (appear automatically when up). One on
+  # another computer is better added in the app, which takes a key as well:
+  # Settings, Your own model servers.
   local_endpoints:
     - { name: ollama, base_url: "http://127.0.0.1:11434/v1" }
     - { name: lmstudio, base_url: "http://127.0.0.1:1234/v1" }

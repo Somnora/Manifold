@@ -35,6 +35,7 @@ from typing import AsyncIterator
 
 import httpx
 
+from . import model_servers
 from .breadcrumb import BREADCRUMB_DIR
 from .config import Settings, for_programs, known_bin_dirs
 from .frontier import fit_request
@@ -46,6 +47,9 @@ logger = logging.getLogger("manifold.brains")
 
 CLI_END_SECONDS = 5.0        # for a CLI that is asked to stop
 PROBE_TIMEOUT = 1.5          # local servers answer instantly or not at all
+# One elsewhere needs longer, and one that is off would hold up every list of models.
+OWN_SERVER_SECONDS = 3.0
+OWN_SERVER_PAUSE_SECONDS = 30.0
 DETECT_CACHE_SECONDS = 10.0
 
 
@@ -70,8 +74,9 @@ def is_batch_file(executable: str) -> bool:
 
 @dataclass
 class BrainInfo:
-    ref: str                 # "instance:i-...", "local:ollama/llama3", "api:claude"
-    kind: str                # instance | local | api | cli
+    # "instance:i-...", "local:ollama/llama3" (also a server of one's own), "api:claude"
+    ref: str
+    kind: str                # instance | local | server | api | cli
     label: str               # human name for the picker
     model: str               # model id sent in requests
     detail: str = ""         # where it lives / status note
@@ -84,9 +89,19 @@ class BrainInfo:
     supports_vision: bool | None = None
     quantization: str | None = None
     engine: str | None = None
-    location: str | None = None          # cloud_gpu | local_machine | frontier_api
+    location: str | None = None          # cloud_gpu | local_machine | own_server | frontier_api
     hourly_cost_usd: float | None = None
     observed_tok_per_sec: float | None = None
+
+
+@dataclass(frozen=True)
+class _Engine:
+    """Where models answer without a GPU machine of ours. `elsewhere`: not on this
+    computer, or added as a server of one's own (Phase 567)."""
+    name: str
+    base_url: str
+    key: str = ""
+    elsewhere: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,6 +145,8 @@ class ExternalBrainClient:
         if api_key:
             self._headers["Authorization"] = f"Bearer {api_key}"
         self._timeout = timeout
+        # An Ollama behind a key cuts as well. What else has a key is a paid API.
+        self.may_cut = not api_key
         self._client: httpx.AsyncClient | None = None
         # "ollama" or "lmstudio", once it answered a question that only it knows.
         self._engine: str | None = None
@@ -192,8 +209,8 @@ class ExternalBrainClient:
         """Raises for a request that Ollama would answer without its oldest
         messages, and LM Studio not at all. In the words that Claude Code knows
         ("prompt is too long"), with what to change."""
-        if "Authorization" in self._headers:
-            return                      # an API elsewhere, not an engine here
+        if not self.may_cut:
+            return
         tokens = estimate_tokens(payload)
         if tokens <= NEVER_TOO_LONG:
             return
@@ -260,7 +277,8 @@ class ExternalBrainClient:
         if name not in windows and self._engine == "ollama":
             with contextlib.suppress(httpx.HTTPError):
                 await self._get_client().post(
-                    f"{self.base_url.removesuffix('/v1')}/api/generate", json={"model": name})
+                    f"{self.base_url.removesuffix('/v1')}/api/generate", json={"model": name},
+                    headers=self._headers)
             windows = await self.loaded_windows()
         return windows.get(name)
 
@@ -305,7 +323,7 @@ class ExternalBrainClient:
         return found
 
     async def _models_at(self, url: str) -> list[dict] | None:
-        resp = await self._get_client().get(url, timeout=5.0)
+        resp = await self._get_client().get(url, timeout=5.0, headers=self._headers)
         body = resp.json() if resp.status_code == 200 else None
         if not isinstance(body, dict) or "models" not in body:
             return None
@@ -551,6 +569,9 @@ class BrainRegistry:
         # Injectable executable lookup for tests.
         self._which = which or which_with_fallback
         self._local_cache: tuple[float, list] | None = None
+        # What each engine of the last look said: its models, or None.
+        self._said: dict[str, list[str] | None] = {}
+        self._silent_until: dict[str, float] = {}       # by address
         # Pooled ExternalBrainClient instances keyed by (base_url, api_key).
         self._clients: dict[tuple[str, str], ExternalBrainClient] = {}
 
@@ -705,6 +726,84 @@ class BrainRegistry:
             ))
         return out
 
+    def _engines(self) -> list[_Engine]:
+        """The engines of config.yaml, then the servers added under Settings."""
+        found = [_Engine(ep.name, ep.base_url,
+                         elsewhere=not model_servers.is_here(ep.base_url))
+                 for ep in self.settings.hub.local_endpoints]
+        db = getattr(self.orchestrator, "db", None)
+        return found + [
+            _Engine(row["name"], row["base_url"],
+                    os.environ.get(model_servers.key_name(row["name"]), ""), elsewhere=True)
+            for row in (db.list_model_servers() if db is not None else [])]
+
+    async def _models_of(self, engine: _Engine,
+                         speeds: dict[str, float]) -> list[tuple[str, BrainInfo]]:
+        """Every model that one engine lists, none while it does not answer."""
+        client = self._client_of(engine)
+        reads: dict[str, int | None] | None
+        if engine.elsewhere:
+            reads = await self._models_elsewhere(engine)
+        else:
+            names = await self._http_get(f"{engine.base_url}/models")
+            reads = None if names is None else dict.fromkeys(names)
+        models = self._said[engine.name] = None if reads is None else list(reads)
+        if not models:
+            return []
+        # vLLM says it with its models. Ollama and LM Studio have to be asked.
+        windows = {} if any(reads.values()) else await client.loaded_windows()
+        found = []
+        for model in models:
+            ref = f"local:{engine.name}/{model}"
+            window = windows.get(client.name_in_windows(model))
+            found.append((engine.name, BrainInfo(
+                ref=ref, kind="server" if engine.elsewhere else "local",
+                label=f"{model} ({engine.name}, "
+                      + ("your own server)" if engine.elsewhere else "this computer)"),
+                model=model, detail=engine.base_url,
+                context_length=window.tokens if window else reads[model],
+                raise_context=window and window.raise_it,
+                engine=engine.name.lower(),
+                location="own_server" if engine.elsewhere else "local_machine",
+                observed_tok_per_sec=speeds.get(ref) or speeds.get(model),
+            )))
+        return found
+
+    async def _models_elsewhere(self, engine: _Engine) -> dict[str, int | None] | None:
+        """What a server on another computer lists. One that gave no answer is left
+        alone for a moment, because a computer that is off takes seconds to say so."""
+        now = asyncio.get_running_loop().time()
+        if now < self._silent_until.get(engine.base_url, 0.0):
+            return None
+        try:
+            async with asyncio.timeout(OWN_SERVER_SECONDS):
+                found = model_servers.listed(await self._client_of(engine).model_info(0))
+        except (ModelClientError, TimeoutError):
+            found = None
+        if found is None:
+            self._silent_until[engine.base_url] = now + OWN_SERVER_PAUSE_SECONDS
+        return found
+
+    def _client_of(self, engine: _Engine) -> ExternalBrainClient:
+        client = self._external_client(engine.base_url, api_key=engine.key)
+        client.may_cut = True
+        return client
+
+    def look_again(self) -> None:
+        """A server was added or removed: the last look no longer counts."""
+        self._local_cache = None
+        self._silent_until.clear()
+
+    async def models_on(self, server: str) -> list[str] | None:
+        """The models of one engine as of the last look, None while it is silent."""
+        await self._all_local_brains()
+        return self._said.get(server)
+
+    def own_servers(self) -> set[str]:
+        """The names of the servers that somebody added under Settings."""
+        db = getattr(self.orchestrator, "db", None)
+        return set() if db is None else {row["name"] for row in db.list_model_servers()}
+
     async def _all_local_brains(
         self, *, speeds: dict[str, float] | None = None
     ) -> list[tuple[str, BrainInfo]]:
@@ -715,26 +814,9 @@ class BrainRegistry:
         if self._local_cache and now - self._local_cache[0] < DETECT_CACHE_SECONDS:
             configured = list(self._local_cache[1])
         else:
-            configured = []
-            for ep in self.settings.hub.local_endpoints:
-                models = await self._http_get(f"{ep.base_url}/models")
-                if models is None:
-                    continue
-                client = self._external_client(ep.base_url)
-                windows = await client.loaded_windows() if models else {}
-                for model in models:
-                    ref = f"local:{ep.name}/{model}"
-                    window = windows.get(client.name_in_windows(model))
-                    configured.append((ep.name, BrainInfo(
-                        ref=ref, kind="local",
-                        label=f"{model} ({ep.name}, this computer)",
-                        model=model, detail=ep.base_url,
-                        context_length=window and window.tokens,
-                        raise_context=window and window.raise_it,
-                        engine=ep.name.lower(),
-                        location="local_machine",
-                        observed_tok_per_sec=speeds.get(ref) or speeds.get(model),
-                    )))
+            answers = await asyncio.gather(
+                *(self._models_of(engine, speeds) for engine in self._engines()))
+            configured = [each for answer in answers for each in answer]
             self._local_cache = (now, configured)
 
         out: list[tuple[str, BrainInfo]] = list(configured)
@@ -866,11 +948,11 @@ class BrainRegistry:
             return client, ep.model_id, ep.port
         if kind == "local":
             name, _, model = rest.partition("/")
-            for ep in self.settings.hub.local_endpoints:
-                if ep.name == name:
+            for engine in self._engines():
+                if engine.name == name:
                     if not model:
                         raise ValueError(f"local brain ref missing model: {ref}")
-                    return (self._external_client(ep.base_url), model, 0)
+                    return self._client_of(engine), model, 0
             if self.local_runners is not None:
                 for ep in self.local_runners.running_endpoints():
                     if ep["name"] == name:

@@ -20,6 +20,7 @@ import { DefaultProviderPanel } from "@/components/DefaultProviderPanel";
 import { DemoButton } from "@/components/DemoButton";
 import { LocalFoldersCard } from "@/components/LocalFolders";
 import { ModelKeys } from "@/components/ModelKeys";
+import { OwnServers } from "@/components/OwnServers";
 import { PolicyCard } from "@/components/PolicyCard";
 import { GuideLink } from "@/components/GuideLink";
 import { requestName, servesRequests } from "@/lib/approvalCard";
@@ -210,6 +211,7 @@ function SettingsTabs() {
         {show("models") && status && (
           <ModelKeys keys={status.model_keys} onChanged={refresh} />
         )}
+        {show("models") && <OwnServers />}
         {show("models") && <ResearchKeysPanel />}
         {show("agents") && <ConnectAgentPanel status={status} />}
         {show("agents") && <LocalFoldersCard />}

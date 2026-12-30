@@ -1075,7 +1075,7 @@ export type SpendBreakdownRow = {
 
 export type Brain = {
   ref: string; // "instance:<id>" | "local:<endpoint>/<model>" | "api:<name>"
-  kind: "instance" | "local" | "api" | "cli";
+  kind: "instance" | "local" | "server" | "api" | "cli";
   label: string;
   model: string;
   detail: string;
@@ -1092,6 +1092,17 @@ export type Brain = {
   location?: string | null;
   hourly_cost_usd?: number | null;
   observed_tok_per_sec?: number | null;
+};
+
+// A model server of somebody's own. `models` null: it does not answer now.
+export type OwnServer = {
+  name: string;
+  address: string;
+  has_key: boolean;
+  added_by: string | null;
+  added_at: string;
+  models: string[] | null;
+  warning: string;
 };
 
 // Phase 84: a draft training config, written by a brain from a plain-words
@@ -1809,6 +1820,20 @@ export const api = {
 
   removeModelKey: (name: string) =>
     request<{ removed: string }>(`/settings/model-key/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+
+  ownServers: () =>
+    request<{ servers: OwnServer[] }>("/model-servers").then((r) => r.servers),
+
+  addOwnServer: (server: { name: string; address: string; key: string }) =>
+    request<{ name: string; address: string; models: string[]; warning: string }>(
+      "/model-servers",
+      { method: "POST", body: JSON.stringify(server) },
+    ),
+
+  removeOwnServer: (name: string) =>
+    request<{ removed: string }>(`/model-servers/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
 

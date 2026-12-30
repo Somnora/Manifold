@@ -408,6 +408,9 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # Phase 449: whoever sets them decides whose account pays for a model.
     ("POST", "/settings/model-key"): "admin",
     ("DELETE", "/settings/model-key/{name}"): "admin",
+    ("GET", "/model-servers"): "viewer",
+    ("POST", "/model-servers"): "admin",
+    ("DELETE", "/model-servers/{name}"): "admin",
     ("PUT", "/preferences"): "admin",
     ("POST", "/principals"): "admin",
     # Phase 115: planning is read-only arithmetic over metadata and
