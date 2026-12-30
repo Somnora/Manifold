@@ -200,9 +200,10 @@ async function cluster() {
   const here = await disk.locator("option:checked").innerText();
   ok(here.includes(await region.inputValue()), `the filesystem is one of the region (${here})`);
   const asked = storage.asked();
+  // The launch form on the same page does so once a minute (Phase 559).
   await page.clock.fastForward(60000);
   await sleep(300);
-  ok(storage.asked() === asked, "what is loaded is not asked for over and over");
+  ok(storage.asked() <= asked + 1, "what is loaded is not asked for over and over");
   await disk.selectOption("");
   await launch.click();
   await until(() => sent.length > 0);
