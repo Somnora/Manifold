@@ -29,14 +29,11 @@ import { SwarmTree } from "@/components/SwarmTree";
 import { ToolLine } from "@/components/ToolLine";
 import {
   ApprovalCountdown,
-  ApprovalDetails,
+  ApprovalWords,
   useApprovals,
 } from "@/components/GlobalApprovalBanner";
 import { formatMoney } from "@/lib/format";
-import {
-  describeApproval,
-  SESSION_ALLOW_HINT,
-} from "@/lib/approvalCard";
+import { describeApproval } from "@/lib/approvalCard";
 import { NoModelYet } from "@/components/NoModelYet";
 import { useSessionModels } from "@/lib/sessionModels";
 import { LIMITS_COVER, SessionLimits } from "@/components/SessionLimits";
@@ -971,7 +968,6 @@ export default function WorkbenchPage() {
                         )}
                         {mine.map((card: Approval) => {
                           const view = describeApproval(card);
-                          const { command: cmd, path } = view;
                           const busy = approvalBusyId === card.id;
                           return (
                             <div
@@ -979,43 +975,17 @@ export default function WorkbenchPage() {
                               className="flex flex-wrap items-center justify-between gap-2"
                             >
                               <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="rounded bg-amber-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900">
-                                    Approval needed: {card.action}
-                                    {view.tool ? ` (${view.tool})` : ""}
-                                  </span>
-                                  <ApprovalCountdown
-                                    createdAt={card.created_at}
-                                    timeout={approvalTimeoutSeconds}
-                                    expiresAt={view.expiresAt}
-                                    nowMs={
-                                      approvalsLastSuccess
-                                        ? approvalsLastSuccess.getTime()
-                                        : null
-                                    }
-                                  />
-                                </div>
-                                {cmd && (
-                                  <pre className="overflow-x-auto rounded border border-zinc-200 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-800">
-                                    $ {cmd}
-                                  </pre>
-                                )}
-                                {path && (
-                                  <p className="truncate font-mono text-[11px] text-zinc-700">
-                                    path: {path}
-                                  </p>
-                                )}
-                                {view.diff && (
-                                  <pre className="max-h-40 overflow-auto rounded border border-zinc-200 bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-800">
-                                    {view.diff}
-                                  </pre>
-                                )}
-                                <ApprovalDetails details={view.details} />
-                                {view.sessionAllow && (
-                                  <p className="text-[11px] text-zinc-600">
-                                    {SESSION_ALLOW_HINT}
-                                  </p>
-                                )}
+                                <ApprovalWords card={card} view={view} inItsSession />
+                                <ApprovalCountdown
+                                  createdAt={card.created_at}
+                                  timeout={approvalTimeoutSeconds}
+                                  expiresAt={view.expiresAt}
+                                  nowMs={
+                                    approvalsLastSuccess
+                                      ? approvalsLastSuccess.getTime()
+                                      : null
+                                  }
+                                />
                               </div>
                               <div className="flex shrink-0 items-center gap-1.5">
                                 <button

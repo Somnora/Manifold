@@ -53,7 +53,7 @@ function fields(value: unknown): Record<string, unknown> {
     : {};
 }
 
-export function toolInWords(name: string, given: string): { does: string; to: string } {
+export function toolInWords(name: string, given: unknown): { does: string; to: string } {
   let known = TOOLS[name];
   let args = fields(given);
   if (name === "manifold_ops") {
@@ -68,5 +68,8 @@ export function toolInWords(name: string, given: string): { does: string; to: st
   }
   // A tool of an MCP server the person added, or a name that a model made up.
   const [, server, tool] = name.match(/^mcp__(.+?)__(.+)$/) ?? [];
-  return { does: server ? `Ask ${server} for ${tool}` : name, to: given };
+  return {
+    does: server ? `Ask ${server} for ${tool}` : name,
+    to: typeof given === "string" ? given : "",
+  };
 }

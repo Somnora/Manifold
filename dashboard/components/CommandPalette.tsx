@@ -92,7 +92,7 @@ export function CommandPaletteButton() {
       },
       {
         id: "act-approvals",
-        label: `Review Pending Approvals (${waiting ?? "not loaded"})`,
+        label: `See what waits for your approval (${waiting ?? "not loaded"})`,
         detail: "Approve or deny gated shell commands, file writes, and GPU launches",
         group: "Actions",
         keywords: "approve deny gate permission security",

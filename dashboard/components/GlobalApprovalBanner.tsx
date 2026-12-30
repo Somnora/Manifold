@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   createContext,
   useCallback,
@@ -8,7 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import { api, ApiError, type Approval } from "@/lib/api";
-import { describeApproval, SESSION_ALLOW_HINT } from "@/lib/approvalCard";
+import {
+  describeApproval,
+  SESSION_ALLOW_HINT,
+  type ApprovalCardView,
+} from "@/lib/approvalCard";
 import { usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -173,10 +178,10 @@ export function GlobalApprovalBanner() {
                   id="global-approvals-title"
                   className="text-sm font-semibold text-zinc-900"
                 >
-                  Pending Approvals ({waiting ?? "—"})
+                  Waiting for your approval ({waiting ?? "—"})
                 </h2>
                 <p className="text-xs text-zinc-500">
-                  Unanswered requests auto-deny when their countdown expires.
+                  What nobody answers in time counts as denied.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -203,11 +208,11 @@ export function GlobalApprovalBanner() {
               {waiting === 0 && (
                 <div className="rounded-lg border border-dashed border-zinc-200 bg-zinc-50 px-4 py-8 text-center">
                   <p className="text-sm font-medium text-zinc-700">
-                    No pending approvals
+                    Nothing is waiting for you
                   </p>
                   <p className="mt-1 text-xs text-zinc-500">
-                    Gated GPU launches, host shell commands, file writes, and
-                    external MCP actions will appear here immediately.
+                    When an agent or Autopilot needs your yes for something, it
+                    appears here.
                   </p>
                 </div>
               )}
@@ -248,11 +253,7 @@ export function ApprovalList() {
 
 function ApprovalCard({ card }: { card: Approval }) {
   const { timeoutSeconds, stale, lastSuccess, busyId, decide } = useApprovals();
-  const [expanded, setExpanded] = useState(false);
-  const isHarness = (card.run_id || "").startsWith("harness:");
-  const args = card.args || {};
   const view = describeApproval(card);
-  const { command: cmd, path, diff } = view;
   const busy = busyId === card.id;
 
   return (
@@ -261,38 +262,7 @@ function ApprovalCard({ card }: { card: Approval }) {
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded bg-amber-200 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-900">
-              {card.action}
-            </span>
-            <span className="rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-700">
-              {isHarness ? "Agent session" : "Autopilot"}
-            </span>
-            <span className="font-mono text-[11px] text-zinc-500">
-              {card.run_id}
-            </span>
-          </div>
-          {cmd && (
-            <pre className="mt-1.5 overflow-x-auto rounded border border-zinc-200 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-800">
-              $ {cmd}
-            </pre>
-          )}
-          {path && (
-            <p className="font-mono text-xs text-zinc-700">
-              path: {path}
-            </p>
-          )}
-          <ApprovalDetails details={view.details} />
-          {view.sessionAllow && (
-            <p className="text-[11px] text-zinc-600">
-              {SESSION_ALLOW_HINT}
-            </p>
-          )}
-          {card.run_goal && (
-            <p className="text-xs text-zinc-600">
-              goal: {card.run_goal}
-            </p>
-          )}
+          <ApprovalWords card={card} view={view} />
           <ApprovalCountdown
             createdAt={card.created_at}
             timeout={timeoutSeconds}
@@ -302,13 +272,6 @@ function ApprovalCard({ card }: { card: Approval }) {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setExpanded(!expanded)}
-            className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-100"
-          >
-            {expanded ? "Hide preview" : "Preview"}
-          </button>
           <button
             type="button"
             disabled={busy || stale}
@@ -339,39 +302,74 @@ function ApprovalCard({ card }: { card: Approval }) {
         </div>
       </div>
 
-      {expanded && (
-        <div className="mt-3 space-y-2 border-t border-amber-200 pt-2.5">
-          {diff && (
-            <pre className="max-h-48 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-800">
-              {diff}
-            </pre>
-          )}
-          <pre className="max-h-48 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-700">
-            {JSON.stringify(args, null, 2)}
-          </pre>
-        </div>
-      )}
     </div>
   );
 }
 
-// The fields of a card that are neither its command, its path nor its diff
-// (where it runs, the sandbox, the risk, a price, MCP arguments), one per line.
-export function ApprovalDetails({
-  details,
+// What a card asks for, in words (Phase 484): who wants to do what, the whole
+// command or change, and what else there is to know. Here and in the Workbench,
+// where the open session is not named once more.
+export function ApprovalWords({
+  card,
+  view,
+  inItsSession = false,
 }: {
-  details: { label: string; value: string }[];
+  card: Approval;
+  view: ApprovalCardView;
+  inItsSession?: boolean;
 }) {
-  if (details.length === 0) return null;
   return (
-    <dl className="space-y-0.5 font-mono text-[11px] text-zinc-600">
-      {details.map((d) => (
-        <div key={d.label} className="flex gap-1.5">
-          <dt className="shrink-0 text-zinc-400">{d.label}:</dt>
-          <dd className="min-w-0 break-words">{d.value}</dd>
-        </div>
-      ))}
-    </dl>
+    <div data-testid="approval-words" className="space-y-1.5 text-xs text-zinc-700">
+      <p className="text-sm font-medium text-zinc-900">
+        {view.does}
+        {view.to && <span className="break-all font-mono text-[13px]"> {view.to}</span>}
+      </p>
+      {!inItsSession && (
+        <p>
+          {view.who} asks.{" "}
+          {card.run_goal &&
+            (view.href ? (
+              <Link href={view.href} className="text-teal-700 underline">
+                {card.run_goal}
+              </Link>
+            ) : (
+              card.run_goal
+            ))}
+        </p>
+      )}
+      {view.command && (
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-zinc-200 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-800">
+          $ {view.command}
+        </pre>
+      )}
+      {view.diff && (
+        <pre className="max-h-48 overflow-auto rounded border border-zinc-200 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-800">
+          {view.diff}
+        </pre>
+      )}
+      {view.note && <p className="break-words">{view.note}</p>}
+      {view.details.length > 0 && (
+        <dl className="space-y-0.5 text-zinc-600">
+          {view.details.map((d) => (
+            <div key={d.label} className="flex gap-1.5">
+              <dt className="shrink-0">{d.label}:</dt>
+              <dd className="min-w-0 break-words text-zinc-800">{d.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <details>
+        <summary className="w-fit cursor-pointer text-[11px] text-zinc-600 hover:text-zinc-900">
+          The exact request
+        </summary>
+        <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-zinc-200 bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-700">
+          {JSON.stringify(card.args ?? {}, null, 2)}
+        </pre>
+      </details>
+      {view.sessionAllow && (
+        <p className="text-[11px] text-zinc-600">{SESSION_ALLOW_HINT}</p>
+      )}
+    </div>
   );
 }
 

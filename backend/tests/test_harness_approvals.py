@@ -284,7 +284,7 @@ def test_shell_preview_host_shows_session_changes_only_when_known():
         "risk": "mutating", "files_changed_by_session": ["a.py", "b.py"],
         "note": preview["note"]}
     assert "no sandbox" in preview["note"]
-    assert preview["note"].endswith("Classified mutating.")
+    assert preview["note"].endswith("It may change files or settings.")
     unknown = shell_preview(command="make install", cwd="/repo",
                             sandbox="host", risk="mutating")
     assert "files_changed_by_session" not in unknown
@@ -527,7 +527,7 @@ async def test_gate_approve_runs_the_whole_protocol(approvals_db):
           "class": "shell_destructive", "tool": "run_shell", "by": "alice"})]
     assert rec.notes == [{
         "kind": "approval_requested",
-        "title": "Agent session needs approval: shell_destructive",
+        "title": "An agent wants to run a command that may destroy something",
         "body": rec.notes[0]["body"], "ref": approval_id}]
     body = rec.notes[0]["body"]
     assert body.endswith("auto-denies after 10 minutes.")

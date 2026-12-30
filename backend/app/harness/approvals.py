@@ -81,6 +81,15 @@ UNGATED_OPS = frozenset({
 
 MCP_PREFIX = "mcp__"
 
+# Each class in the words of the bell.
+_ASKS_TO = {
+    "gpu_spend": "use something that costs money",
+    "shell_mutating": "run a command",
+    "shell_destructive": "run a command that may destroy something",
+    "external_mcp_write": "use a tool of an MCP server",
+    "file_write": "change files",
+}
+
 # How often the gate re-reads the approval row. Same cadence as Autopilot.
 APPROVAL_POLL_SECONDS = 0.5
 # The most of a unified diff an approval card carries.
@@ -294,10 +303,21 @@ def matching_session_allow(allows: Iterable[Mapping], tool: str,
 
 # -- preview payloads (what the human sees on the card) ----------------------
 
+# What the classifier found, for the person who decides. A command that it does
+# not know counts as "mutating", so that one is no statement about what it does.
+_RISK_IN_WORDS = {
+    "read_only": "It only reads",
+    "build_test": "It builds or tests",
+    "mutating": "It may change files or settings",
+    "network": "It uses the network",
+    "destructive": "It may destroy something for good",
+}
+
+
 def _shell_note(sandbox: str, risk: str, reasons: Sequence[str]) -> str:
     if sandbox == "host":
-        where = ("Runs directly on this machine (no sandbox), with your "
-                 "user's rights and network access.")
+        where = ("Runs directly on the computer that Manifold runs on (no sandbox), "
+                 "with your user's rights and network access.")
     elif sandbox == "docker":
         where = ("Runs in a Docker container that sees only the workspace "
                  "folder and has no network.")
@@ -310,7 +330,7 @@ def _shell_note(sandbox: str, risk: str, reasons: Sequence[str]) -> str:
     else:
         raise ValueError(f"shell tools need a workspace; sandbox {sandbox!r} "
                          "has none")
-    why = f" Classified {risk}"
+    why = f" {_RISK_IN_WORDS[risk]}"
     why += (": " + "; ".join(reasons) + ".") if reasons else "."
     return where + why
 
@@ -1105,10 +1125,10 @@ class ApprovalGate:
             self._audit("harness_approval_requested", detail)
             self._notifier.notify(
                 "approval_requested",
-                f"Agent session needs approval: {approval_class}",
+                f"An agent wants to {_ASKS_TO[approval_class]}",
                 # Session id and tool only: the bell is readable by viewers.
-                f"Session {session_id} wants to run {tool}. It is paused "
-                f"until you decide in Approvals, and auto-denies after "
+                f"Session {session_id} asks before it uses {tool}. It is paused "
+                f"until you decide under Approvals, and auto-denies after "
                 f"{duration_words(self._timeout)}.",
                 ref=approval_id)
             requested = {"approval_id": approval_id, "call_id": call_id,

@@ -11,13 +11,20 @@
 // look for args.command and args.path, found neither on a harness card, and
 // showed only the approval class: "Approve" with nothing to approve.
 import type { Approval } from "./api";
-import { formatMoney } from "./format";
+import { cloudName, formatMoney } from "./format";
+import { toolInWords } from "./toolWords";
 
 export type ApprovalCardView = {
-  tool: string | null;
+  // Who asks, and the page where one sees what they were doing.
+  who: string;
+  href: string | null;
+  // What they want to do, in words: "Change" and "calc.py".
+  does: string;
+  to: string;
   command: string | null;
-  path: string | null;
   diff: string | null;
+  // What the backend says about it in a sentence: where it runs, how far it goes.
+  note: string | null;
   // Every other field the card carries, in the card's own order.
   details: { label: string; value: string }[];
   // The card's own deadline (harness cards). null = use the list's timeout.
@@ -26,6 +33,58 @@ export type ApprovalCardView = {
   // session" (args.session_allow, Phase 126). The backend decides which
   // commands qualify; a surface only shows the button when this is true.
   sessionAllow: boolean;
+};
+
+const WHERE: Record<string, string> = {
+  host: "on this computer",
+  docker: "in a container on this computer",
+  remote: "on the GPU machine",
+};
+
+// The fields of a card in words (backend/tests/test_approval_words.py). One that
+// is not in here is shown under its own name.
+const LABELS: Record<string, string> = {
+  cwd: "In the folder",
+  sandbox: "Where it runs",
+  risk: "How far it goes",
+  network: "Network",
+  files_changed_by_session: "Files this session changed",
+  files_changed_by_session_not_listed: "More such files, not listed",
+  replacements: "Places that change",
+  checkpoint: "Can be undone",
+  op: "Operation",
+  instance_type: "Machine",
+  region: "Region",
+  provider: "Cloud",
+  filesystem: "Filesystem",
+  instance_id: "On the machine",
+  template: "Job",
+  parameters: "Settings of the job",
+  auto_manage: "Gets a machine of its own",
+  machine: "Its machine",
+  server: "MCP server",
+  tool: "Tool",
+  arguments: "What it sends",
+  server_hints: "What the server says about this tool, not checked",
+  checkpoint_id: "Checkpoint",
+  step_index: "From step",
+  git_ref: "Git ref",
+  helper: "Helper",
+  subagent_id: "Session of the helper",
+  files: "Files",
+  action: "Tool",
+  fast_model: "Model now",
+  deep_model: "Deeper model",
+  reason: "Why",
+  escalations_used: "Times asked so far",
+  max_escalations: "Times allowed",
+  alias: "Name for the model",
+  model_id: "Model",
+  max_active_seconds: "Longest time awake, in seconds",
+  idle_timeout_seconds: "Ends when unused for, in seconds",
+  max_lifetime_seconds: "Ends in any case after, in seconds",
+  requested_by: "Asked by",
+  preview_notes: "Not shown exactly as it is",
 };
 
 // What "Allow for session" does, in the words both surfaces show beside the
@@ -46,49 +105,95 @@ const DETAIL_CHARS = 300;
 
 function shown(value: unknown): string {
   const raw =
-    typeof value === "string" ? value : JSON.stringify(value) ?? String(value);
+    typeof value === "string"
+      ? value
+      : typeof value === "boolean"
+        ? value ? "yes" : "no"
+        : JSON.stringify(value) ?? String(value);
   const flat = raw.replace(/\s+/g, " ").trim();
   return flat.length <= DETAIL_CHARS
     ? flat
     : `${flat.slice(0, DETAIL_CHARS - 3)}...`;
 }
 
+function inWords(field: string, value: unknown): string {
+  if (field === "provider" && typeof value === "string") return cloudName(value);
+  if (field === "checkpoint" && typeof value === "string") {
+    return value === "available"
+      ? "yes, there is a checkpoint"
+      : value.replace(/^unavailable/, "no");
+  }
+  return shown(value);
+}
+
 export function describeApproval(card: Approval): ApprovalCardView {
   const args = isRecord(card.args) ? card.args : {};
   const preview = isRecord(args.preview) ? args.preview : null;
   const body = preview ?? args;
+  const tool = text(args.tool);
   const command = text(body.command);
-  const path = text(body.path);
-  const diff = text(body.diff);
-  const skip = new Set(["command", "path", "diff", "hourly_rate_usd"]);
+  const note = text(body.note);
+  const [owner, id] = card.run_id.split(/:(.*)/);
+  const agent = owner === "harness";
+
+  let { does, to } = agent
+    ? toolInWords(tool ?? card.action, { ...body, args: body })
+    : toolInWords("manifold_ops", { op: card.action, args: body });
+  if (command) {
+    does = `Run a command ${WHERE[String(body.sandbox)] ?? ""}`.trim();
+    to = "";
+  } else if (typeof body.server === "string" && typeof body.tool === "string") {
+    does = `Ask the MCP server ${body.server} for`;
+    to = body.tool;
+  }
+
+  const skip = new Set(["command", "diff", "note", "hourly_rate_usd"]);
+  // What the first line says already.
+  for (const field of ["path", "template", "instance_type", "server", "tool"]) {
+    if (to !== "" && (body[field] === to || field === "server")) skip.add(field);
+  }
+  if (tool === "manifold_ops") skip.add("op");
+  // The sentence says where a command runs and how far it goes.
+  if (command && note) ["sandbox", "risk", "network"].forEach((k) => skip.add(k));
   if (!preview) {
     // An Autopilot card's args are the action's arguments and nothing else;
     // these keys are the harness card's own bookkeeping.
     ["tool", "call_id", "expires_at"].forEach((k) => skip.add(k));
   }
   const details: { label: string; value: string }[] = [];
-  for (const [label, value] of Object.entries(body)) {
-    if (skip.has(label) || value === null || value === undefined) continue;
-    details.push({ label, value: shown(value) });
+  for (const [field, value] of Object.entries(body)) {
+    if (skip.has(field) || value === null || value === undefined) continue;
+    details.push({ label: LABELS[field] ?? field, value: inWords(field, value) });
   }
-  if (body.instance_type) {
+  if (body.instance_type || body.hourly_rate_usd !== undefined) {
     // A machine will be rented: say what it costs, or that nobody can tell.
     const rate = body.hourly_rate_usd;
     details.push({
-      label: "price",
+      label: "Price",
       value: typeof rate === "number"
         ? `${formatMoney(rate)} per hour`
         : "not known: the cloud's price list could not be read",
     });
   }
   if (preview && args.preview_notes) {
-    details.push({ label: "preview_notes", value: shown(args.preview_notes) });
+    details.push({ label: LABELS.preview_notes, value: shown(args.preview_notes) });
   }
   return {
-    tool: text(args.tool),
+    who: agent
+      ? "An agent"
+      : owner === "autowake"
+        ? `A request to the model name ${id}`
+        : "Autopilot",
+    href: agent
+      ? `/workbench/?session=${encodeURIComponent(id)}`
+      : owner === "autowake"
+        ? null
+        : "/autopilot/",
+    does,
+    to,
     command,
-    path,
-    diff,
+    diff: text(body.diff),
+    note,
     details,
     expiresAt: preview ? text(args.expires_at) : null,
     sessionAllow: preview !== null && args.session_allow === true,

@@ -24925,3 +24925,26 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - **Not changed:** `manifold-agent` in the terminal, which prints the call and its
   result as two short lines with the tool's own name, and the approval cards, which
   show the whole command.
+
+## 2026-12-30 - Phase 484: an approval card says in words what you allow
+
+- A card began with `harness_shell`, `shell_mutating` or `launch_gpu` and listed
+  its fields by their names in the code (`cwd`, `risk: mutating`). It is where a
+  person decides about money and files.
+- **What:** it begins with what will happen and who asks: "Run a command on this
+  computer. An agent asks." with a link to the session. Then the whole command or
+  change, the backend's sentence about it, and the other fields with words
+  (`LABELS` in `lib/approvalCard.ts`). The request as it is stored stands under
+  "The exact request". The header's list, the Autopilot page and the Workbench
+  draw it with the same component, `ApprovalWords`.
+- **Faults found on the way:** the card of a job that gets a machine of its own
+  did not show the price when the template chose the machine. A request that wakes
+  a model was called "Autopilot". The Workbench cut a long path short, and the
+  header's list showed a change only after a click.
+- The backend's sentence said "Classified mutating". A command that the classifier
+  does not know counts as that, so it says "may change files or settings".
+- The bell says the same words and still names no command: viewers read it.
+- `test_approval_words.py` fails when the backend puts a field on a card, or gets
+  a class or an action, that has no words.
+- **Not changed:** what asks, who may decide, the stored cards, and
+  `manifold-agent`, whose cards name the fields as an agent's tools do.

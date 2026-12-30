@@ -25,8 +25,8 @@ const BASE = (process.env.BASE || "http://127.0.0.1:3123").replace(/\/+$/, "");
 const fail = [];
 const pageErrors = [];
 
-const ok = (cond, msg) => {
-  console.log(`${cond ? "PASS" : "FAIL"}  ${msg}`);
+const ok = (cond, msg, seen = "") => {
+  console.log(`${cond ? "PASS" : "FAIL"}  ${msg}${cond || !seen ? "" : `\n      ${seen}`}`);
   if (!cond) fail.push(msg);
 };
 
@@ -96,18 +96,27 @@ const agentCard = {
   action: "harness_shell", created_at: new Date(now).toISOString(),
   args: {
     tool: "run_shell", call_id: "c1", expires_at: new Date(now + 170_000).toISOString(),
-    preview: { command: "npm test -- --runInBand", cwd: "/work/demo", sandbox: "host", risk: "mutating" },
+    preview: { command: "npm test -- --runInBand", cwd: "/work/demo", sandbox: "host", risk: "mutating",
+               note: "Runs directly on the computer that Manifold runs on." },
   },
 };
 const autopilotCard = {
   id: "card-autopilot", run_id: "run-1", run_goal: "train the student", seq: 2, status: "pending",
-  action: "launch_instance", created_at: new Date(now).toISOString(),
+  action: "launch_gpu", created_at: new Date(now).toISOString(),
   args: { instance_type: "gpu_1x_a10", region: "us-west-1", provider: "lambda",
           hourly_rate_usd: 1.29 },
 };
 const unpricedCard = {
   ...autopilotCard, id: "card-unpriced",
   args: { instance_type: "gpu_1x_a10", region: "us-west-1", provider: "lambda" },
+};
+const jobCard = {
+  ...autopilotCard, id: "card-job", action: "run_job",
+  args: { template: "gpu-smoke", auto_manage: true, provider: "lambda", hourly_rate_usd: 0.75 },
+};
+const wakeCard = {
+  ...autopilotCard, id: "card-wake", run_id: "autowake:coder", run_goal: null,
+  args: { alias: "coder", model_id: "Qwen/Qwen3-8B", instance_type: "gpu_1x_a100", hourly_rate_usd: 1.99 },
 };
 const reply = (status, json) =>
   ({ status, json, headers: { "access-control-allow-origin": "*" } });
@@ -127,11 +136,22 @@ ok(await says(approvals, "cannot be shown yet"), "/autopilot says approvals coul
 ok((await approvalChip.innerText()).includes("—"), "the header shows no count it does not have");
 await shot("approvals-1-not-loaded");
 
-answer = listing(agentCard, autopilotCard, unpricedCard);
-ok(await says(approvals, "Waiting for your approval (3)"), "/autopilot lists what is waiting");
+answer = listing(agentCard, autopilotCard, unpricedCard, jobCard, wakeCard);
+ok(await says(approvals, "Waiting for your approval (5)"), "/autopilot lists what is waiting");
 const cards = await approvals.innerText();
 ok(cards.includes("$ npm test -- --runInBand"), "an agent's card shows its command");
-ok(!cards.includes('{"'), "no card is raw JSON");
+ok(!/[{}]|harness|run_shell|launch_gpu|cwd|sandbox:|mutating|card-|run-1/.test(cards),
+   "no card shows raw JSON or a name from the code", cards);
+ok(/Run a command on this computer\s+An agent asks\./.test(cards) &&
+   /Launch a GPU machine gpu_1x_a10\s+Autopilot asks\. train the student/.test(cards),
+   "each says in words who wants to do what", cards);
+ok(/In the folder:\s*\/work\/demo/.test(cards) && /Region:\s*us-west-1/.test(cards) &&
+   /Cloud:\s*Lambda/.test(cards) && cards.includes("Runs directly on the computer that Manifold runs on."),
+   "with where it happens", cards);
+ok(/Start the job gpu-smoke\s+Autopilot asks/.test(cards) && cards.includes("$0.75 per hour"),
+   "a job that gets a machine of its own has its price too", cards);
+ok(cards.includes("A request to the model name coder asks.") && cards.includes("$1.99 per hour"),
+   "a name that starts a machine is not called Autopilot", cards);
 ok(cards.includes("$1.29 per hour"), "a card that rents a GPU names its price");
 ok(cards.includes("not known: the cloud's price list"), "and says when nobody can tell it");
 ok(/auto-denies in 2m/.test(cards), "an agent's card counts down to its own deadline");
@@ -162,7 +182,7 @@ await approvalChip.click();
 await approvalTitle.waitFor({ timeout: 10000 });
 ok(
   (await approvalTitle.innerText()).includes("—") &&
-    !(await page.locator('[role="dialog"]').innerText()).includes("No pending approvals"),
+    !(await page.locator('[role="dialog"]').innerText()).includes("Nothing is waiting for you"),
   "the header's list does not say none are pending either",
 );
 await shot("approvals-4-unknown");

@@ -61,6 +61,16 @@ LEFT_OUT = json.dumps({"left_out": "This result was removed because the conversa
 REST_REMOVED = (" ... (Manifold removed the rest: this result was too long for you. "
                 "Ask for less of it.)")
 SHORT_RESULT = 1000            # characters; cutting one of these makes no room
+# What a person can be asked for, in the words of the bell.
+_ASKS_TO = {"launch_gpu": "launch a GPU machine", "run_job": "start a job",
+            "terminate_instance": "end a machine"}
+
+
+def _in_short(card: dict) -> str:
+    """The fields of a card for the bell; the price stands before them."""
+    said = [f"{field.replace('_', ' ')} {value if isinstance(value, str) else json.dumps(value)}"
+            for field, value in card.items() if field != "hourly_rate_usd"]
+    return ", ".join(said)[:160]
 
 
 def make_room(conversation: list[dict]) -> bool:
@@ -704,8 +714,8 @@ class Autopilot:
         price = f"${rate:.2f} per hour. " if rate is not None else ""
         self._notify(
             "approval_requested",
-            f"Autopilot needs your approval: {action}",
-            f"{price}{json.dumps(card)[:160]}\nThe run is paused until you "
+            f"Autopilot wants to {_ASKS_TO[action]}",
+            f"{price}{_in_short(card)}\nThe run is paused until you "
             f"decide, and auto-denies after "
             f"{self.settings.autopilot.approval_timeout_seconds / 60:.0f} "
             f"minutes.",
