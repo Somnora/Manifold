@@ -50,7 +50,7 @@ def stops(rig) -> list[str]:  # noqa: F811
 async def test_the_server_is_stopped_and_the_job_starts(full):
     server = running(full, "vllm-serve", MODEL)
     job = training(full)
-    assert await tick(full, job) == f"job {server} (vllm-serve) on i-1 is being stopped for it"
+    assert await tick(full, job) == f"job {server} (vllm-serve) on gpu_1x_a10 is being stopped for it"
     [stop] = stops(full)
     assert server in stop
     said = [line["line"] for line in full.queue.get_logs(server)]
@@ -85,7 +85,7 @@ async def test_not_while_another_job_asks_it(full):
     after = queued(full, "lora-merge", target_instance_id="i-1", depends_on=[job])
     last = queued(full, "llm-eval", target_instance_id="i-1", depends_on=[after])
     assert await tick(full, job) == (
-        f"i-1 runs job {server} (vllm-serve), which is stopped for it after "
+        f"gpu_1x_a10 runs job {server} (vllm-serve), which is stopped for it after "
         f"job {asks} (llm-judge)")
     full.queue.mark_running(asks, "i-1")
     assert "llm-judge" in await tick(full, job)
@@ -110,7 +110,7 @@ async def test_the_server_of_somebody_else_stays(full):
     await tick(full, job)
     assert stops(full) == []
     said = why(full, job)
-    assert said.startswith(f"i-1 runs job {server} (vllm-serve), which could not be stopped for it")
+    assert said.startswith(f"gpu_1x_a10 runs job {server} (vllm-serve), which could not be stopped for it")
     assert "ana" in said
 
 
@@ -160,7 +160,7 @@ async def test_the_bell_says_once_that_a_job_waits_for_a_person(full, bell):
     job = queued(full, "axolotl-finetune", target_instance_id="i-1")
     [(title, body)] = await bell(job)
     assert title == "A job waits for you: axolotl-finetune"
-    assert f"i-1 runs job {server} (vllm-serve)" in body and "costs money" in body
+    assert f"gpu_1x_a10 runs job {server} (vllm-serve)" in body and "costs money" in body
     assert len(await bell(job)) == 1
 
 
@@ -202,7 +202,7 @@ async def test_no_server_is_stopped_on_an_old_answer(full):
     running(full, "vllm-serve", MODEL)
     before = running(full, "whisper-batch", {"input_dir": "a"})
     job = training(full)
-    assert f"i-1 runs job {before}" in await tick(full, job)
+    assert f"gpu_1x_a10 runs job {before}" in await tick(full, job)
     full.conn.script = [(0, "22500", "")]
     full.dispatcher._finish_task(before, exit_code=0, output_paths=[])
     assert await tick(full, job) is None

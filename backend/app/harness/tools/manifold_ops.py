@@ -40,7 +40,7 @@ import logging
 import os
 import posixpath
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable
 
 from app import job_results, needs_files, own_machine, spend
@@ -313,14 +313,19 @@ class _Brought:
     path: str                               # in the session's folder
     bytes: int
     folder: job_folder.Folder | None = None
+    imports: tuple[str, ...] = ()           # that nobody sends
 
     def on_the_card(self, where: str) -> str:
         if self.folder is None:
+            missing = f"; it imports {self.not_sent()}, not sent" if self.imports else ""
             return (f"{display_name(self.path)} ({describe_size(self.bytes)}) as "
-                    f"{display_name(where)}")
+                    f"{display_name(where)}{missing}")
         name = ("this session's whole folder" if self.folder.root == "."
                 else f"{display_name(self.folder.root)}/")
         return f"{name} ({self.folder.said()}) as {display_name(where)}/"
+
+    def not_sent(self) -> str:
+        return job_folder.names(self.folder.stays if self.folder else list(self.imports))
 
 
 async def _files_to_bring(ctx: ToolContext, args: dict) -> dict[str, _Brought]:
@@ -341,6 +346,8 @@ async def _files_to_bring(ctx: ToolContext, args: dict) -> dict[str, _Brought]:
         raise ToolProblem(f"{ctx.services.db.machine_name(target)} was launched without a "
                           f"filesystem to put files on")
     bring: dict[str, _Brought] = {}
+    scripts: dict[str, list[str]] = {}
+    sent = set()
     for asked, path in files.items():
         if not isinstance(path, str) or not path:
             raise ToolProblem(f"files: {asked!r} needs the path of a file in this session's "
@@ -368,6 +375,13 @@ async def _files_to_bring(ctx: ToolContext, args: dict) -> dict[str, _Brought]:
         _, size = await ctx.adapter.read_bytes(path, max_bytes=0)
         _refuse_too_large(path, size)
         bring[where] = _Brought(path, size)
+        scripts[where] = await job_folder.imports_beside(ctx, facts.real)
+        sent.add(posixpath.relpath(facts.real, ctx.adapter.root))
+    folders = tuple(f"{one.folder.root}/" for one in bring.values() if one.folder)
+    for where, imports in scripts.items():
+        missing = tuple(name for name in imports if name not in sent and "./" not in folders
+                        and not name.startswith(folders))
+        bring[where] = replace(bring[where], imports=missing)
     return bring
 
 
@@ -410,14 +424,16 @@ async def _kept_files(ctx: ToolContext, args: dict) -> tuple[list[dict], dict[st
         path = one.path
         if one.folder:
             data = await job_folder.pack(ctx, one.folder, FILE_MAX_BYTES)
-            if one.folder.stays:
-                not_sent[path] = job_folder.names(one.folder.stays)
         else:
             try:
                 data, size = await ctx.adapter.read_bytes(path, max_bytes=FILE_MAX_BYTES)
             except (WorkspaceError, OSError) as exc:
                 raise ToolProblem(f"nothing was queued: {exc}") from exc
             _refuse_too_large(path, size)
+        if one.imports:
+            not_sent[path] = f"{one.not_sent()}, which it imports"
+        elif one.folder and one.folder.stays:
+            not_sent[path] = one.not_sent()
 
         async def pieces(data=data):
             for at in range(0, len(data), 1 << 20):

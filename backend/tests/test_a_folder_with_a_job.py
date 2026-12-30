@@ -194,3 +194,71 @@ async def test_the_page_cannot_replace_a_shared_folder_either(api):    # noqa: F
         "files": [{"id": kept["id"], "path": "datasets", "folder": True}]})
     assert said.status_code == 422
     assert "all jobs share the folder datasets" in said.json()["detail"]
+
+
+# -- what is left out without anybody asking for it (Phase 506) -------------------------
+
+
+async def test_a_repository_in_the_folder_is_named(session):
+    """git lists it as one name, so none of its files went, and nobody said so."""
+    (session.folder / "lib").mkdir()
+    (session.folder / "lib/layers.py").write_text("x = 1\n")
+    git_test(session.folder / "lib", "init", "-q")
+    asked = await ask(session, **JOB, files={"scripts/": "."})
+    assert "not sent: .env, data/, lib/, old.ckpt" in asked.preview["brings"][0]
+
+
+async def test_without_git_what_is_skipped_is_named_too(session):
+    shutil.rmtree(session.folder / ".git")
+    (session.folder / ".venv/lib").mkdir(parents=True)
+    (session.folder / ".venv/lib/x.py").write_text("x = 1\n")
+    asked = await ask(await looked_at_anew(session), **JOB, files={"scripts/": "."})
+    assert "not sent: .env, .venv/)" in asked.preview["brings"][0]
+
+
+async def test_a_script_without_what_it_imports(box, api, session):    # noqa: F811
+    here = session.folder
+    (here / "train.py").write_text("import json\nimport losses\nfrom src.model import LAYERS\n")
+    (here / "losses.py").write_text("import helpers\n")
+    (here / "helpers.py").write_text("")
+    asked = await ask(session, **JOB, files={"scripts/train.py": "train.py"})
+    assert asked.preview["brings"] == [
+        "train.py (55 bytes) as scripts/train.py; it imports losses.py, src/, not sent"]
+    said = json.loads((await FULL.execute(asked, session)).text)
+    assert said["not_sent"] == {"train.py": "losses.py, src/, which it imports"}
+
+    # Each file that goes is asked for itself.
+    asked = await ask(session, **JOB, files={
+        "scripts/train.py": "train.py", "scripts/losses.py": str(here / "losses.py"),
+        "scripts/src": "src"})
+    assert [card.partition("; ")[2] for card in asked.preview["brings"]] == [
+        "", "it imports helpers.py, not sent", "not sent: __pycache__/) as scripts/src/"]
+    asked = await ask(session, **JOB, files={"scripts/": "."})
+    assert "imports" not in asked.preview["brings"][0]
+
+
+async def test_a_script_in_a_folder_of_its_own(session):
+    """Python looks beside the script, not in the session's folder."""
+    (session.folder / "src/run.py").write_text("import model\nimport train\n")
+    asked = await ask(session, **JOB, files={"scripts/run.py": "src/run.py"})
+    assert asked.preview["brings"] == [
+        "src/run.py (26 bytes) as scripts/run.py; it imports src/model.py, not sent"]
+
+
+@pytest.mark.parametrize("source, there, missing", [
+    ("import datasets", "datasets/rows.jsonl", []),          # the library, not the folder
+    ("import datasets", "datasets/__init__.py", ["datasets/"]),
+    ("from pkg import part", "pkg/part.py", ["pkg/"]),
+    ("from pkg.deep import x", "pkg/deep/__init__.py", ["pkg/"]),
+    ("def f():\n    import later", "later.py", ["later.py"]),
+    ("from . import near", "near.py", []),                    # a script cannot do that
+    ("import train", "x.txt", []),                            # itself
+    ("import broken (", "broken.py", []),
+    ("\x00", "x.txt", []),
+])
+async def test_which_imports_count(session, source, there, missing):
+    (session.folder / "train.py").write_text(source)
+    (session.folder / there).parent.mkdir(parents=True, exist_ok=True)
+    (session.folder / there).write_text("")
+    assert await job_folder.imports_beside(
+        session, str(session.adapter.root) + "/train.py") == missing

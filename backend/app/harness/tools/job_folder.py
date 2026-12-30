@@ -1,4 +1,5 @@
-"""A whole folder that goes along with a session's job (Phase 503).
+"""What goes along with a session's job, and what does not: a whole folder (Phase
+503), and what a script imports that nobody sent (Phase 506).
 
 What goes is what glob_files lists: nothing that git ignores and nothing of a
 git directory. Files that hold keys stay here as well, also when git does not
@@ -9,6 +10,7 @@ would have read.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import io
 import posixpath
@@ -19,7 +21,7 @@ from dataclasses import dataclass
 from app.data_safety import describe_size
 from app.harness.context_engine import display_name
 from app.harness.tools import ToolContext, ToolProblem
-from app.harness.workspace import LITERAL_PATHSPECS, WorkspaceError
+from app.harness.workspace import LITERAL_PATHSPECS, WALK_SKIP_DIRS, WorkspaceError
 
 # Each file is read by itself, on a GPU machine over SSH.
 FILES_MAX = 500
@@ -78,7 +80,7 @@ async def look(ctx: ToolContext, path: str, real: str, max_bytes: int) -> Folder
             files.append((file, about["size"], bool(about.get("x"))))
     folder = Folder(root, files, [])
     folder.stays.extend(sorted(
-        {folder.inside(name) for name in [*stays, *await _ignored(ctx, root)]},
+        {folder.inside(name) for name in [*stays, *await _not_listed(ctx, root)]},
         key=lambda name: (posixpath.basename(name.rstrip("/")) in OF_NO_USE, name)))
     if not files:
         why = f": git ignores {names(folder.stays)}" if folder.stays else ""
@@ -94,13 +96,23 @@ async def look(ctx: ToolContext, path: str, real: str, max_bytes: int) -> Folder
     return folder
 
 
-async def _ignored(ctx: ToolContext, root: str) -> list[str]:
-    """What git ignores there, a folder of such files as one name."""
+async def _not_listed(ctx: ToolContext, root: str) -> list[str]:
+    """What is there and not in the listing, a whole folder as one name: what
+    git ignores, and a repository inside this one."""
     if not await ctx.adapter.is_git_repo():
-        return []
+        skipped = [posixpath.normpath(f"{root}/{name}") for name in sorted(WALK_SKIP_DIRS)
+                   if name != ".git"]
+        return [f"{name}/" for name, about in
+                zip(skipped, await ctx.adapter.stat_paths(skipped), strict=True)
+                if about.get("t") == "dir"]
+    ignored = await _git_names(ctx, root, "-i", "--directory")
+    return ignored + [name for name in await _git_names(ctx, root) if name.endswith("/")]
+
+
+async def _git_names(ctx: ToolContext, root: str, *options: str) -> list[str]:
     found = await ctx.adapter.git(
-        [LITERAL_PATHSPECS, "ls-files", "-z", "-o", "-i", "--exclude-standard",
-         "--directory", "--", root], acting=False)
+        [LITERAL_PATHSPECS, "ls-files", "-z", "-o", "--exclude-standard", *options, "--",
+         root], acting=False)
     if found.exit_code != 0 or found.truncated:
         raise ToolProblem(f"git could not say which files of {display_name(root)} it ignores. "
                           f"Name the files that the job needs one by one")
@@ -126,3 +138,52 @@ async def pack(ctx: ToolContext, folder: Folder, max_bytes: int) -> bytes:
             member.mode = 0o755 if may_run else 0o644
             await asyncio.to_thread(tar.addfile, member, io.BytesIO(data))
     return out.getvalue()
+
+
+# -- what a script imports ---------------------------------------------------------------
+
+SCRIPT_BYTES = 500_000
+
+
+async def imports_beside(ctx: ToolContext, real: str) -> list[str]:
+    """The files and folders beside this Python script that it imports, as paths
+    in the session's folder. A job that got the script alone would end with a
+    module that is not there. Empty when nobody can tell."""
+    if not real.endswith(".py"):
+        return []
+    script = posixpath.relpath(real, ctx.adapter.root)
+    source, size = await ctx.adapter.read_bytes(script, max_bytes=SCRIPT_BYTES)
+    if size > SCRIPT_BYTES:
+        return []
+    beside = {}                                 # a file to look for: what it is a part of
+    for name in await asyncio.to_thread(imported, source):
+        first, *rest = name.split(".")
+        at = posixpath.normpath(posixpath.join(posixpath.dirname(script), first))
+        beside[f"{at}.py"] = f"{at}.py"
+        # A folder without __init__.py counts only for a module that is in it:
+        # datasets/ with rows is not what `import datasets` means.
+        for inside in ["__init__", *(["/".join(rest)] if rest else [])]:
+            beside[f"{at}/{inside}.py"] = f"{at}/"
+        if rest:
+            beside[f"{at}/{'/'.join(rest)}/__init__.py"] = f"{at}/"
+    wanted = list(beside)
+    there = await ctx.adapter.stat_paths(wanted)
+    return sorted({beside[file] for file, about in zip(wanted, there, strict=True)
+                   if about.get("t") == "file" and file != script})
+
+
+def imported(source: bytes) -> list[str]:
+    """Pure: the modules that a script imports, with their dots. Of
+    `from a import b` both `a` and `a.b`: b may be either."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    names = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(dict.fromkeys(alias.name for alias in node.names))
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.update(dict.fromkeys(
+                [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]))
+    return list(names)

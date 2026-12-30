@@ -25328,3 +25328,18 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   written: yes" for the check of the SHA-256. The JSON keeps its names: programs read it.
 - The guide of the agent harness and the panel of connected machines follow: "this computer",
   and "WireGuard, connected" instead of "mesh: wireguard mesh:ready".
+
+## 2026-12-30 - Phase 506: what a sent script imports, and what a folder leaves out
+
+- An agent sends `train.py`, and `model.py` beside it stays here: the job ends with a module
+  that is not there, after the machine was paid for. The script's imports are read (`ast`),
+  and what lies beside it and does not go is named on the card and in the answer. Phase 503
+  had called this not worth it; with the list of what is not sent in place it costs one
+  function.
+- **Named, not refused.** The module may well be on the filesystem already, and nobody can
+  tell that before a machine runs. A refusal would need a way around it.
+- A folder counts only for a module that is in it: `import datasets` means the library, also
+  when a folder `datasets/` with rows lies beside the script.
+- A repository inside the session's folder is one name for git, and none of its files went,
+  without a word. It is named now, and so are `.venv`, `node_modules` and `__pycache__` in a
+  folder without git, which the listing skips.

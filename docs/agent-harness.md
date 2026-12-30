@@ -398,8 +398,10 @@ another name.
 - At most 50 files or folders a job, and 64 MB for each. A larger one goes with
   the job on the Jobs page. A folder has at most 500 files.
 - Of a folder, these are not sent: what git ignores, `.git`, `.env` and its like,
-  and links. The card and the agent's answer name them, because an ignored `data/`
-  is often what the job would have read.
+  links, and a repository inside it. The card and the agent's answer name them,
+  because an ignored `data/` is often what the job would have read.
+- When a Python script goes alone and imports a file or folder beside it, the card
+  and the answer name that too: "it imports model.py, not sent".
 - A folder cannot take the place of one that all jobs use, like `scripts` or
   `datasets`: it needs a name in there.
 - Only what the agent may read in its folder: nothing from outside it, nothing
