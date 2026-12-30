@@ -32,7 +32,8 @@ def test_any_name_fits_and_none_is_sent_twice(name, begins):
 
 @pytest.mark.parametrize("name", ["manifold-1cb8a27c55aa", "manifold-c-1cb8a27c55aa-n0"])
 def test_manifolds_own_names_stay_as_they_are(name):
-    """A launch without an answer is found by them."""
+    """A launch without an answer is found by them. One that somebody typed with
+    "manifold-" in front can come twice; tests/test_launch.py has what follows."""
     assert gcp_provider.instance_name(name) == name
 
 

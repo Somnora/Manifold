@@ -913,8 +913,8 @@ async def _gcp_create_cut_off_by_a_restart(orch, gcp, registry, **launch):
 async def test_an_ended_launch_of_a_reused_gcp_name_does_not_hide_a_lost_creates_machine(
         tmp_path, monkeypatch):
     """On GCP the instance id is the instance name, and GCE takes a name
-    again once its instance is deleted. Launch "trainbox", terminate it,
-    launch "trainbox" again, and the backend restarts while the insert is
+    again once its instance is deleted. Launch "manifold-trainbox", terminate it,
+    launch "manifold-trainbox" again, and the backend restarts while the insert is
     in flight (the only way a GCP create is recorded as unconfirmed: the
     adapter wraps every other failure in ProviderError). GCE made the
     machine. The sweep looked for a machine of that name "with no launch
@@ -927,13 +927,13 @@ async def test_an_ended_launch_of_a_reused_gcp_name_does_not_hide_a_lost_creates
     from app.orchestrator import utcnow
     orch, gcp, registry = _gcp_orchestrator(tmp_path)
     gcp_launch = dict(instance_type="g2-standard-4", region="us-central1-a",
-                      filesystem="", provider="gcp", name="trainbox")
+                      filesystem="", provider="gcp", name="manifold-trainbox")
 
     old = await orch.request_launch(**gcp_launch)
     old = await orch.wait_for_launch(old["id"])
     assert old["status"] == "active", old
-    assert old["lambda_instance_id"] == "trainbox"     # the id IS the name
-    await orch.terminate("trainbox", force=True)
+    assert old["lambda_instance_id"] == "manifold-trainbox"     # the id IS the name
+    await orch.terminate("manifold-trainbox", force=True)
     # It ran for an hour, a day ago: a settled, final cost.
     orch.db.update_launch(old["id"],
                           launched_at="2026-12-09T00:00:00+00:00",
@@ -947,11 +947,11 @@ async def test_an_ended_launch_of_a_reused_gcp_name_does_not_hide_a_lost_creates
 
     view = await restarted.instances_with_state()
     row = restarted.db.get_launch(new_id)
-    assert row["lambda_instance_id"] == "trainbox"
+    assert row["lambda_instance_id"] == "manifold-trainbox"
     assert row["launched_at"] == row["create_unconfirmed_at"]
     assert row["resolved_at"] is None
     assert row["status"] == "booting"           # and it goes on (Phase 298)
-    assert restarted.db.find_launch_by_instance("trainbox")["id"] == new_id
+    assert restarted.db.find_launch_by_instance("manifold-trainbox")["id"] == new_id
     await restarted.wait_for_launch(new_id)
 
     # Past the grace nothing is concluded away, and the running machine is
@@ -960,7 +960,7 @@ async def test_an_ended_launch_of_a_reused_gcp_name_does_not_hide_a_lost_creates
                         "UNCONFIRMED_CREATE_GRACE_SECONDS", 0.0)
     view = await restarted.instances_with_state()
     assert [(i["id"], i["launch_id"]) for i in view] == [
-        ("trainbox", new_id)]
+        ("manifold-trainbox", new_id)]
     row = restarted.db.get_launch(new_id)
     assert row["status"] == "active"
     assert row["resolved_at"] is None
@@ -968,7 +968,7 @@ async def test_an_ended_launch_of_a_reused_gcp_name_does_not_hide_a_lost_creates
 
     # Terminating it closes ITS launch. The old launch's settled cost is
     # not touched (it grew from one hour to days in the review's probe).
-    await restarted.terminate("trainbox", force=True)
+    await restarted.terminate("manifold-trainbox", force=True)
     assert restarted.db.get_launch(new_id)["status"] == "terminated"
     after = restarted.db.get_launch(old["id"])
     assert after["terminated_at"] == old["terminated_at"]
@@ -992,26 +992,26 @@ async def test_an_older_failed_gcp_launch_neither_hides_the_machine_nor_comes_ba
         filesystem="", connection_mode="direct-ssh", hourly_rate_cents=71,
         provider="gcp", created_at="2026-12-09T00:00:00+00:00")
     orch.db.update_launch(
-        old_id, status="failed", lambda_instance_id="trainbox",
+        old_id, status="failed", lambda_instance_id="manifold-trainbox",
         launched_type="g2-standard-4",
         launched_at="2026-12-09T00:00:05+00:00",
         resolved_at="2026-12-09T02:00:00+00:00",
-        error="instance trainbox did not become active within 2400s")
+        error="instance manifold-trainbox did not become active within 2400s")
 
     restarted, new_id = await _gcp_create_cut_off_by_a_restart(
         orch, gcp, registry, instance_type="g2-standard-4",
         region="us-central1-a", filesystem="", provider="gcp",
-        name="trainbox")
+        name="manifold-trainbox")
     await restarted.instances_with_state()
     await restarted.wait_for_launch(new_id)
     await restarted.instances_with_state()
     new = restarted.db.get_launch(new_id)
-    assert new["lambda_instance_id"] == "trainbox"
+    assert new["lambda_instance_id"] == "manifold-trainbox"
     assert new["status"] == "active"
     old = restarted.db.get_launch(old_id)
     assert old["status"] == "failed"
     assert [r["id"] for r in restarted.db.list_launches()
-            if r["lambda_instance_id"] == "trainbox"
+            if r["lambda_instance_id"] == "manifold-trainbox"
             and r["status"] == "active"] == [new_id]
     repaired = [a["detail"] for a in restarted.db.list_audit(limit=50)
                 if a["action"] == "orphan_repaired"]
@@ -1029,7 +1029,7 @@ async def test_a_live_launch_of_the_same_gcp_name_still_holds_its_machine(
     import app.orchestrator as orchestrator_module
     orch, gcp, _ = _gcp_orchestrator(tmp_path)
     gcp_launch = dict(instance_type="g2-standard-4", region="us-central1-a",
-                      filesystem="", provider="gcp", name="trainbox")
+                      filesystem="", provider="gcp", name="manifold-trainbox")
     first = await orch.request_launch(**gcp_launch)
     first = await orch.wait_for_launch(first["id"])
     assert first["status"] == "active"
@@ -1047,11 +1047,11 @@ async def test_a_live_launch_of_the_same_gcp_name_still_holds_its_machine(
     row = orch.db.get_launch(second["id"])
     assert row["lambda_instance_id"] is None
     assert row["resolved_at"] is not None
-    assert orch.db.find_launch_by_instance("trainbox")["id"] == first["id"]
+    assert orch.db.find_launch_by_instance("manifold-trainbox")["id"] == first["id"]
     (detail,) = _resolved_audits(orch)
     assert "no machine named" not in detail
     assert "carries the instance id of another launch" in detail
-    assert f"trainbox, running, launch {first['id']}" in detail
+    assert f"manifold-trainbox, running, launch {first['id']}" in detail
     await orch.shutdown()
 
 
@@ -1064,7 +1064,7 @@ async def test_a_gcp_launch_that_ended_after_the_create_was_sent_keeps_its_machi
     import app.orchestrator as orchestrator_module
     orch, gcp, _ = _gcp_orchestrator(tmp_path)
     gcp_launch = dict(instance_type="g2-standard-4", region="us-central1-a",
-                      filesystem="", provider="gcp", name="trainbox")
+                      filesystem="", provider="gcp", name="manifold-trainbox")
     first = await orch.request_launch(**gcp_launch)
     first = await orch.wait_for_launch(first["id"])
     created = gcp.launch_instance
@@ -1076,11 +1076,11 @@ async def test_a_gcp_launch_that_ended_after_the_create_was_sent_keeps_its_machi
     second = await orch.request_launch(**gcp_launch)
     second = await orch.wait_for_launch(second["id"])
     gcp.launch_instance = created
-    await orch.terminate("trainbox", force=True)
+    await orch.terminate("manifold-trainbox", force=True)
     # Stamps have one-second resolution: make "after the create was sent"
     # unmistakable, and leave the box listed as running.
     orch.db.update_launch(first["id"], terminated_at="2099-01-01T00:00:00+00:00")
-    gcp.instances["trainbox"].status = "active"
+    gcp.instances["manifold-trainbox"].status = "active"
 
     monkeypatch.setattr(orchestrator_module,
                         "UNCONFIRMED_CREATE_GRACE_SECONDS", 0.0)
@@ -1088,7 +1088,7 @@ async def test_a_gcp_launch_that_ended_after_the_create_was_sent_keeps_its_machi
     row = orch.db.get_launch(second["id"])
     assert row["lambda_instance_id"] is None
     assert row["resolved_at"] is not None
-    assert orch.db.find_launch_by_instance("trainbox")["id"] == first["id"]
+    assert orch.db.find_launch_by_instance("manifold-trainbox")["id"] == first["id"]
     await orch.shutdown()
 
 
@@ -1102,11 +1102,11 @@ async def test_a_stopping_machine_under_an_ended_gcp_launchs_name_stays_with_it(
     import app.orchestrator as orchestrator_module
     orch, gcp, _ = _gcp_orchestrator(tmp_path)
     gcp_launch = dict(instance_type="g2-standard-4", region="us-central1-a",
-                      filesystem="", provider="gcp", name="trainbox")
+                      filesystem="", provider="gcp", name="manifold-trainbox")
     first = await orch.request_launch(**gcp_launch)
     first = await orch.wait_for_launch(first["id"])
-    await orch.terminate("trainbox", force=True)
-    gcp.instances["trainbox"].status = "terminating"     # still listed
+    await orch.terminate("manifold-trainbox", force=True)
+    gcp.instances["manifold-trainbox"].status = "terminating"     # still listed
 
     async def lost(**kwargs):
         raise httpx.ReadTimeout("lost")
@@ -1121,7 +1121,7 @@ async def test_a_stopping_machine_under_an_ended_gcp_launchs_name_stays_with_it(
     assert row["lambda_instance_id"] is None
     assert row["launched_at"] is None
     (detail,) = _resolved_audits(orch)
-    assert f"trainbox, stopped, launch {first['id']}" in detail
+    assert f"manifold-trainbox, stopped, launch {first['id']}" in detail
     await orch.shutdown()
 
 

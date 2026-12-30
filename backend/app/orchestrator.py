@@ -6248,7 +6248,8 @@ class Orchestrator:
                     # after that, so it is not that row's machine. Review,
                     # round four: GCE takes a name again once its instance
                     # is deleted, and an ended launch of a reused name
-                    # ("trainbox") hid the machine a lost create had made.
+                    # hid the machine a lost create had made. (Since Phase
+                    # 544 only a typed "manifold-..." comes twice.)
                     # The row was settled as "nothing was started" while
                     # the box ran, attributed to the old launch.
                     #
