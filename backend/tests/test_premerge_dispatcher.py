@@ -827,10 +827,10 @@ def test_a_gcp_launch_that_finds_no_capacity_fails_with_a_true_reason(client):
 
     assert launch["status"] == "failed"
     error = launch["error"]
-    assert "No capacity after 5 attempts across g2-standard-4" in error
+    assert "No capacity after 5 attempts: no g2-standard-4 is free in " in error
     assert "try again later" in error
     assert "Available right now" not in error
-    assert "have capacity in any region" not in error
+    assert "any other region" not in error
     # Where else it is offered is known, and said as that (Phase 447).
     zones = gcp._types["g2-standard-4"].regions_available
     assert launch["region"] == "us-central1-a" and len(zones) > 1

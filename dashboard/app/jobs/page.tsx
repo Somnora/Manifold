@@ -19,7 +19,8 @@ import { WithLinks } from "@/components/WithLinks";
 import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { ModalPortal } from "@/components/ModalPortal";
 import { endAnyway } from "@/lib/endAnyway";
-import { useGpuWords, useUsualCloud } from "@/lib/useClouds";
+import { useGpuWords } from "@/lib/gpuWords";
+import { useUsualCloud } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -682,7 +683,7 @@ export default function JobsPage() {
                         : "border-amber-200 bg-amber-50 text-amber-700"
                     }`}
                   >
-                    {shownFit.note} Estimated from the model name, so treat it as a
+                    <WithLinks text={shownFit.note} /> Estimated from the model name, so treat it as a
                     sanity check, not a guarantee.
                   </p>
                 )}
@@ -1365,7 +1366,7 @@ function TaskCard({
               : "text-red-700"
           }`}
         >
-          {task.error}
+          <WithLinks text={task.error} />
         </p>
       )}
       {task.status === "failed" && !wasCancelled && failTail !== null && (

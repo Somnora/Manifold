@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { api, type Launch } from "@/lib/api";
-import { useGpuWords } from "@/lib/useClouds";
+import { WithLinks } from "@/components/WithLinks";
+import { useGpuWords } from "@/lib/gpuWords";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { StatusBadge } from "@/components/Badge";
 import { Asked, remember } from "@/components/Asked";
@@ -298,7 +299,9 @@ function LaunchRow({
               </p>
             )}
             {l.error && (
-              <p className="mb-1.5 break-words text-xs text-red-700">{l.error}</p>
+              <p className="mb-1.5 break-words text-xs text-red-700">
+                <WithLinks text={l.error} />
+              </p>
             )}
             {l.launched_at && <UtilizationDetail launch={l} />}
             {!l.launched_at && !l.error && (

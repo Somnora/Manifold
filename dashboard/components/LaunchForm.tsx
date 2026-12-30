@@ -297,6 +297,7 @@ const NOWHERE = { type: "", code: "" };
 
 export function LaunchForm({
   machines,
+  noneFree = "",
   first,
   choice,
   onLaunched,
@@ -306,6 +307,8 @@ export function LaunchForm({
   // Which machines there are, and in what state: a volume that one has is not
   // free, and it uses the quota.
   machines: string;
+  // The launches that failed because no such GPU was free.
+  noneFree?: string;
   // The cloud to begin with. Without one it is the default cloud.
   first?: string;
   // A new one fills the form in; what else was typed stays.
@@ -576,6 +579,13 @@ export function LaunchForm({
   );
   const gcpQuotaFailed = quotaError !== "";
   const gcpQuota = gcpQuotaFailed ? null : quotaAnswer;
+  // The cloud had none for a launch: what the form calls free is out of date.
+  const noneFreeThen = useRef(noneFree);
+  useEffect(() => {
+    if (noneFreeThen.current === noneFree) return;
+    noneFreeThen.current = noneFree;
+    loadAgain();
+  }, [noneFree, loadAgain]);
   // A machine came, went or changed: the form went on saying "0 of 1 in use".
   const machinesThen = useRef(machines);
   useEffect(() => {

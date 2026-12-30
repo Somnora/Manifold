@@ -92,7 +92,7 @@ async def failed(tmp_path, db, *, wanted=H100, regions=(), limit=10.0, policy=No
 
 async def test_a_type_that_is_nowhere_names_what_is_free(tmp_path, db):
     error = await failed(tmp_path, db, filesystem="")
-    assert error.startswith("No capacity after 1 attempt across")   # the dispatcher reads this
+    assert error.startswith("No capacity after 1 attempt: no ")   # the dispatcher reads this
     assert error.endswith(
         "try again later, or take another machine that is free now and has at least as "
         "much GPU memory: gpu_2x_a6000 (2 GPUs, 96 GB, $2.18/hr) in us-east-1.")
@@ -124,7 +124,7 @@ async def test_a_machine_that_could_not_be_launched_is_not_named(tmp_path, db):
     only = Policy(source="p", active=True,
                   launch=RuleSet(allowed_instance_types=("gpu_1x_*",)))
     error = await failed(tmp_path, db, filesystem="", policy=only)
-    assert error.endswith("in any region right now; try again later.")
+    assert error.endswith("in any other region either: try again later.")
 
 
 async def test_a_cluster_is_not_told_that_enough_are_free(tmp_path, db):

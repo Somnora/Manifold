@@ -26288,3 +26288,25 @@ each page: it asks the cloud, and a silent cloud is one of the cases.
 
 **Why:** After Phase 561 the same machine was "1x A10 (24 GB PCIe)" on its launch and
 "gpu_1x_a10" in the costs right above it.
+
+## 2026-12-30 - Phase 563: what the cloud refused, for somebody who reads it first
+
+**Decided:**
+- The refusal of a launch that found no GPU is worded for a person: "No capacity after 5
+  attempts: no 1x A10 (24 GB PCIe) is free in us-east-1. None is free in any other region
+  either: try again later." It still begins with "No capacity", which the dispatcher reads.
+- The pages turn the codes in the backend's sentences into words (`useInWords`, inside
+  `WithLinks`). The words are asked for once for the whole app (`GpuWordsProvider`), every
+  five seconds, from Manifold's own database.
+- An approval names the machine in words too, but only where a field is a machine type as a
+  whole. A command, a path or a change is shown as it will be used.
+- When a launch fails because none was free, the launch form asks the cloud again at once.
+
+**Alternatives:** Words in the backend's sentences: agents read the same ones and need the
+code for the next launch. Both, "1x A10 (gpu_1x_a10)": twice as long for everybody. A
+lookbehind in the pattern: macOS 12 and 13.0 to 13.2 do not know it, and every page would
+break there.
+
+**Why:** A walk as a new user, with a cloud that is full: the card said "gpu_1x_a10" (the
+words had been asked for before the first catalog was read, and again a minute later),
+"none of those types" about one type, and the form below went on calling it free.

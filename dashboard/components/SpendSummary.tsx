@@ -6,7 +6,7 @@ import {
   api,
   type SpendSummary,
 } from "@/lib/api";
-import { useGpuWords } from "@/lib/useClouds";
+import { useGpuWords } from "@/lib/gpuWords";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { formatMoney } from "@/lib/format";
 import { BudgetBurndown } from "@/components/BudgetBurndown";

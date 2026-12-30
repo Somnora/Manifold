@@ -23,7 +23,7 @@ import {
 } from "@/components/SpendSummary";
 import { knownBurn } from "@/lib/fleet";
 import { formatMoney } from "@/lib/format";
-import { useGpuWords } from "@/lib/useClouds";
+import { useGpuWords } from "@/lib/gpuWords";
 
 const IN_FLIGHT = ["launching", "retrying", "booting"];
 const RECENT_FAILURE_WINDOW_MS = 15 * 60 * 1000;
@@ -280,6 +280,7 @@ export default function InstancesPage() {
           key={setupChanges}
           machines={instances.map((i) => `${i.id} ${i.status}`).sort().join()}
           first={connected}
+          noneFree={failed.filter((l) => l.found_no_gpu).map((l) => l.id).join()}
           choice={choice}
           onLaunched={() => {
             setLaunched((n) => n + 1);

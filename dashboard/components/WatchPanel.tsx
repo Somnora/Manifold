@@ -13,6 +13,7 @@ import {
   type Watch,
 } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
+import { WithLinks } from "@/components/WithLinks";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -318,9 +319,8 @@ export function WatchPanel({
               </div>
               {w.detail && (
                 <p className="w-full break-words text-xs text-amber-700">
-                  {w.status === "watching"
-                    ? `Still watching: ${w.detail}`
-                    : `Not launched: ${w.detail}`}
+                  {w.status === "watching" ? "Still watching" : "Not launched"}:{" "}
+                  <WithLinks text={w.detail} />
                 </p>
               )}
             </li>

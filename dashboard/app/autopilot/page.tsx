@@ -13,7 +13,7 @@ import {
 import { ApprovalsPanel } from "@/components/ApprovalsPanel";
 import { Asked } from "@/components/Asked";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
-import { useGpuWords } from "@/lib/useClouds";
+import { useGpuWords } from "@/lib/gpuWords";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { PageTitle } from "@/components/PageTitle";
 import { Badge, StatusBadge } from "@/components/Badge";

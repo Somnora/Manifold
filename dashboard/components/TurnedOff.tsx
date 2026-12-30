@@ -6,7 +6,7 @@ import { ask } from "@/components/Ask";
 import { api, ApiError, type Fleet } from "@/lib/api";
 import { endAnyway } from "@/lib/endAnyway";
 import { cloudName, formatMoney } from "@/lib/format";
-import { useGpuWords } from "@/lib/useClouds";
+import { useGpuWords } from "@/lib/gpuWords";
 
 // Machines that were turned off and not deleted, above the list of instances.
 //

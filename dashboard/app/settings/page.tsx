@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { api, ApiError, type AutowakeAlias } from "@/lib/api";
 import { SETTINGS_TABS, type SettingsTab } from "@/lib/settingsTabs";
 import { cloudName } from "@/lib/format";
-import { useGpuWords } from "@/lib/useClouds";
+import { useGpuWords } from "@/lib/gpuWords";
 import { usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
 import { WithLinks } from "@/components/WithLinks";

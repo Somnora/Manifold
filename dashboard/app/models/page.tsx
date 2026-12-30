@@ -1033,7 +1033,9 @@ function DeployModelWizard({
               {plan.warnings && plan.warnings.length > 0 && (
                 <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-amber-800">
                   {plan.warnings.map((w, i) => (
-                    <li key={i}>{w}</li>
+                    <li key={i}>
+                      <WithLinks text={w} />
+                    </li>
                   ))}
                 </ul>
               )}
@@ -1042,7 +1044,7 @@ function DeployModelWizard({
                 <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-zinc-600">
                   {chosen.notes.map((n, i) => (
                     <li key={i}>
-                      {chosen.description || chosen.instance_type}: {n}
+                      {chosen.description || chosen.instance_type}: <WithLinks text={n} />
                     </li>
                   ))}
                 </ul>

@@ -744,11 +744,13 @@ async function whatIsFree() {
     triggered_at: "2026-12-29T13:00:00+00:00", instance_type: "dear", region: "r2", provider: "lambda",
     filesystem: null, auto_launch: 0, detail: null }] }));
   // One that failed, and wanted no filesystem.
-  await answer("/launches", () => ({ launches: [{ id: "l-0", provider: "lambda", status: "failed",
+  const refusals = ["l-0"];
+  await answer("/launches", () => ({ launches: refusals.map((id) => ({ id, provider: "lambda", status: "failed",
     created_at: new Date().toISOString(), requested_type: "dear", launched_type: null, region: "r3", filesystem: "", connection_mode: "direct-ssh",
-    hourly_rate_cents: 200, attempts: 5, error: "No capacity.", found_no_gpu: true, settled: true,
-    lambda_instance_id: null, launched_at: null, active_at: null, terminated_at: null }] }));
-  await answer("/machine-types", () => ({ machine_types: { lambda: { dear: "2 dollar GPU" } } }));
+    hourly_rate_cents: 200, attempts: 5, found_no_gpu: true, settled: true,
+    error: "No capacity after 5 attempts: no dear is free in r3. Free in r3: cheap (2 GPUs) in r1.",
+    lambda_instance_id: null, launched_at: null, active_at: null, terminated_at: null })) }));
+  await answer("/machine-types", () => ({ machine_types: { lambda: { dear: "2 dollar GPU", cheap: "1 dollar GPU (8 GB)" } } }));
   const sent = [];
   await page.route((url) => url.pathname === "/instances", (route) => {
     if (route.request().method() !== "POST") return route.fallback();
@@ -796,7 +798,9 @@ async function whatIsFree() {
   await until(async () => (await stands()) === "dear r2 files-r2" && await launch.isEnabled());
   ok((await stands()) === "dear r2 files-r2" && await launch.isEnabled(),
      `"Launch it" on a watch fills the form in (${await stands()})`);
-  ok(await says(page, "2 dollar GPU in r3"), "a launch that failed names its GPU in words");
+  ok(await says(page, "2 dollar GPU in r3") &&
+     await says(page, "no 2 dollar GPU is free in r3. Free in r3: 1 dollar GPU (2 GPUs) in r1."),
+     "a launch that failed names its GPU in words, and so does the reason");
   await page.getByRole("button", { name: "Fill in the form again" }).click();
   // The button waits for the new list, as after "Launch it".
   await until(async () => (await stands()).startsWith("dear r3") && await launch.isEnabled());
@@ -808,6 +812,12 @@ async function whatIsFree() {
   await until(() => sent.length);
   ok(sent[0]?.instance_type === "dear" && sent[0]?.region === "r2" && sent[0]?.filesystem === "files-r2" &&
      sent[0]?.bootstrap === "echo mine", `and what was typed is still there (${JSON.stringify(sent[0])})`);
+  // Nothing about this in the list of up to a minute ago.
+  const before = asked;
+  refusals.push("l-1");
+  await page.clock.runFor(4000);
+  await until(() => asked > before);
+  ok(asked > before, "a launch that found none free makes the form ask again");
 
   free = { cheap: ["r1"], dear: ["r3"] };
   await page.getByRole("button", { name: "Launch it" }).click();

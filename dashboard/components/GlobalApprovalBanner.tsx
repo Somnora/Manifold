@@ -14,6 +14,7 @@ import {
   SESSION_ALLOW_HINT,
   type ApprovalCardView,
 } from "@/lib/approvalCard";
+import { useGpuWords } from "@/lib/gpuWords";
 import { usePolling } from "@/lib/usePolling";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -327,12 +328,15 @@ function ApprovalWords({
   view: ApprovalCardView;
   inItsSession?: boolean;
 }) {
+  // Only a field that is a machine type as a whole: a path or a command is shown
+  // as it will be used.
+  const gpu = useGpuWords();
   const { setOpen } = useApprovals();
   return (
     <div data-testid="approval-words" className="space-y-1.5 text-xs text-zinc-700">
       <p className="text-sm font-medium text-zinc-900">
         {view.does}
-        {view.to && <span className="break-all font-mono text-[13px]"> {view.to}</span>}
+        {view.to && <span className="break-all font-mono text-[13px]"> {gpu(view.to)}</span>}
       </p>
       {inItsSession ? (
         <p className="font-medium text-amber-900">This waits for your approval.</p>
@@ -369,7 +373,7 @@ function ApprovalWords({
           {view.details.map((d) => (
             <div key={d.label} className="flex gap-1.5">
               <dt className="shrink-0">{d.label}:</dt>
-              <dd className="min-w-0 break-words text-zinc-800">{d.value}</dd>
+              <dd className="min-w-0 break-words text-zinc-800">{gpu(d.value)}</dd>
             </div>
           ))}
         </dl>

@@ -4,7 +4,7 @@ import { type Fleet } from "@/lib/api";
 import { GoogleSignIn } from "@/components/GoogleSignIn";
 import { WithLinks } from "@/components/WithLinks";
 import { cloudName, formatDate, formatMoney } from "@/lib/format";
-import { useGpuWords } from "@/lib/useClouds";
+import { useGpuWords } from "@/lib/gpuWords";
 
 // Clouds that did not say what they are running, above the list of instances.
 //

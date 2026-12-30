@@ -6703,8 +6703,8 @@ class Orchestrator:
         self.db.update_launch(
             plan.launch_id, status="failed",
             error=f"No capacity after {attempts} "
-                  f"attempt{'' if attempts == 1 else 's'} across "
-                  f"{', '.join(plan.types_to_try)} in {plan.region}. "
+                  f"attempt{'' if attempts == 1 else 's'}: no "
+                  f"{' or '.join(plan.types_to_try)} is free in {plan.region}. "
                   + (hint or "Try again later, launch in another region, or "
                              "add fallback types in config.yaml."),
         )
@@ -6785,8 +6785,7 @@ class Orchestrator:
             return self._offered_elsewhere(plan, types)
         if not elsewhere:
             free = self._free_instead(plan, list(types.values()))
-            return ("None of those types have capacity in any region right "
-                    "now; try again later"
+            return ("None is free in any other region either: try again later"
                     + (f", or take another machine that is free now and has "
                        f"at least as much GPU memory: {free}." if free else ".")
                     + (f" Only a machine in {plan.region} can attach "
@@ -6795,9 +6794,8 @@ class Orchestrator:
         free = (self._free_instead(plan, list(types.values()), only_region=True)
                 if plan.filesystem else "")
         return ("Available right now: " + "; ".join(elsewhere)
-                + ". Relaunch there (a persistent filesystem must be in the "
-                  "same region), or call list-launch-options for co-located "
-                  "targets."
+                + ". Launch there; a filesystem can only be attached in its "
+                  "own region."
                 + (f" Free in {plan.region}, with at least as much GPU memory: "
                    f"{free}." if free else ""))
 

@@ -14,12 +14,14 @@ import {
   type HomeFiles,
 } from "@/lib/api";
 import { endAnyway } from "@/lib/endAnyway";
+import { WithLinks } from "@/components/WithLinks";
 import { formatBytes } from "@/lib/format";
 import { modelName, nameFromLink } from "@/lib/modelName";
 import { ask } from "@/components/Ask";
 import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
-import { useGpuWords, useLambda } from "@/lib/useClouds";
+import { useGpuWords } from "@/lib/gpuWords";
+import { useLambda } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { motion, AnimatePresence } from "framer-motion";
 import { Terminal, Server, Cpu, Database, Network, Power, RefreshCw, Layers, Sparkles } from "lucide-react";
@@ -582,7 +584,7 @@ export function ClusterPanel() {
 
               {formErr && (
                 <div className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-                  {formErr}
+                  <WithLinks text={formErr} />
                 </div>
               )}
 
