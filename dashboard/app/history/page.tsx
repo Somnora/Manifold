@@ -148,13 +148,18 @@ function SpendLedger() {
           <thead className="bg-zinc-50 text-left text-xs uppercase tracking-wide text-zinc-500">
             <tr>
               <th className="px-4 py-2 font-medium">Created</th>
-              <th className="px-4 py-2 font-medium">Type</th>
+              <th className="px-4 py-2 font-medium">Machine</th>
               <th className="px-4 py-2 font-medium">Region</th>
-              <th className="px-4 py-2 font-medium">Mode</th>
+              <th className="px-4 py-2 font-medium">Reached by</th>
               <th className="px-4 py-2 font-medium">Status</th>
-              <th className="px-4 py-2 font-medium text-right">Attempts</th>
+              <th
+                className="px-4 py-2 font-medium text-right"
+                title="How often Manifold asked the cloud for this machine. It asks again when none is free."
+              >
+                Tries
+              </th>
               <th className="px-4 py-2 font-medium text-right">Rate</th>
-              <th className="px-4 py-2 font-medium text-right">Runtime</th>
+              <th className="px-4 py-2 font-medium text-right">Ran for</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100">

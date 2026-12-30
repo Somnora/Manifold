@@ -25960,3 +25960,16 @@ texts about one field drift apart, and an agent reads plain words as well.
 **Why:** "Loopback port of the vllm-serve job", "Must carry no credentials" and
 "32768 suits agent work (Phase 115)" stood below the fields that somebody sees
 at the first job.
+
+## 2026-12-30 - Phase 541: the list of launches uses the machine's name
+
+**Decided:** `GET /launches`, `/launches/{id}` and `/launches/{id}/wait` give the
+name that the machine has on its card, also when it was renamed or has ended.
+The table under Activity heads that column "Machine".
+
+**Alternatives:** Writing the name into the launch row as well: "nobody gave it
+a name at the launch" would be lost, and a renaming would have to change two
+tables.
+
+**Why:** The bell says "a10-1 has ended", and the list of launches is where
+somebody looks for what it was and what it cost.

@@ -60,6 +60,12 @@ def test_every_machine_has_a_name(client):
     assert card(client, second)["name"] == "a10-2"
     client.post(f"/instances/{second}/name", json={"name": "trainer"})
     assert card(client, second)["name"] == "trainer" == db.machine_name(second)
+    # The list of launches says the same, also of the one that is gone.
+    listed = client.get("/launches").json()["launches"]
+    assert {launch["lambda_instance_id"]: launch["name"] for launch in listed} == {
+        first: "a10-1", second: "trainer"}
+    for path in (f"/launches/{shown['launch_id']}", f"/launches/{shown['launch_id']}/wait"):
+        assert client.get(path).json()["name"] == "a10-1", path
     assert client.delete(f"/instances/{second}?force=true").status_code == 200
 
     # One that was named at its launch keeps that name, also when its cloud had

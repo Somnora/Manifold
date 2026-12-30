@@ -7906,12 +7906,17 @@ def create_app(
     async def list_launches():
         now = utcnow()
         scripts = db.launch_scripts()
+        names = db.instance_names()
         return {"launches": [
-            _launch_record(launch, scripts.get(boot.note_for(launch["id"])), now)
+            _launch_record(launch, scripts.get(boot.note_for(launch["id"])), now, names)
             for launch in db.list_launches()
         ]}
 
-    def _launch_record(launch: dict, script: dict | None, now: str) -> dict:
+    def _launch_record(launch: dict, script: dict | None, now: str,
+                       names: dict[str, str]) -> dict:
+        # What its card and the bell call the machine (Phase 541).
+        if name := names.get(launch["lambda_instance_id"]):
+            launch = {**launch, "name": name}
         connected = (orchestrator.connection_state(launch["lambda_instance_id"])
                      == ConnectionState.CONNECTED)
         return launch_progress(
@@ -7925,7 +7930,8 @@ def create_app(
         if launch is None:
             raise HTTPException(404, f"launch {launch_id} not found")
         return _launch_record(
-            launch, db.find_detached_by_note(boot.note_for(launch_id)), utcnow())
+            launch, db.find_detached_by_note(boot.note_for(launch_id)), utcnow(),
+            db.instance_names())
 
     @app.post("/launches/{launch_id}/cancel")
     async def cancel_launch(launch_id: str, confirm_owner: str = ""):
@@ -7946,7 +7952,8 @@ def create_app(
         if launch is None:
             raise HTTPException(404, f"launch {launch_id} not found")
         return _launch_record(
-            launch, db.find_detached_by_note(boot.note_for(launch_id)), utcnow())
+            launch, db.find_detached_by_note(boot.note_for(launch_id)), utcnow(),
+            db.instance_names())
 
     # -- model serving compiler (Phase 115) ----------------------------------
 

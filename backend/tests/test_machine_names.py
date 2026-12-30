@@ -38,7 +38,7 @@ def test_a_name_from_the_launch_counts_too(client, given, called):
     machine = wait_for_launch_status(client, launch["id"], ("active",))["lambda_instance_id"]
     listed = next(l for l in client.get("/launches").json()["launches"] if l["id"] == launch["id"])
     assert db.machine_name(machine) == called
-    assert listed.get("name", "nobody gave one") == (given.strip() or "nobody gave one")
+    assert listed["name"] == called
     client.post(f"/instances/{machine}/name", json={"name": "trainer"})
     assert db.machine_name(machine) == "trainer"
 
