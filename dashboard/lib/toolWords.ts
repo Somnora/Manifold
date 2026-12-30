@@ -34,6 +34,7 @@ const OPERATIONS: Record<string, [string, string?]> = {
   run_job: ["Start the job", "template"],
   get_job_status: ["Look how the job goes", "task_id"],
   get_job_logs: ["Read the log of the job", "task_id"],
+  get_job_results: ["Look at the results of the job", "task_id"],
   cancel_job: ["Cancel the job", "task_id"],
   sync_outputs: ["Save the results of the machine", "instance_id"],
   spend_summary: ["Look up what was spent"],

@@ -12,6 +12,7 @@ from tests.harness_support import make_manifold_services, make_tool_context, too
 from tests.ssh_box import VOLUME
 from tests.test_harness_tools import FULL
 from tests.test_job_files import api, ended, log  # noqa: F401 - fixture
+from tests.test_job_results import box as machine, settled  # noqa: F401 - fixture
 from tests.test_uploads import backend, box, sha256  # noqa: F401 - fixtures
 
 SCRIPT = b"print('trained')\n"
@@ -23,7 +24,10 @@ OWN = {"auto_manage": True, "instance_type": "gpu_1x_a10", "region": "us-east-1"
 @pytest.fixture
 async def session(api, tmp_path):                                    # noqa: F811
     """What a session in a folder of this computer calls its tools with."""
-    state = api.app.state
+    return await in_a_folder(api.app.state, tmp_path)
+
+
+async def in_a_folder(state, tmp_path):
     folder = tmp_path / "project"
     (folder / "src").mkdir(parents=True)
     (folder / "train.py").write_bytes(SCRIPT)
@@ -167,3 +171,108 @@ async def test_the_list_of_templates_says_which_setting_names_a_file(session):
     assert {p["name"]: p.get("names_file") for p in script["parameters"]} == {
         "script": {"below": "scripts/", "folder": False}, "args": None,
         "env_file": {"below": "", "folder": False}}
+
+
+# -- what the job wrote (Phase 500) --------------------------------------------------
+
+
+async def read(session, task_id: str, **args) -> str:
+    """The answer, as the model reads it. Nobody is asked for it."""
+    asked = await FULL.prepare(tool_call("manifold_ops", {
+        "op": "get_job_results", "args": {"task_id": task_id, **args}}), session)
+    assert asked.error is None and asked.approval_class is None, asked.error
+    return (await FULL.execute(asked, session)).text
+
+
+@pytest.fixture
+def done(session, tmp_path):
+    """A job of this session that ended, and whose results were copied."""
+    folder = tmp_path / "results/2026-12-30-script-run-1"
+    (folder / "outputs").mkdir(parents=True)
+    (folder / "outputs/metrics.json").write_text('{"loss": 0.12}')
+    (folder / "outputs/model.bin").write_bytes(bytes(100))
+    (folder / "outputs/empty.txt").touch()
+    (tmp_path / "secret.txt").write_text("not a result")
+    (folder / "outputs/link.txt").symlink_to(tmp_path / "secret.txt")
+    services = session.services
+    task_id = services.queue.enqueue(template="script-run", parameters=JOB["parameters"],
+                                     created_by="tester", copy_results=True)
+    services.db.update_task(task_id, status="succeeded", results={
+        "state": "here", "files": 3, "bytes": 114, "folder": str(folder)})
+    return task_id
+
+
+async def test_it_reads_the_numbers_and_goes_on(session, done):
+    said = json.loads(await read(session, done))
+    assert said["status"] == "succeeded" and said["results"]["state"] == "here"
+    assert said["files"] == [{"file": "outputs/empty.txt", "bytes": 0},
+                             {"file": "outputs/metrics.json", "bytes": 14},
+                             {"file": "outputs/model.bin", "bytes": 100}]
+    assert await read(session, done, file="outputs/metrics.json") == (
+        'outputs/metrics.json:\n{"loss": 0.12}')
+    assert await read(session, done, file="outputs/empty.txt") == "outputs/empty.txt is empty"
+
+
+@pytest.mark.parametrize("file, why", [
+    ("outputs/link.txt", "is not one of the results"), ("../../secret.txt", "is not one of"),
+    ("/etc/hosts", "is not one of the results"), (".", "is not one of the results"),
+    ("outputs/none.txt", "without file they are listed"), ("outputs", "is a folder"),
+    ("outputs/metrics.json/x", "is not one of"), ("outputs/model.bin", "looks binary")])
+async def test_only_text_and_only_of_this_job(session, done, file, why):
+    said = await read(session, done, file=file)
+    assert said.startswith("Error: ") and why in said, said
+    assert "not a result" not in said
+
+
+async def test_a_long_list_says_what_is_missing(session, done, monkeypatch):
+    monkeypatch.setattr(manifold_ops, "RESULTS_LISTED", 2)
+    said = json.loads(await read(session, done))
+    assert len(said["files"]) == 2 and said["not_listed"] == 1
+
+
+async def test_the_start_of_a_very_large_one(session, done, monkeypatch):
+    monkeypatch.setattr(manifold_ops, "READ_CAP_BYTES", 7)
+    assert await read(session, done, file="outputs/metrics.json") == (
+        'outputs/metrics.json, its first 7 bytes:\n{"loss"')
+
+
+async def test_results_that_are_not_here(session):
+    services = session.services
+
+    def job(results, **more):
+        task_id = services.queue.enqueue(template="script-run", parameters=JOB["parameters"],
+                                         created_by="tester", **more)
+        services.db.update_task(task_id, status="succeeded",
+                                **({"results": results} if results else {}))
+        return task_id
+
+    coming = job({"state": "copying", "files": 0, "bytes": 0}, copy_results=True)
+    assert json.loads(await read(session, coming))["results"]["state"] == "copying"
+    assert "nothing can be read yet" in await read(session, coming, file="a.txt")
+    none = job({"state": "none", "files": 0, "bytes": 0}, copy_results=True)
+    assert "it changed no files" in await read(session, none, file="a.txt")
+    assert json.loads(await read(session, none)) == {
+        "status": "succeeded", "results": {"state": "none", "files": 0, "bytes": 0}}
+    assert "queued without copy_results" in await read(session, job(None))
+    assert "not found" in await read(session, "nope")
+
+
+async def test_the_results_of_somebody_else(session, done):
+    session.session["created_by"] = "alice"
+    said = await read(session, done, file="outputs/metrics.json")
+    assert "queued by somebody else" in said and "loss" not in said
+
+
+async def test_from_the_script_to_the_numbers(machine, tmp_path):    # noqa: F811
+    """All of it over one real SSH connection."""
+    session = await in_a_folder(machine.app.state, tmp_path)
+    machine.writes = {"outputs/run/metrics.json": b'{"loss": 0.12}'}
+    asked = await ask(session, **JOB, files={"scripts/train.py": "train.py"},
+                      copy_results=True)
+    task_id = json.loads((await FULL.execute(asked, session)).text)["task"]["id"]
+    assert (await settled(machine, task_id))["state"] == "here"
+    assert machine.path(f"{VOLUME}/scripts/train.py").read_bytes() == SCRIPT
+    # What it brought itself is no result.
+    assert [f["file"] for f in json.loads(await read(session, task_id))["files"]] == [
+        "outputs/run/metrics.json"]
+    assert '{"loss": 0.12}' in await read(session, task_id, file="outputs/run/metrics.json")

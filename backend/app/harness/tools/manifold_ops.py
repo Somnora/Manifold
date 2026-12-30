@@ -34,12 +34,15 @@ What this module must never do:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
 import posixpath
+import stat
 from typing import Any, Awaitable, Callable
 
-from app import needs_files, own_machine, spend
+from app import job_results, needs_files, own_machine, spend
 from app.auth import bind_principal
 from app.data_safety import describe_size
 from app.db import utcnow
@@ -59,8 +62,8 @@ from app.harness.tools import (
     audit_tool,
     session_id,
 )
-from app.harness.tools.files import file_to_read
-from app.harness.workspace import WorkspaceError
+from app.harness.tools.files import READ_CAP_BYTES, file_to_read
+from app.harness.workspace import WorkspaceError, looks_binary
 from app.job_files import place
 from app.lambda_api import LambdaAPIError
 from app.model_compiler import parser_advice
@@ -99,6 +102,7 @@ OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
                                 "auto_manage", *own_machine.MACHINE_ARGS), False),
     "get_job_status": (("task_id",), (), True),
     "get_job_logs": (("task_id",), ("tail",), True),
+    "get_job_results": (("task_id",), ("file",), True),
     "cancel_job": (("task_id",), (), False),
     "sync_outputs": (("instance_id",), (), False),
     "spend_summary": ((), (), True),
@@ -139,6 +143,8 @@ ARG_PROPERTIES: dict[str, dict] = {
                                     "has succeeded."},
     "task_id": {"type": "string", "minLength": 1},
     "tail": {"type": "integer", "minimum": 1, "maximum": LOG_TAIL_MAX},
+    "file": {"type": "string", "minLength": 1,
+             "description": "One of the files that get_job_results lists: its text."},
 }
 
 PARAMS = {
@@ -154,16 +160,15 @@ PARAMS = {
 }
 
 DESCRIPTION = (
-    "Use Manifold itself: GPU instances, jobs, spend and served models. Every op "
-    "goes through Manifold's guards; launch_gpu and run_job may wait for a "
-    "human's approval. Ops and their args:\n"
+    "Use Manifold itself: GPU instances, jobs, spend, served models. launch_gpu "
+    "and run_job may wait for a human's approval. Ops and their args:\n"
     "- list_instances {}\n"
     "- list_instance_types {provider?}: also filesystems\n"
     "- launch_gpu {instance_type, region, filesystem?, provider?, purpose?, name?}: "
     "starts billing; then poll get_launch_status. Without a filesystem most jobs "
     "refuse to run on it. Exactly that type: with no capacity the launch fails\n"
     "- get_launch_status {launch_id}\n"
-    "- cancel_launch {launch_id}: only while it waits for a GPU\n"
+    "- cancel_launch {launch_id}: while it waits for a GPU\n"
     "- terminate_instance {instance_id, lose_home_files?, save_here?}: saves "
     "/workspace/ephemeral first; refused while the home folder, never saved, "
     "holds files\n"
@@ -173,6 +178,7 @@ DESCRIPTION = (
     "instance_type, region, filesystem}\n"
     "- get_job_status {task_id}\n"
     "- get_job_logs {task_id, tail?}\n"
+    "- get_job_results {task_id, file?}: what copy_results copied\n"
     "- cancel_job {task_id}: only a machine of its own ends too\n"
     "- sync_outputs {instance_id}: copies scratch files to persistent storage\n"
     "- spend_summary {}\n"
@@ -598,7 +604,8 @@ async def _run_job(ctx, args, principal):
         group=None, stage="harness", created_by=principal)
     files = await _kept_files(ctx, args)
     results = {"results": "copied to the user's computer when it has succeeded; "
-                          "get_job_status says how that went"} if args.get("copy_results") else {}
+                          "get_job_results lists and reads them"
+               } if args.get("copy_results") else {}
     if args.get("auto_manage"):
         _refuse_over_spend_limit(ctx)
         task_id = await own_machine.queue_for_an_agent(
@@ -646,6 +653,84 @@ async def _get_job_logs(ctx, args, principal):
     return f"last {len(lines)} log lines of task {task_id}:\n" + "\n".join(lines)
 
 
+RESULTS_LISTED = 200
+
+
+async def _get_job_results(ctx, args, principal):
+    """What `copy_results` brought to this computer (job_results.py): the list,
+    or the text of one of them. The session has no other way to its files: they
+    lie outside of its folder, and the machine may be gone."""
+    task = ctx.services.queue.get(args["task_id"])
+    if task is None:
+        raise ToolProblem(f"task {args['task_id']} not found")
+    if task.get("created_by") != principal:
+        raise ToolProblem(f"task {task['id']} was queued by somebody else, and its results "
+                          f"are theirs")
+    results = task.get("results")
+    if results is None:
+        raise ToolProblem(f"task {task['id']} was queued without copy_results, so what it "
+                          f"wrote is only on the filesystem of its machine")
+    folder = results.get("folder")
+    if results["state"] in job_results.GOES_ON or not folder:
+        if args.get("file"):
+            raise ToolProblem(f"nothing can be read yet: the results are {results['state']!r} "
+                              f"and the job is {task['status']}"
+                              if results["state"] in job_results.GOES_ON else
+                              f"task {task['id']} has no results here: "
+                              f"{job_results.summary(results)}")
+        return {"status": task["status"], "results": results}
+    if args.get("file"):
+        return await asyncio.to_thread(_text_of_a_result, folder, args["file"])
+    files, more = await asyncio.to_thread(_files_of_a_result, folder)
+    return {"status": task["status"], "results": results, "files": files,
+            **({"not_listed": more} if more else {}),
+            "next": "get_job_results with file: one of these shows its text"}
+
+
+def _files_of_a_result(folder: str) -> tuple[list[dict], int]:
+    """For a thread: (the first files with their size, how many more)."""
+    found = []
+    for at, folders, names in os.walk(folder):
+        folders.sort()
+        for name in sorted(names):
+            path = os.path.join(at, name)
+            with contextlib.suppress(OSError):      # deleted meanwhile
+                info = os.lstat(path)
+                if stat.S_ISREG(info.st_mode):
+                    found.append({"file": os.path.relpath(path, folder).replace(os.sep, "/"),
+                                  "bytes": info.st_size})
+    return found[:RESULTS_LISTED], max(0, len(found) - RESULTS_LISTED)
+
+
+def _text_of_a_result(folder: str, file: str) -> str:
+    """For a thread. Nothing outside of the folder of this job, also not through
+    a link in it."""
+    root = os.path.realpath(folder)
+    path = os.path.realpath(os.path.join(root, file))
+    name = display_name(file)
+    if os.path.commonpath([root, path]) != root or path == root:
+        raise ToolProblem(f"{name} is not one of the results of this job")
+    try:
+        with open(path, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ToolProblem(f"{name} is not a regular file")
+            data = handle.read(READ_CAP_BYTES + 1)
+    except (FileNotFoundError, NotADirectoryError):
+        raise ToolProblem(f"{name} is not one of the results of this job; without file they "
+                          f"are listed") from None
+    except IsADirectoryError:
+        raise ToolProblem(f"{name} is a folder; without file its files are listed") from None
+    except OSError as exc:
+        raise ToolProblem(f"{name} cannot be read: {exc.strerror}") from exc
+    if looks_binary(data):
+        raise ToolProblem(f"{name} looks binary; only text can be shown. It is on the user's "
+                          f"computer")
+    cut = len(data) > READ_CAP_BYTES
+    text = data[:READ_CAP_BYTES].decode("utf-8", errors="replace")
+    return (f"{name}{f', its first {describe_size(READ_CAP_BYTES)}' if cut else ''}:\n{text}"
+            if text else f"{name} is empty")
+
+
 async def _sync_outputs(ctx, args, principal):
     return await ctx.services.orchestrator.sync_ephemeral(args["instance_id"])
 
@@ -681,6 +766,7 @@ HANDLERS: dict[str, Handler] = {
     "run_job": _run_job,
     "get_job_status": _get_job_status,
     "get_job_logs": _get_job_logs,
+    "get_job_results": _get_job_results,
     "cancel_job": _cancel_job,
     "sync_outputs": _sync_outputs,
     "spend_summary": _spend_summary,

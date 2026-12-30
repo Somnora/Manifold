@@ -403,8 +403,10 @@ another name.
   `files: {}` says that the one on the filesystem is meant.
 
 `copy_results: true` copies what the job wrote to this computer when it has
-succeeded, into `~/Manifold/results` (`tasks.results_dir` in config.yaml). The agent
-cannot read that folder.
+succeeded, into `~/Manifold/results` (`tasks.results_dir` in config.yaml).
+`get_job_results` lists them for the agent, and shows the text of one with `file`.
+That works after the machine has ended, and only for jobs of the same person. So an
+agent can write a script, run it on a GPU, read the numbers and go on.
 
 ### Allowing a command for the session
 

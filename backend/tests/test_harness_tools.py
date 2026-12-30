@@ -167,7 +167,7 @@ def test_builtin_schemas_are_strict_and_byte_stable():
     assert ops["properties"]["op"]["enum"] == [
         "list_instances", "list_instance_types", "launch_gpu", "get_launch_status",
         "cancel_launch", "terminate_instance", "list_templates", "run_job",
-        "get_job_status", "get_job_logs", "cancel_job", "sync_outputs",
+        "get_job_status", "get_job_logs", "get_job_results", "cancel_job", "sync_outputs",
         "spend_summary", "list_models"]
     assert ops["properties"]["args"]["additionalProperties"] is False
 

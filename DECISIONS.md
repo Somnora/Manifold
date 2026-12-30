@@ -25236,3 +25236,18 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - **Dropped:** whole folders (an archive with the rules of `.gitignore`, for a second
   step); results into the session's folder (they arrive when the session may be long over,
   outside of its checkpoints); the same for Autopilot and the chat, which have no folder.
+
+## 2026-12-30 - Phase 500: a session reads what its job wrote
+
+- With Phase 499 a session's script reached the GPU, and `copy_results` brought the
+  results to this computer, into a folder that the session may not open. The agent that
+  wanted to look at `metrics.json` and go on had only the log.
+- `get_job_results` of `manifold_ops` lists the files that were copied, and shows the text
+  of one. It needs no approval: it reads, and only the folder of that one job, also not
+  through a link that lies in it. A long text is spilled to `@scratch` as every other.
+- **Only for whoever queued the job.** Logs are open to every operator; the results are
+  files on the computer of the person who runs Manifold.
+- **Dropped:** opening the folder of results to `read_file` (a second root for every check
+  of the jail); copying them into the session's folder (it would change files behind a
+  checkpoint's back; the agent can write what it wants to keep); reading from the
+  filesystem over a running machine (a machine of its own has ended by then).
