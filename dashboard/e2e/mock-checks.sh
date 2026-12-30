@@ -73,3 +73,6 @@ if [ ${#failed[@]} -gt 0 ]; then
 fi
 echo
 echo "all ${#checks[@]} passed"
+# Its data are of no use to anybody now; after a failure they stay, with the log.
+kill "$backend"; wait "$backend" 2>/dev/null
+rm -rf "$data"
