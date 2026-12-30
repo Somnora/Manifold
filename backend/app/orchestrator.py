@@ -5857,6 +5857,11 @@ class Orchestrator:
             "connection_state": conn.state.value if conn else "disconnected",
             "connection_error": conn.last_error if conn else "",
             "restart_asked_at": conn.restart_asked_at if conn else None,
+            # How far its launch is, None once that is over (Phase 568).
+            "starting": launch_progress(
+                launch, self.settings.launch.boot_timeout_seconds, utcnow(),
+                self.settings.launch.provisioning_timeout_seconds)["phase_detail"]
+            if launch and launch["status"] not in SETTLED_LAUNCH_STATUSES else None,
             # Why jobs may fail there although it runs (Phase 267).
             "setup_problem": (launch["error"] or None) if launch
                               and launch["status"] == "active" else None,

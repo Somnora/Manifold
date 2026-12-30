@@ -3739,8 +3739,7 @@ def create_app(
         from . import detached as det
         conn = orchestrator.connections.get(instance_id)
         if conn is None or conn.ssh_connection() is None:
-            raise HTTPException(
-                409, f"no connected instance {instance_id}")
+            raise HTTPException(409, orchestrator.no_connection(instance_id))
         dispatcher.touch_activity(instance_id)
         times = asked_again.times(instance_id, req.command)
         handle = det.new_handle()
@@ -4899,7 +4898,7 @@ def create_app(
 
     async def _lora_route(action: str, instance_id: str, req: LoraRequest):
         if instance_id not in orchestrator.connections:
-            raise HTTPException(404, f"no connected instance {instance_id}")
+            raise HTTPException(404, orchestrator.no_connection(instance_id))
         try:
             result = await gateway.lora(
                 action, instance_id, name=req.lora_name, path=req.lora_path,

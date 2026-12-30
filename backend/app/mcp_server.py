@@ -714,6 +714,32 @@ async def _call(
     return payload
 
 
+def _still_starting(instances: list[dict]) -> str | None:
+    """One real agent listed the instances eleven times and sent two commands
+    while its machine booted (Phase 568). An agent follows the answer that it
+    has just read, so the answer names the one call that waits."""
+    waits = [f"{i['name']} is still starting: wait_for_launch(launch_id=\"{i['launch_id']}\")"
+             for i in instances if i.get("starting") and i.get("launch_id")]
+    if not waits:
+        return None
+    return (f"{'; '.join(waits)} is ONE call that answers when the machine can be "
+            f"used. Asking this again and again does not.")
+
+
+async def _or_wait(answer: dict, instance_id: str | None) -> dict:
+    """`answer`, and with a refusal of a machine that is still starting, the
+    call that waits for it. None: the caller named no machine."""
+    if "error" not in answer or answer.get("unreachable"):
+        return answer
+    try:
+        resp = await _ask("GET", "/instances", wait_at_most=0.0, timeout=_in_time(5.0))
+        there = [i for i in resp.json()["instances"] if instance_id in (None, i["id"])]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return answer
+    hint = _still_starting(there)
+    return {**answer, "hint": hint} if hint else answer
+
+
 def _refusal(detail: Any) -> Any:
     """A refusal as a sentence. For arguments that a route does not take,
     FastAPI's `detail` is a list of {loc, msg, ...}."""
@@ -1087,7 +1113,10 @@ async def list_instances(note: str = "") -> dict:
     not mean that nothing bills.
 
     `turned_off`: shut down, not deleted: the disk still costs money."""
-    return await _call("list_instances", "GET", "/instances", note=note)
+    result = await _call("list_instances", "GET", "/instances", note=note)
+    if hint := _still_starting(result.get("instances") or []):
+        result["hint"] = hint
+    return result
 
 
 @mcp.tool()
@@ -1857,13 +1886,13 @@ async def run_command(instance_id: str, command: str, timeout: float = 45,
     hand-roll `nohup ... &` or `sleep` here. detached_status and
     stream_job_logs do the waiting."""
     timeout = max(1.0, min(float(timeout), 50.0))
-    return await _call(
+    return await _or_wait(await _call(
         "run_command", "POST", f"/instances/{instance_id}/run",
         note=note, args={"instance_id": instance_id, "command": command[:200]},
         body={"command": command, "timeout": timeout,
               "max_output_chars": max(200, min(int(max_output_chars), 65_536))},
         request_timeout=_in_time(timeout + 10.0),
-    )
+    ), instance_id)
 
 
 @mcp.tool()
@@ -1885,13 +1914,13 @@ async def run_detached(instance_id: str, command: str, purpose: str = "",
     detached_status(handle, wait_seconds=...); the full log is at
     ~/.manifold/detached/<handle>.log on the instance."""
     body = {"command": command, "note": purpose}
-    return await _call(
+    return await _or_wait(await _call(
         "run_detached", "POST", f"/instances/{instance_id}/run-detached",
         note=note,
         args={"instance_id": instance_id, "command": command[:200],
               "purpose": purpose},
         body=body,
-    )
+    ), instance_id)
 
 
 @mcp.tool()
@@ -2744,7 +2773,7 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
         return result
     picked = await _pick_place(instance_id, remote_path, "upload_file", note, args)
     if isinstance(picked, dict):
-        return picked
+        return await _or_wait(picked, instance_id)
     target, path = picked
     stored = _filesystem_of(target) is not None
     if remote_path.endswith("/"):
@@ -2796,7 +2825,7 @@ async def upload_file(local_path: str, remote_path: str = "inbox/",
             hint := _one_by_one.hint("upload_file", target,
                                      os.path.abspath(local_path))):
         result = {**result, "hint": hint}
-    return result
+    return await _or_wait(result, target)
 
 
 class _Kept:
@@ -3427,7 +3456,7 @@ async def download_file(remote_path: str, local_path: str,
         return await _stop_download(file_place, folder_place, args, note)
     picked = await _pick_place(instance_id, remote_path, "download_file", note, args)
     if isinstance(picked, dict):
-        return picked
+        return await _or_wait(picked, instance_id)
     target, path = picked
     tree = None
     try:
@@ -3453,7 +3482,7 @@ async def download_file(remote_path: str, local_path: str,
         result = {"error": f"cannot write {file_place}: {exc}"
                   if isinstance(exc, OSError) else str(exc)}
         await _audit("download_file", args, note, f"rejected: {result['error']}")
-        return result
+        return await _or_wait(result, target)
     await asyncio.wait({download.task}, timeout=_call_seconds() - FILE_MARGIN_SECONDS)
     if not download.task.done():
         await _audit("download_file", args, note,
@@ -3467,7 +3496,7 @@ async def download_file(remote_path: str, local_path: str,
     if "error" not in result and not isinstance(download, _FolderDownload) and (
             hint := _one_by_one.hint("download_file", target, remote_path)):
         result = {**result, "hint": hint}
-    return result
+    return await _or_wait(result, target)
 
 
 async def _stop_download(place: str, folder_place: str, args: dict,

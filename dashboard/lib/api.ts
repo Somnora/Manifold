@@ -459,6 +459,8 @@ export type Instance = {
   connection_error: string;
   // When its cloud was asked to restart it; null once it answers again.
   restart_asked_at: string | null;
+  // How far its launch is, null once that is over.
+  starting?: string | null;
   // It runs, but its setup did not finish: jobs may fail there.
   setup_problem: string | null;
   saving_files: boolean;
