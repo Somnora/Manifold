@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import re
 import threading
@@ -107,6 +108,11 @@ def _about_the_project(exc: BaseException, project: str) -> str | None:
         return (f"Google knows no project '{project}'. Take the ID of the project "
                 f"and not its name: both stand in the list at "
                 f"{console}/cloud-resource-manager")
+    if "networks/default" in text and "found" in lower:
+        return (f"The project '{project}' has no network called default, where "
+                f"Google puts a machine. Make one with that name, automatic subnets "
+                f"and the rule that allows SSH, or use another project: "
+                f"{console}/networking/networks/add?project={project}")
     if code != 403:
         return None
     if "billing" in lower and ("enable" in lower or "disabled" in lower):
@@ -124,6 +130,39 @@ def _about_the_project(exc: BaseException, project: str) -> str | None:
                 f"can give it the role Compute Admin at "
                 f"{console}/iam-admin/iam?project={project}")
     return None
+
+
+# From here Google's console opens SSH in the browser. Nobody else has it.
+_GOOGLES_OWN_DOOR = ipaddress.ip_network("35.235.240.0/20")
+
+
+def _somebody_gets_in(network) -> bool:
+    """Whether any rule of a network's firewall lets an address of the internet
+    reach port 22 of a new machine. `network`: Google's effective firewalls. When
+    in doubt yes: a rule of a firewall policy counts whomever it is for."""
+    def port_22(protocol: str, ports) -> bool:
+        ranges = [[int(end) for end in p.split("-")] for p in ports]
+        return protocol.lower() in ("all", "tcp", "6") and (
+            not ranges or any(r[0] <= 22 <= r[-1] for r in ranges))
+
+    def public(address: str) -> bool:
+        block = ipaddress.ip_network(address, strict=False)
+        return not block.is_private and block != _GOOGLES_OWN_DOOR
+
+    for rule in network.firewalls:
+        everywhere = not rule.source_ranges and not (
+            rule.source_tags or rule.source_service_accounts)
+        if (rule.direction == "INGRESS" and not rule.disabled
+                # A machine of ours has no tag and no service account.
+                and not rule.target_tags and not rule.target_service_accounts
+                and (everywhere or any(map(public, rule.source_ranges)))
+                and any(port_22(a.I_p_protocol, a.ports) for a in rule.allowed)):
+            return True
+    return any(
+        rule.direction == "INGRESS" and not rule.disabled
+        and rule.action != "deny" and rule.action != "goto_next"
+        and any(port_22(c.ip_protocol, c.ports) for c in rule.match.layer4_configs)
+        for policy in network.firewall_policys for rule in policy.rules)
 
 
 def _is_full(text: str) -> bool:
@@ -734,6 +773,32 @@ class RealGCPProvider(GCPProvider):
                 f"entry enable-oslogin out of the project's metadata at "
                 f"https://console.cloud.google.com/compute/metadata"
                 f"?project={self.project_id} or use another project.")
+
+    async def what_is_in_the_way(self) -> str | None:
+        """What a person has to change in this project before a machine there is
+        of use, or None. For the moment the project is chosen: a closed firewall
+        stops no launch, because a machine on a tailnet needs no open port."""
+        if closed := await self.no_way_in():
+            return closed
+
+        def ask():
+            return self._compute().NetworksClient().get_effective_firewalls(
+                project=self.project_id, network="default")
+
+        try:
+            if _somebody_gets_in(await self._read(ask)):
+                return None
+        except ProviderAuthRefused as exc:
+            return str(exc) if "network called default" in str(exc) else None
+        except (ProviderError, ValueError) as exc:
+            logger.info("the project's firewall is not known: %s", exc)
+            return None
+        return (f"The firewall of the project '{self.project_id}' lets nobody "
+                f"from the internet reach its machines over SSH, so Manifold could "
+                f"not log in. Add a rule for the network default that allows TCP "
+                f"port 22 from your address at https://console.cloud.google.com/"
+                f"networking/firewalls/add?project={self.project_id} (not needed "
+                f"for machines that join your Tailscale network).")
 
     # -- writes -------------------------------------------------------------------
 

@@ -143,6 +143,65 @@ async def test_a_project_whose_machines_would_not_let_us_in(cloud, google_says, 
     assert google_says.asked == []
 
 
+def rule(ports=("22",), **more):
+    return {"direction": "INGRESS", "sourceRanges": ["0.0.0.0/0"],
+            "allowed": [{"IPProtocol": "tcp", **({"ports": list(ports)} if ports else {})}],
+            **more}
+
+
+INSIDE = rule(["0-65535"], sourceRanges=["10.128.0.0/9"])     # default-allow-internal
+FIREWALL = "GET global/networks/default/getEffectiveFirewalls"
+
+
+def policy(action, *ports):
+    return {"rules": [{"direction": "INGRESS", "action": action, "match": {
+        "srcIpRanges": ["0.0.0.0/0"], "layer4Configs": [
+            {"ipProtocol": "tcp", "ports": list(ports)}]}}]}
+
+
+@pytest.mark.parametrize("said, opens", [
+    ({"firewalls": [INSIDE, rule()]}, True),
+    ({"firewalls": [rule(["20-25"], sourceRanges=["203.0.113.7/32", "10.0.0.0/8"])]}, False),
+    ({"firewalls": [rule(["20-25"], sourceRanges=["8.8.8.8/32"])]}, True),
+    ({"firewalls": [rule(())]}, True),
+    ({"firewalls": [rule(allowed=[{"IPProtocol": "all"}])]}, True),
+    ({"firewalls": [INSIDE]}, False),
+    ({"firewalls": [rule(["80", "443"]), rule(targetTags=["web"]), rule(disabled=True),
+                    rule(direction="EGRESS"), rule(sourceRanges=["35.235.240.0/20"])]}, False),
+    ({}, False),
+    ({"firewallPolicys": [policy("allow", "22")]}, True),
+    ({"firewallPolicys": [policy("deny", "22"), policy("goto_next", "22"),
+                          policy("allow", "443")]}, False)])
+async def test_a_closed_firewall_is_named_when_the_project_is_chosen(
+        cloud, google_says, said, opens):
+    google_says(FIREWALL, said)
+    problem = await cloud.what_is_in_the_way()
+    assert (problem is None) == opens
+    if problem:
+        assert "TCP port 22 from your address" in problem and "firewalls/add?project=p" in problem
+
+
+async def test_a_project_without_a_network(cloud, google_says):
+    where = "https://www.googleapis.com/compute/v1/projects/p/global/networks/default"
+    google_says(FIREWALL, no(404, "The resource 'projects/p/global/networks/default' "
+                                  "was not found"))
+    assert "has no network called default" in await cloud.what_is_in_the_way()
+    # A closed firewall stops no launch, and a project without a network says why.
+    google_says("POST instances", no(400, f"Invalid value for field 'resource."
+                                          f"networkInterfaces[0].network': '{where}'. The "
+                                          f"referenced network resource cannot be found."))
+    with pytest.raises(ProviderError, match="networks/add[?]project=p$"):
+        await launch(cloud)
+
+
+@pytest.mark.parametrize("answer", [
+    no(403, "Required 'compute.networks.getEffectiveFirewalls' permission for 'x'"),
+    no(503, "Backend Error"), {"firewalls": [rule(sourceRanges=["somewhere"])]}])
+async def test_a_firewall_that_cannot_be_read_is_not_called_closed(cloud, google_says, answer):
+    google_says(FIREWALL, answer)
+    assert await cloud.what_is_in_the_way() is None
+
+
 @pytest.mark.parametrize("answer", [no(503, "Backend Error"), BROKE, (200, b"<html>")])
 async def test_a_project_that_cannot_be_read_is_no_reason_against_a_launch(
         cloud, google_says, answer):

@@ -26040,3 +26040,21 @@ name on the machine for each person; too much for a project kept for GPUs.
 **Why:** Google's guest agent ignores the SSH keys in the metadata then. The
 machine would have started, cost money and never answered, and the message after
 forty minutes could not say why.
+
+## 2026-12-30 - Phase 547: a closed firewall is named when the project is chosen
+
+**Decided:** When a Google project is saved, Manifold also reads the firewall of
+its network `default`. When no rule lets any address of the internet reach port
+22 of a new machine, it says so, with the page where a rule is added. It stops no
+launch. A project without that network is named there and in the refusal of a
+launch.
+
+**Alternatives:** Refusing the launch as for OS Login: a machine that joins a
+tailnet needs no open port, and no rule here may depend on the connection mode.
+Adding the rule ourselves: the firewall is for every machine in the project, not
+only for ours. Checking whether this computer's address is among those let in: it
+would have to be asked of somebody on the internet first.
+
+**Why:** Both are what a company's project often looks like, and the machine would
+have cost money until Manifold gave up on it. Any doubt counts as open: a rule of
+a firewall policy, a range that is not understood, an answer that does not come.
