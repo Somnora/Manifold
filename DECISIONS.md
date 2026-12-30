@@ -25574,3 +25574,26 @@ stays chosen, as models (515) and machines (512) do.
 lost answer, but two watches for the same GPU can be meant. Hiding what could not be loaded:
 an absent policy card reads like "there is no policy".
 
+## 2026-12-30 - Phase 518: what a form shows after it was sent
+
+**Found by reading Settings, the chat, the dock and the panels of the Jobs page again:**
+- A box or a limit under Settings that could not be saved stayed as it was clicked when the
+  second question, what is saved then, failed as well. A spending limit stood there that did
+  not exist.
+- Eight forms empty their fields after saving, with what somebody had typed meanwhile. For
+  a model that is pulled from a machine that takes minutes.
+- The field of the chat was shut while an answer came, and lost the cursor each time.
+- The dock keeps the height it was dragged to. In a smaller window its own buttons were
+  outside, so nobody could make it smaller or hide it.
+- The models that can write a training config were asked for once, so one that was started
+  because the page said so did not appear. A list of Google volumes that failed was not asked
+  for again.
+
+**Decided:** Fields are read-only while they are being saved, as on the first page (460). The
+pulled model's name is emptied only when it is still the same one. After a failed save the
+state from before stands. The dock takes at most 80 percent of the window's height and 70
+percent of its width, the limits that dragging has.
+
+**Alternatives:** Asking "really?" when a terminal's tab is closed while something runs in
+it: worth doing, but the page does not know that today; the backend would have to look.
+

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api, ApiError, type Volume } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
 
@@ -32,13 +32,12 @@ function volumeState(v: Volume): string {
 }
 
 export function VolumesPanel() {
-  const [volumes, setVolumes] = useState<Volume[]>([]);
-  const [priceBasis, setPriceBasis] = useState("");
   // "could not read" is its own state, never an empty list: a disk bills
   // whether or not anyone could list it, so silence here must not read as
   // "you have none".
-  const [loadError, setLoadError] = useState("");
-  const [loaded, setLoaded] = useState(false);
+  const { data, error: loadError, refresh } = usePolling(() => api.volumes(), ONCE);
+  const volumes = data?.volumes ?? [];
+  const priceBasis = data?.price_basis ?? "";
   const [newName, setNewName] = useState("");
   const [pickedZone, setPickedZone] = useState("");
   // The zone list is the GCP catalog's own: a volume in a zone with no GPUs on
@@ -55,22 +54,6 @@ export function VolumesPanel() {
   const [deleteTyped, setDeleteTyped] = useState("");
   const [deleting, setDeleting] = useState(false);
 
-  function reload() {
-    api
-      .volumes()
-      .then((r) => {
-        setVolumes(r.volumes);
-        setPriceBasis(r.price_basis);
-        setLoadError("");
-      })
-      .catch((e) => setLoadError(e instanceof ApiError ? e.message : String(e)))
-      .finally(() => setLoaded(true));
-  }
-
-  useEffect(() => {
-    reload();
-  }, []);
-
   async function create(e: React.FormEvent) {
     e.preventDefault();
     const size = parseInt(newSize, 10);
@@ -84,7 +67,7 @@ export function VolumesPanel() {
         `Created ${v.name}: ${v.size_gb} GiB in ${v.zone}. It is billing from ` +
           `now, and it is formatted the first time a launch attaches it.`,
       );
-      reload();
+      refresh();
     } catch (err) {
       setNote(err instanceof ApiError ? err.message : String(err));
     } finally {
@@ -101,7 +84,7 @@ export function VolumesPanel() {
       setNote(`Deleted ${r.deleted} (${r.size_gb} GiB in ${r.zone}).`);
       setDeleteTarget(null);
       setDeleteTyped("");
-      reload();
+      refresh();
     } catch (err) {
       setNote(err instanceof ApiError ? err.message : String(err));
     } finally {
@@ -193,11 +176,11 @@ export function VolumesPanel() {
                 >
                   {/* Loading, empty, and unreadable are different facts and
                       only one of them is bad news. */}
-                  {!loaded
-                    ? "Loading volumes..."
-                    : loadError
-                      ? "The volumes could not be read, so you may have some."
-                      : "No data volumes yet."}
+                  {loadError
+                    ? "The volumes could not be read, so you may have some."
+                    : data
+                      ? "No data volumes yet."
+                      : "Loading volumes..."}
                 </td>
               </tr>
             )}
@@ -242,6 +225,7 @@ export function VolumesPanel() {
             className="mt-1 block rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
             placeholder="e.g. training-disk"
             value={newName}
+            readOnly={creating}
             onChange={(e) => setNewName(e.target.value)}
           />
         </label>
@@ -269,6 +253,7 @@ export function VolumesPanel() {
           Size (GiB)
           <input
             type="number"
+            required
             min={10}
             max={4096}
             className="mt-1 block w-24 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"

@@ -429,11 +429,11 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
   const made = async () => (await call("GET", "/principals")).body.principals;
   await page.getByLabel("Name of the token").fill("helper");
   await page.getByLabel("Hourly cap in USD").fill("1,50");
-  await page.getByRole("button", { name: "Mint token" }).click();
+  await page.getByRole("button", { name: "Make a token" }).click();
   await page.getByText("No token was made.").waitFor();
   ok((await made()).length === 0, "a cap that is none makes no token");
   await page.getByLabel("Hourly cap in USD").fill("1.50");
-  await page.getByRole("button", { name: "Mint token" }).click();
+  await page.getByRole("button", { name: "Make a token" }).click();
   await page.getByText("Token for 'helper'").waitFor();
   const [helper] = await made();
   ok(helper.max_hourly_spend_usd === 1.5, "and one that is makes one with it", JSON.stringify(helper));

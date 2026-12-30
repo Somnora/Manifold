@@ -332,6 +332,15 @@ async function trainingConfig() {
   const brain = page.locator('select:has(option[value="api:test"])');
   ok(await until(async () => await brain.count() === 1 && await brain.inputValue() === "api:test"),
      "they are asked for again, and the first is chosen");
+  await page.route((url) => url.pathname === "/brains", (route) => route.fulfill({ json: { brains: [
+    { ref: "api:paid", kind: "api", label: "Paid brain", model: "paid", ready: true }] } }));
+  await page.getByLabel("What should this model learn to do").fill("Tag film shots by their size");
+  await page.getByPlaceholder("kept-tags.jsonl").fill("tags.jsonl");
+  await page.clock.fastForward(11000);
+  ok(await until(() => page.locator('option[value="api:paid"]').count())
+     && await brain.inputValue() === "api:test"
+     && await page.getByRole("button", { name: "Draft config" }).isDisabled(),
+     "when it stops, no other one takes its place");
   await page.close();
 }
 
@@ -461,6 +470,21 @@ async function oneLaunch() {
   measured.open();
   await page.clock.fastForward(11000);
   ok(await says(page, "It was busy."), "and is asked again");
+  await page.close();
+}
+
+// A box showed what somebody had chosen, although it was not saved.
+async function notSaved() {
+  const page = await newPage();
+  await visit(page, `${BASE}/settings?tab=limits`, "/preferences");
+  const box = page.getByLabel(/^starts a GPU machine/);
+  await box.waitFor();
+  const before = await box.isChecked();
+  await refuse(page, "/preferences", { method: "PUT", detail: "The disk is full." });
+  await refuse(page, "/preferences");
+  await box.click();
+  ok(await says(page, "The disk is full.") && await until(async () => await box.isChecked() === before),
+     "a choice that was not saved is not shown as one");
   await page.close();
 }
 
@@ -600,7 +624,7 @@ async function auditTrail() {
   await page.close();
 }
 
-const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch];
+const checks = [auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

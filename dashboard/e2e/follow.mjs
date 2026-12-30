@@ -153,6 +153,11 @@ const newPage = async () => {
   const box = answer.locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
   ok(await until(async () => (await answer.innerText()).includes("Line 60."), 8000)
      && await until(() => atEnd(box), 1000), "the chat follows the answer");
+  // The field was shut while the answer came, and somebody had to click into it again.
+  await page.keyboard.type("And then?");
+  await page.keyboard.press("Enter");
+  ok(await field.inputValue() === "And then?",
+     "the next question can be written meanwhile, and waits");
   ok(await page.getByText("test-model needs reasoning_parser=qwen3").isVisible(),
      "and says what the model's server lacks");
   // At the dock's usual size. The chat was higher than the dock, so the answer
@@ -175,6 +180,15 @@ const newPage = async () => {
   const cut = page.getByText(/reached its token limit/);
   ok(await until(async () => (await cut.count()) === 1, 3000)
      && await until(() => atEnd(box), 1000), "an answer that was cut off says so");
+
+  // Dragged high in a large window, its own buttons were outside of a smaller one.
+  await page.evaluate(() => sessionStorage.setItem("manifold-dock", JSON.stringify({
+    ...JSON.parse(sessionStorage.getItem("manifold-dock")), height: 900 })));
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const hide = page.getByRole("button", { name: "Hide", exact: true });
+  await hide.waitFor();
+  ok((await hide.boundingBox()).y > 0, "a terminal is never higher than the window");
 }
 
 await browser.close();

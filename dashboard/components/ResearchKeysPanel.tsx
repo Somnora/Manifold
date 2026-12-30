@@ -142,6 +142,7 @@ export function ResearchKeysPanel() {
             className="w-44 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
             placeholder="name (congress_gov)"
             value={name}
+            readOnly={busy}
             onChange={(e) => setName(e.target.value)}
             pattern="[a-z][a-z0-9_]{0,62}"
             title="lowercase snake_case, 1-63 chars, starting with a letter"
@@ -153,6 +154,7 @@ export function ResearchKeysPanel() {
             className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
             placeholder="paste the key value"
             value={value}
+            readOnly={busy}
             onChange={(e) => setValue(e.target.value)}
             autoComplete="off"
             required
@@ -163,6 +165,7 @@ export function ResearchKeysPanel() {
             className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
             placeholder="note: what is this key for? (optional)"
             value={note}
+            readOnly={busy}
             onChange={(e) => setNote(e.target.value)}
             maxLength={200}
             autoComplete="off"

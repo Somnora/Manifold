@@ -34,7 +34,7 @@ export function DistillConfigPanel({
   ) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [pickedBrain, setPickedBrain] = useState("");
+  const [picked, setPicked] = useState<{ ref: string; label: string } | null>(null);
   const [spec, setSpec] = useState("");
   const [dataset, setDataset] = useState("");
   const [data, setData] = useState<Picked>();
@@ -54,21 +54,24 @@ export function DistillConfigPanel({
   // student field offers exactly those ids: a free-text student that is not
   // on the shelf is a guaranteed 422, and finding that out after a
   // multi-minute brain call is a bad way to learn the rule.
-  const { data: offer, error: offerError } = usePolling(
-    async () => {
-      if (!open) return null;
-      const [brains, presets] = await Promise.all([
-        api.brains(),
-        api.studentPresets(),
-      ]);
-      return { brains, presets };
-    },
+  // The models are asked for again: one that is started now appears here.
+  const shown = open ? "open" : "closed";
+  const { data: presets, error: presetsError } = usePolling(
+    async () => (open ? api.studentPresets() : null),
     ONCE,
-    open ? "open" : "closed",
+    shown,
   );
-  const chosen =
-    offer?.brains.find((b) => b.ref === pickedBrain) ?? offer?.brains[0];
-  const brain = chosen?.ref ?? "";
+  const { data: brains, error: brainsError } = usePolling(
+    async () => (open ? api.brains() : null),
+    10_000,
+    shown,
+  );
+  const offer = brains && presets ? { brains, presets } : null;
+  const offerError = brainsError || presetsError;
+  // The first is proposed, and stays (Phase 515): the next can be a paid API.
+  if (!picked && offer?.brains[0]) setPicked(offer.brains[0]);
+  const brain = picked?.ref ?? "";
+  const gone = !!offer && !!picked && !offer.brains.some((b) => b.ref === brain);
 
   // navigator.clipboard is undefined on a page served over plain HTTP from
   // anything but localhost, so this throws rather than rejecting: catch it
@@ -176,7 +179,7 @@ export function DistillConfigPanel({
                 ? `The models could not be loaded: ${offerError}`
                 : "Looking for models..."}
             </p>
-          ) : offer.brains.length === 0 ? (
+          ) : offer.brains.length === 0 && !picked ? (
             <p className="rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-500">
               No model available to write it. It can be one served on a
               running machine (queue{" "}
@@ -195,8 +198,13 @@ export function DistillConfigPanel({
                 <select
                   className="mt-1 block w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
                   value={brain}
-                  onChange={(e) => setPickedBrain(e.target.value)}
+                  onChange={(e) =>
+                    setPicked(offer.brains.find((b) => b.ref === e.target.value) ?? picked)
+                  }
                 >
+                  {gone && (
+                    <option value={brain}>{picked.label} · not available now</option>
+                  )}
                   {offer.brains.map((b) => (
                     <option key={b.ref} value={b.ref}>
                       {b.label}
@@ -270,12 +278,12 @@ export function DistillConfigPanel({
                 <button
                   onClick={draft}
                   disabled={
-                    busy || spec.trim().length < 10 || !brain || !dataset.trim()
+                    busy || spec.trim().length < 10 || !brain || gone || !dataset.trim()
                   }
                   className="shrink-0 rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
                 >
                   {busy
-                    ? `Asking ${chosen?.label ?? "the model"}...`
+                    ? `Asking ${picked?.label ?? "the model"}...`
                     : "Draft config"}
                 </button>
               </div>

@@ -101,7 +101,8 @@ function Library({
   const pull = () =>
     act("pull", async () => {
       const r = await api.pullModel(source.id, pullName.trim());
-      setPullName("");
+      // It took minutes, and the next name can stand there by now.
+      setPullName((now) => (now === pullName ? "" : now));
       return (
         `Pulled ${r.name} (${formatBytes(r.bytes)}) to your library.` +
         (r.earlier_kept_as

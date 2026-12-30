@@ -162,8 +162,10 @@ export function PolicySettings({ part }: { part: "limits" | "notifications" }) {
       setTimeout(() => setSaved(false), 1500);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
+      // Nobody can say what is saved when that is not answered either: then what
+      // was there before stands, and not a limit that was never saved.
       const fresh = await api.preferences().catch(() => null);
-      if (fresh) setPrefs(fresh.preferences);
+      setPrefs(fresh?.preferences ?? prefs);
     }
   }
 

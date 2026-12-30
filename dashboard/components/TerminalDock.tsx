@@ -388,7 +388,11 @@ export function TerminalDockProvider({
                 : "bottom-0 right-0 flex-row border-l border-zinc-300 shadow-[-8px_0_30px_rgba(0,0,0,0.35)]"
             } ${open ? "" : "hidden"}`}
             style={
-              bottom ? { height } : { width, top: HEADER_PX }
+              // It was dragged in a larger window, maybe: then its own buttons
+              // were outside of this one.
+              bottom
+                ? { height, maxHeight: "80vh" }
+                : { width, maxWidth: "70vw", top: HEADER_PX }
             }
           >
             {/* Resize handle on the inner edge. */}

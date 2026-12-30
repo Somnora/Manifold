@@ -438,7 +438,6 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
           placeholder={`Message ${model.model_id}...`}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          disabled={streaming}
         />
         <button
           type="submit"

@@ -98,6 +98,7 @@ export function CloudKeyForm({
           className="min-w-0 flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
           placeholder={KEYS[cloud].hint}
           value={key}
+          readOnly={busy}
           onChange={(e) => setKey(e.target.value)}
           autoComplete="off"
         />
@@ -187,6 +188,7 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
           className={box}
           placeholder="Project ID (e.g. manifold-ai)"
           value={projectId}
+          readOnly={busy}
           onChange={(e) => setProjectId(e.target.value)}
           autoComplete="off"
         />
@@ -208,6 +210,7 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
             className={box}
             placeholder="Default zone (e.g. us-central1-a)"
             value={zone}
+            readOnly={busy}
             onChange={(e) => setZone(e.target.value)}
             autoComplete="off"
           />
@@ -216,6 +219,7 @@ export function GoogleForm({ onSaved }: { onSaved: Saved }) {
             className={box}
             placeholder="Path of its JSON file"
             value={credentialsPath}
+            readOnly={busy}
             onChange={(e) => setCredentialsPath(e.target.value)}
             autoComplete="off"
           />

@@ -195,6 +195,7 @@ export function ModelServersDialog({
                   aria-label="Name of the adapter"
                   placeholder="name, e.g. coder-lora"
                   value={loraName}
+                  readOnly={busy}
                   onChange={(e) => setLoraName(e.target.value)}
                   className={FIELD}
                 />
@@ -203,6 +204,7 @@ export function ModelServersDialog({
                   aria-label="Path of the adapter"
                   placeholder="/data/outputs/coder-lora"
                   value={loraPath}
+                  readOnly={busy}
                   onChange={(e) => setLoraPath(e.target.value)}
                   className={FIELD}
                 />
@@ -243,6 +245,7 @@ export function ModelServersDialog({
               aria-label="Model that it serves"
               placeholder="model that it serves"
               value={epModel}
+              readOnly={busy}
               onChange={(e) => setEpModel(e.target.value)}
               className={`col-span-2 ${FIELD}`}
             />

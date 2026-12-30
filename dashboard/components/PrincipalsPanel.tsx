@@ -106,6 +106,7 @@ export function PrincipalsPanel() {
           <div className="flex gap-2">
             <input
               value={name}
+              readOnly={busy}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. claude-mcp, night-job"
               aria-label="Name of the token"
@@ -123,6 +124,7 @@ export function PrincipalsPanel() {
             </select>
             <input
               value={ceiling}
+              readOnly={busy}
               onChange={(e) => setCeiling(e.target.value)}
               placeholder="$/hr cap"
               aria-label="Hourly cap in USD"
@@ -134,7 +136,7 @@ export function PrincipalsPanel() {
               disabled={busy || name.trim().length < 2}
               className="rounded border border-zinc-900 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
             >
-              {busy ? "Minting..." : "Mint token"}
+              {busy ? "Making it..." : "Make a token"}
             </button>
           </div>
           <p className="text-[11px] text-zinc-400">
@@ -203,7 +205,7 @@ export function PrincipalsPanel() {
                 </span>
               )}
               <span className="ml-auto text-[11px] text-zinc-400">
-                minted by {p.created_by}
+                made by {p.created_by}
               </span>
               {!p.revoked_at && (
                 <button

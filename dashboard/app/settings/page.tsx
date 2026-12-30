@@ -454,7 +454,7 @@ function GatewayAliasesCard() {
     setNotice("");
     try {
       await api.changeGatewayAliases({ aliases: { [name]: null } });
-      setNotice(`Removed alias "${name}".`);
+      setNotice(`Removed the name "${name}".`);
       refreshAliases();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -601,6 +601,7 @@ function GatewayAliasesCard() {
             <input
               type="text"
               value={aliasName}
+              readOnly={busy}
               onChange={(e) => setAliasName(e.target.value)}
               placeholder="coder"
               className="mt-1 block w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs font-normal"
@@ -611,6 +612,7 @@ function GatewayAliasesCard() {
             <input
               type="text"
               value={targetsRaw}
+              readOnly={busy}
               onChange={(e) => setTargetsRaw(e.target.value)}
               placeholder="Qwen/Qwen3-8B"
               className="mt-1 block w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs font-normal"
@@ -947,6 +949,7 @@ function S3KeysForm({ onSaved }: { onSaved: () => void }) {
           className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
           placeholder="access key id"
           value={accessKey}
+          readOnly={busy}
           onChange={(e) => setAccessKey(e.target.value)}
           autoComplete="off"
         />
@@ -956,6 +959,7 @@ function S3KeysForm({ onSaved }: { onSaved: () => void }) {
             className="flex-1 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
             placeholder="secret access key"
             value={secretKey}
+            readOnly={busy}
             onChange={(e) => setSecretKey(e.target.value)}
             autoComplete="off"
           />
