@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.brains import BrainRegistry
-from app.config import (Guardrails, LaunchPolicy, Settings, SSHSettings,
+from app.config import (STARTED_WITH, Guardrails, LaunchPolicy, Settings, SSHSettings,
                         TaskSettings)
 from app.connections import MockSSHConnection
 from app.db import Database
@@ -18,6 +18,11 @@ from app.main import create_app
 from app.notifications import NotificationCenter
 from app.orchestrator import Orchestrator
 from app.storage import MockStorage
+
+# What the Settings page saves in .env.
+KEYS = ("LAMBDA_API_KEY", "SHADEFORM_API_KEY", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
+        "GCP_PROJECT_ID", "GCP_DEFAULT_ZONE", "GOOGLE_APPLICATION_CREDENTIALS",
+        "HF_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY")
 
 
 def make_settings(tmp_path, **overrides) -> Settings:
@@ -82,6 +87,9 @@ def _programs_work_elsewhere(tmp_path_factory):
         ours.delenv("GOOGLE_APPLICATION_CREDENTIALS")
         ours.setenv("CLOUDSDK_CONFIG", str(tmp_path_factory.getbasetemp() / "no-google"))
         ours.setenv("NO_GCE_CHECK", "true")
+        # Nor are the keys that they exported in their terminal (Phase 524).
+        for name in KEYS:
+            ours.delitem(STARTED_WITH, name, raising=False)
         yield
 
 

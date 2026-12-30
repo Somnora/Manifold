@@ -65,7 +65,7 @@ from starlette.requests import ClientDisconnect
 from .safe_json import SafeJSONResponse
 from .sidecar_client import SidecarError, SidecarRefused
 
-from .config import (DATA_ROOT, STARTED_WITH, Settings, for_programs, load_settings,
+from .config import (DATA_ROOT, ENV_OR_GCP, STARTED_WITH, Settings, for_programs, load_settings,
                      opens_in)
 from .connections import (
     CommandTimeout,
@@ -2288,6 +2288,17 @@ def create_app(
                     422, f"{what} cannot be saved in .env exactly as written: "
                          f"it holds {problem}.")
 
+    def _must_count(values: dict[str, str]) -> None:
+        """Refuse to save what the next start would not read: .env never counts
+        more than what Manifold was started with, not even where that is empty.
+        Asked before a cloud is, so that nothing is half done (Phase 524)."""
+        for name, value in values.items():
+            if STARTED_WITH.get(name, value) != value:
+                raise HTTPException(
+                    409, f"Not saved. {name} is set in the environment that Manifold was "
+                         f"started in, and that counts before what is saved here. "
+                         f"Change it there.")
+
     def _save_env(updates: dict[str, str]) -> None:
         """update_env_file, with a refusal as a 422 that names the keys and
         never the values: a value is checked on its own line first
@@ -2326,6 +2337,7 @@ def create_app(
         # web page often brings a space, and a header value cannot end in
         # one (the HTTP library refuses it, quoting the header).
         api_key = req.api_key.strip()
+        _must_count({"LAMBDA_API_KEY": api_key})
         _require_header_safe_key(api_key, "Lambda")
         _require_one_line("The Lambda API key", api_key)
         candidate = lambda_client_factory(api_key)
@@ -2405,6 +2417,7 @@ def create_app(
         api_key = req.api_key.strip()
         if not api_key:
             raise HTTPException(422, "The Shadeform API key is empty.")
+        _must_count({"SHADEFORM_API_KEY": api_key})
         _require_header_safe_key(api_key, "Shadeform")
         _require_one_line("The Shadeform API key", api_key)
         factory = shadeform_provider_factory or RealShadeformProvider
@@ -2505,13 +2518,6 @@ def create_app(
             creds = str(checked)
             _require_one_line("A Google Cloud setting", creds)
         project = req.project_id.strip()
-        cloud = None if mock else orchestrator.providers.get_provider("gcp")
-        applied_live = hasattr(cloud, "use_project")
-        before = cloud.project_id if applied_live else ""
-        moves = before not in ("", project)
-        left = orchestrator.machines_left(
-            "gcp", f"the project {before}",
-            leave_running=req.leave_running) if moves else []
         # Only the keys actually provided are written. Writing an empty
         # GOOGLE_APPLICATION_CREDENTIALS would OVERRIDE working ADC with a
         # broken pointer - the SDK treats the variable's presence as an
@@ -2521,6 +2527,20 @@ def create_app(
             updates["GCP_DEFAULT_ZONE"] = req.default_zone.strip()
         if creds:
             updates["GOOGLE_APPLICATION_CREDENTIALS"] = creds
+        _must_count(updates)
+        for name, key in ENV_OR_GCP.items():
+            named = getattr(settings.gcp, key)
+            if key in settings.gcp_in_config and updates.get(name, named) != named:
+                raise HTTPException(
+                    409, f"Not saved. gcp.{key} in config.yaml counts before what is "
+                         f"saved here. Change it there, and start Manifold again.")
+        cloud = None if mock else orchestrator.providers.get_provider("gcp")
+        applied_live = hasattr(cloud, "use_project")
+        before = cloud.project_id if applied_live else ""
+        moves = before not in ("", project)
+        left = orchestrator.machines_left(
+            "gcp", f"the project {before}",
+            leave_running=req.leave_running) if moves else []
         _save_env(updates)
         zone = req.default_zone.strip() or settings.gcp.default_zone
         creds = creds or settings.gcp.credentials_file
@@ -2558,6 +2578,8 @@ def create_app(
         of each region first. Not saved only when Lambda turned them down
         and they open none; `note` says what came of it."""
         nonlocal settings
+        _must_count({"S3_ACCESS_KEY_ID": req.access_key_id,
+                     "S3_SECRET_ACCESS_KEY": req.secret_access_key})
         _require_one_line("An S3 key", req.access_key_id, req.secret_access_key)
         note = "no filesystem visible to try them on"
         opened: list[str] = []       # the regions where they opened one
@@ -2610,16 +2632,13 @@ def create_app(
         )
         return {"saved": True, "validated": bool(opened), "note": note}
 
-    def _model_service(name: str) -> model_keys.Service:
-        """The one whose key is called `name` and can be changed here."""
+    def _model_service(name: str, key: str) -> model_keys.Service:
+        """The one whose key is called `name` and can be changed to `key` here."""
         known = model_keys.services(settings.hub)
         if name not in known:
             raise HTTPException(404, f"'{name[:80]}' is not the key of a service with "
                                      f"models. There are: {', '.join(known)}.")
-        if STARTED_WITH.get(name):
-            raise HTTPException(
-                409, f"{name} is set in the environment that Manifold was started in, "
-                     f"and that counts before what is saved here. Change it there.")
+        _must_count({name: key})
         return known[name]
 
     def _use_model_key(name: str, key: str) -> None:
@@ -2636,7 +2655,8 @@ def create_app(
     async def set_model_key(req: ModelKeyRequest):
         """Try the key of Hugging Face or of a frontier API, save it to .env and
         use it from now on. It is never logged, audited or returned."""
-        service, key = _model_service(req.name), req.key.strip()
+        key = req.key.strip()
+        service = _model_service(req.name, key)
         _require_header_safe_key(key, service.title)
         _require_one_line(f"The {service.title} key", key)
         works, note = False, "In mock mode nobody was asked whether it works."
@@ -2655,7 +2675,7 @@ def create_app(
     @app.delete("/settings/model-key/{name}")
     async def remove_model_key(name: str):
         """Take the key out of .env and stop using it."""
-        _model_service(name)
+        _model_service(name, "")
         _use_model_key(name, "")
         db.record_audit(current_principal(), "settings_model_key",
                         f"{name} taken out of .env")

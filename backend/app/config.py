@@ -982,6 +982,9 @@ class Settings:
     config_ignored: tuple[str, ...] = ()
     # The same for .env. Names and line numbers, never a value.
     env_ignored: tuple[str, ...] = ()
+    # What config.yaml's gcp: names. It counts before .env, where the Settings
+    # page saves the same three (Phase 524).
+    gcp_in_config: tuple[str, ...] = ()
 
 
 def env_line_problem(text: str) -> bool:
@@ -1450,4 +1453,6 @@ def load_settings(
     if env_ignored:
         logger.warning("%s: not everything in it counts: %s", env_file,
                        "; ".join(env_ignored))
-    return replace(settings, config_ignored=ignored, env_ignored=env_ignored)
+    return replace(settings, config_ignored=ignored, env_ignored=env_ignored,
+                   gcp_in_config=tuple(key for key in ENV_OR_GCP.values()
+                                       if gcp.values.get(key) is not None))

@@ -25691,3 +25691,19 @@ All guides were read against the pages. A button, tab or part is named in bold r
 **Not done:** Looking for every bold or quoted text. Most of them are not buttons, and a list of
 exceptions would grow with each guide.
 
+## 2026-12-30 - Phase 524: a key that is saved counts after the next start as well
+
+`.env` never counts more than the environment that Manifold was started in, and `gcp:` in
+config.yaml counts before `.env`. The Settings page tried a new key, saved it and used it, and the
+next start went back to the old one without a word. For a cloud's key that is another account, with
+machines in it that nobody sees.
+
+The four routes for the clouds and the S3 keys now refuse such a key with a 409 that says where to
+change it, before any cloud is asked. The keys for models did so since Phase 449; both use
+`_must_count`. An exported name without a value counts too, because dotenv leaves it empty. The
+same value as there may be saved: whoever changes the zone sends the project along.
+
+**Alternatives:** Letting `.env` count more than the environment. `LAMBDA_API_KEY=... uv run ...`
+is the usual way to try another account once, and it would stop working. A line in the bell at
+every start when the two differ: whoever exports a key on purpose would be told every day.
+
