@@ -115,7 +115,14 @@ export default function JobsPage() {
   const connected = (instances ?? []).filter(
     (i: Instance) => i.connection_state === "connected",
   );
-  const [targetInstance, setTargetInstance] = useState("");
+  // The chosen one as it was then. It stays in the list when it is not connected any
+  // more: "first free machine" stood there, and this one was sent.
+  const [picked, setPicked] = useState<Instance | null>(null);
+  const targetInstance = picked?.id ?? "";
+  const pickedNow = instances?.find((i: Instance) => i.id === targetInstance);
+  const pickedIs = !picked || !instances || pickedNow?.connection_state === "connected"
+    ? "" : pickedNow ? "not connected" : "gone";
+  const machines = pickedIs ? [...connected, pickedNow ?? picked!] : connected;
   // This job may stop a server there that leaves it no GPU memory.
   const [stopServer, setStopServer] = useState(false);
 
@@ -145,6 +152,12 @@ export default function JobsPage() {
       (t.status === "queued" || t.status === "running") &&
       !serverTemplates.has(t.template),
   );
+  // One that was checked stays in the list when it is over, to be unchecked: the backend
+  // refuses a job that waits for one that has failed.
+  const runsAfter = [...new Set([...depCandidates.map((t) => t.id), ...dependsOn])]
+    .map((id) => ({ id, task: tasks?.find((t) => t.id === id) }));
+  const waitsForNothing = !!tasks && runsAfter.some(({ id, task }) =>
+    dependsOn.includes(id) && (!task || ["failed", "skipped"].includes(task.status)));
   function toggleDep(id: string) {
     setDependsOn((prev) =>
       prev.includes(id) ? prev.filter((d) => d !== id) : [...prev, id],
@@ -192,7 +205,7 @@ export default function JobsPage() {
     t?.runs_without_filesystem === false && i.has_filesystem === false;
   const nowhere = (t: Template | undefined) =>
     connected.length > 0 && connected.every((i) => noPlaceFor(t, i));
-  const target = connected.find((i) => i.id === targetInstance);
+  const target = machines.find((i) => i.id === targetInstance);
   const label = (t: Template) =>
     nowhere(t) ? `${jobTitle(t.name)} (needs a filesystem)` : jobTitle(t.name);
   function choose(name: string) {
@@ -217,8 +230,7 @@ export default function JobsPage() {
   const [fit, setFit] = useState<{ of: string; answer: ModelFit | null }>();
   const fitInstance = auto.enabled
     ? undefined
-    : (connected.find((i: Instance) => i.id === targetInstance) ??
-      connected[0]);
+    : (target ?? connected[0]);
   const fitInstanceType = auto.enabled
     ? auto.gpu_type
     : (fitInstance?.instance_type ?? "");
@@ -616,18 +628,19 @@ export default function JobsPage() {
                 {/* Manual jobs: which running instance takes this job. With
                     one instance this is informational; with several it is the
                     multi-GPU router. */}
-                {!auto.enabled && connected.length > 0 && (
+                {!auto.enabled && machines.length > 0 && (
                   <label className="block text-xs font-medium text-zinc-600">
                     Run on
                     <select
                       className="mt-1 w-full min-w-0 rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
                       value={targetInstance}
-                      onChange={(e) => setTargetInstance(e.target.value)}
+                      onChange={(e) =>
+                        setPicked(machines.find((i) => i.id === e.target.value) ?? null)}
                     >
                       <option value="">
                         first free machine ({connected.length} connected)
                       </option>
-                      {connected.map((i: Instance) => (
+                      {machines.map((i: Instance) => (
                         <option
                           key={i.id}
                           value={i.id}
@@ -636,10 +649,18 @@ export default function JobsPage() {
                           {i.name} · {i.gpu_description || i.instance_type} ·{" "}
                           {i.region}
                           {noPlaceFor(template, i) ? " · no filesystem" : ""}
+                          {pickedIs && i.id === targetInstance ? ` · ${pickedIs}` : ""}
                         </option>
                       ))}
                     </select>
                   </label>
+                )}
+                {!auto.enabled && picked && pickedIs && (
+                  <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    {pickedIs === "gone"
+                      ? `${picked.name} is gone. Choose another machine, or the first free one.`
+                      : `${picked.name} is not connected at the moment. The job waits until it is.`}
+                  </p>
                 )}
                 {!auto.enabled &&
                   (target ? noPlaceFor(template, target) : nowhere(template)) && (
@@ -658,7 +679,7 @@ export default function JobsPage() {
                     (or if it never does), "no machine is connected" is a
                     guess - and one that steers toward renting a SECOND GPU
                     while the first may be running fine. */}
-                {!auto.enabled && instances != null && connected.length === 0 && (
+                {!auto.enabled && !picked && instances != null && connected.length === 0 && (
                   <p className="rounded border border-zinc-200 bg-zinc-100 px-3 py-2 text-xs text-zinc-500">
                     No machine is connected: this job will wait in the queue
                     until one is (launch one on Machines)
@@ -699,7 +720,7 @@ export default function JobsPage() {
                     stays queued until every checked job succeeds, and settles
                     as "skipped" if one of them fails. A GPU that is
                     only for this job is not rented until the parents finish. */}
-                {depCandidates.length > 0 && (
+                {runsAfter.length > 0 && (
                   <div className="rounded border border-zinc-200 bg-zinc-50 p-3">
                     <p className="text-xs font-medium text-zinc-600">
                       Run after
@@ -711,23 +732,29 @@ export default function JobsPage() {
                         " The GPU is not rented until they finish."}
                     </p>
                     <div className="mt-2 space-y-1">
-                      {depCandidates.map((t) => (
+                      {runsAfter.map(({ id, task }) => (
                         <label
-                          key={t.id}
+                          key={id}
                           className="flex items-center gap-2 text-xs text-zinc-700"
                         >
                           <input
                             type="checkbox"
-                            checked={dependsOn.includes(t.id)}
-                            onChange={() => toggleDep(t.id)}
+                            checked={dependsOn.includes(id)}
+                            onChange={() => toggleDep(id)}
                             className="rounded border-zinc-300"
                           />
-                          <span className="font-medium">{jobTitle(t.template)}</span>
-                          <span className="font-mono text-zinc-400">{t.id}</span>
-                          <StatusBadge status={t.status} />
+                          {task && <span className="font-medium">{jobTitle(task.template)}</span>}
+                          <span className="font-mono text-zinc-400">{id}</span>
+                          <StatusBadge status={task?.status ?? "removed"} />
                         </label>
                       ))}
                     </div>
+                    {waitsForNothing && (
+                      <p className="mt-2 text-xs text-amber-800">
+                        A job that you checked has not succeeded, so this one would never
+                        run. Uncheck it.
+                      </p>
+                    )}
                   </div>
                 )}
                 <CopyResults

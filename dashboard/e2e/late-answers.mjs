@@ -794,6 +794,58 @@ async function stopTheServer() {
   await page.close();
 }
 
+// What was chosen can end while the form is filled in. It went out all the same, with "first
+// free machine" on the page, and the refusal named something that nobody could unselect.
+async function chosenAndGone() {
+  const page = await newPage();
+  const box = (state) => ({
+    id: "box-1", name: "box", status: "active", connection_state: state, region: "r1",
+    instance_type: "gpu_1x_a10", gpu_description: "A10", ip: null, hourly_rate_cents: 100,
+  });
+  const job = (id, status) => ({ id, status, template: "gpu-smoke", parameters: {},
+    created_at: "2026-12-30T00:00:00+00:00", instance_id: null, started_at: null,
+    finished_at: null, exit_code: null, error: null, output_paths: [], auto_manage: false,
+    deps: [], depends_on: [] });
+  let fleet = [box("connected")];
+  let jobs = [job("first", "running")];
+  const sent = [];
+  await page.route(`${BASE}/instances`, (route) =>
+    route.fulfill({ json: { clouds_not_answering: [], turned_off: [], instances: fleet } }));
+  await page.route(`${BASE}/tasks`, (route) => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: { tasks: jobs } });
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { task: { id: "t1", template: "gpu-smoke" } } });
+  });
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  await page.getByLabel("Template", { exact: true }).selectOption("gpu-smoke");
+  const runOn = page.locator("label", { hasText: /^Run on/ }).locator("select");
+  await runOn.selectOption("box-1");
+  const after = page.locator("label", { hasText: "first" }).getByRole("checkbox");
+  await after.check();
+
+  fleet = [box("reconnecting")];
+  await page.getByText("box is not connected at the moment. The job waits until it is.").waitFor();
+  ok(await runOn.inputValue() === "box-1", "a machine that lost its connection stays chosen");
+  fleet = [];
+  await page.getByText("box is gone. Choose another machine, or the first free one.").waitFor();
+  ok(await runOn.inputValue() === "box-1", "and one that has ended is named");
+  await runOn.selectOption("");
+  ok(await until(async () => (await page.getByText("No machine is connected").count()) === 1),
+     "the first free one can be chosen instead");
+
+  jobs = [job("first", "failed")];
+  await page.getByText("would never run. Uncheck it.").waitFor();
+  ok(await after.isChecked(), "a job to wait for stays in the list when it has failed");
+  await after.uncheck();
+  ok(await until(async () => (await page.getByText("Uncheck it.").count()) === 0),
+     "and can be unchecked");
+  await page.getByRole("button", { name: /^Queue/ }).click();
+  await until(() => sent.length === 1);
+  ok(sent[0] && !sent[0].target_instance_id && !sent[0].depends_on?.length,
+     "what the form shows is what is sent");
+  await page.close();
+}
+
 // Google asks more in some regions: the form shows the price of the chosen one.
 async function regionalPrice() {
   const page = await newPage();
@@ -889,7 +941,7 @@ async function launchedTwice() {
   await page.close();
 }
 
-const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, jobWithoutAFilesystem, launchForm, launchChoices, regionalPrice, stopTheServer, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, jobWithoutAFilesystem, launchForm, launchChoices, regionalPrice, stopTheServer, chosenAndGone, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();
