@@ -386,6 +386,18 @@ launches = [{ ...gone, provider: "gcp", status: "booting", error: null, phase: "
 await open();
 ok(await page.getByText("Booting on Google Cloud").waitFor({ timeout: 10000 }).then(() => true, () => false),
    "a machine that starts names its own cloud");
+// Its machine is there and answers, and its setup still runs. It stood on the
+// page twice, "active" above and "booting" below (Phase 531).
+const setup = "It answers. Its setup runs (the GPU driver and Docker): 3 min of at most 20 min";
+answer = { instances: [box], clouds_not_answering: [], turned_off: [] };
+launches = [{ ...gone, status: "booting", error: null, phase: "waiting_for_active",
+  phase_detail: setup, lambda_instance_id: box.id }];
+await open();
+await page.getByText(setup).waitFor({ timeout: 10000 });
+ok(await page.getByText(setup).count() === 1 && await page.getByText("setting up", { exact: true }).count() === 1
+   && await page.getByText("Pending launches").count() === 0,
+   "a machine that is set up is one card, which says how far it is");
+await shot("setting-up");
 await page.unroute(`${BASE}/launches`);
 await page.unroute(`${BASE}/watches`);
 answer = { instances: [box], clouds_not_answering: [], turned_off: [] };

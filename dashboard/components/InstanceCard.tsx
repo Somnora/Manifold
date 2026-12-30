@@ -7,6 +7,7 @@ import {
   type DetachedCommandRow,
   type DetachedCommandStatus,
   type Instance,
+  type Launch,
   type RescueReport,
   type HomeFiles,
   type UnpersistedFile,
@@ -17,6 +18,7 @@ import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShowFolder } from "@/components/ShowFolder";
+import { StartingUp } from "@/components/StartingUp";
 import { TelemetryChart } from "@/components/TelemetryChart";
 import { useTerminalDock } from "@/components/TerminalDock";
 import {
@@ -49,10 +51,13 @@ const SAVE: Record<Limit, (id: string, seconds: number | null) => Promise<unknow
 
 export function InstanceCard({
   instance,
+  starting,
   onChanged,
   onEnded,
 }: {
   instance: Instance;
+  // Its launch, while it is not ready to use yet.
+  starting?: Launch;
   onChanged: () => void;
   onEnded: (rescue: RescueReport | null) => void;
 }) {
@@ -297,7 +302,12 @@ export function InstanceCard({
                 </button>
               </>
             )}
-            <StatusBadge status={instance.status} />
+            {/* The cloud calls it active minutes before its setup is done. */}
+            {starting && instance.status === "active" ? (
+              <Badge label="setting up" tone="amber" pulse />
+            ) : (
+              <StatusBadge status={instance.status} />
+            )}
             {instance.as_of && (
               <span className="text-xs text-amber-700">
                 as of {formatDate(instance.as_of)}
@@ -308,7 +318,8 @@ export function InstanceCard({
             {instance.gpu_description || instance.instance_type} in{" "}
             {instance.region} at {formatMoney(instance.hourly_rate_usd)}/hr
           </p>
-          <ActivityLine instance={instance} />
+          <ActivityLine instance={instance} starting={!!starting} />
+          {starting && <StartingUp launch={starting} />}
         </div>
         {/* They go on in a second line where there is no room beside the name. */}
         <div className="flex flex-wrap items-center gap-2">

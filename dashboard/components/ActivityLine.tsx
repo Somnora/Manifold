@@ -30,13 +30,20 @@ const STATES: Record<string, StateStyle> = {
   unknown: { label: "cannot tell what it is doing", dot: "bg-zinc-400", text: "text-zinc-500" },
 };
 
-export function ActivityLine({ instance }: { instance: Instance }) {
+export function ActivityLine({
+  instance,
+  starting,
+}: {
+  instance: Instance;
+  // Then how far it is stands right below, in more words.
+  starting: boolean;
+}) {
   const { activity, purpose, created_by } = instance;
   const style = STATES[activity?.state ?? "unknown"] ?? STATES.unknown;
   const known = style !== STATES.unknown;
   return (
     <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-zinc-500">
-      {activity && (known || activity.age_seconds !== null) && (
+      {activity && !starting && (known || activity.age_seconds !== null) && (
         <span
           className={`flex items-center gap-1.5 ${style.text}`}
           title={activity.reason || undefined}

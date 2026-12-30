@@ -25800,3 +25800,16 @@ front of it.
 **Why:** Somebody who had skipped the guide saw a red box, "Lambda API: No
 Lambda API key configured", and a button "Try again" that could never help. It
 was found by walking through the app as a new user.
+
+## 2026-12-30 - Phase 531: a machine that starts is one card
+
+**Decided:** Once a launch has a machine that is on the page, the machine's
+card says how far it is (`StartingUp`), and "Pending launches" does not list it
+again. While the setup runs, the badge says "setting up", not "active".
+
+**Alternatives:** Hiding the machine until it is ready: it already costs money,
+and its card is where one ends it. Leaving "active" beside "booting": the word
+is the cloud's, and it comes minutes before Docker and the driver are there.
+
+**Why:** On a real launch the same machine stood on the first page twice for
+minutes, once green and "active", once amber and "booting", under two names.

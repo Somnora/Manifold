@@ -8,6 +8,7 @@ import { ONCE, usePolling } from "@/lib/usePolling";
 import { LaunchForm } from "@/components/LaunchForm";
 import { InstanceCard } from "@/components/InstanceCard";
 import { SilentClouds } from "@/components/SilentClouds";
+import { StartingUp } from "@/components/StartingUp";
 import { JustEnded, type Ended } from "@/components/JustEnded";
 import { TurnedOff } from "@/components/TurnedOff";
 import { StatusBadge } from "@/components/Badge";
@@ -20,7 +21,7 @@ import {
   SpendTotalLink,
 } from "@/components/SpendSummary";
 import { knownBurn } from "@/lib/fleet";
-import { cloudName, formatMoney } from "@/lib/format";
+import { formatMoney } from "@/lib/format";
 
 const IN_FLIGHT = ["launching", "retrying", "booting"];
 const RECENT_FAILURE_WINDOW_MS = 15 * 60 * 1000;
@@ -76,8 +77,13 @@ export default function InstancesPage() {
   // The cloud that was set up in the launch form: it stays chosen there.
   const [connected, setConnected] = useState<string>();
 
-  // Launches still working their way toward an instance card.
-  const inFlight = launches.filter((l) => IN_FLIGHT.includes(l.status));
+  // Launches still working their way toward an instance card. One whose machine
+  // is on the page already shows there how far it is, and not a second time.
+  const underWay = launches.filter((l) => IN_FLIGHT.includes(l.status));
+  const startOf = (id: string) => underWay.find((l) => l.lambda_instance_id === id);
+  const inFlight = underWay.filter(
+    (l) => !instances.some((i) => i.id === l.lambda_instance_id),
+  );
   // Recent failures stay visible until dismissed: never fail silently.
   // Recent when the list was read, which is every two seconds.
   const readAt = lastSuccess?.getTime() ?? 0;
@@ -209,6 +215,7 @@ export default function InstancesPage() {
               <InstanceCard
                 key={i.id}
                 instance={i}
+                starting={startOf(i.id)}
                 onChanged={refresh}
                 onEnded={(rescue) =>
                   setEnded((all) => [
@@ -275,11 +282,6 @@ export default function InstancesPage() {
   );
 }
 
-function mmss(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
-
 function PendingLaunchCard({
   launch,
   onChanged,
@@ -303,16 +305,6 @@ function PendingLaunchCard({
       setCancelling(false);
     }
   }
-  const booting =
-    launch.phase === "waiting_for_active" &&
-    launch.boot_elapsed_seconds != null &&
-    launch.boot_timeout_seconds != null;
-  const pct = booting
-    ? Math.min(
-        100,
-        (launch.boot_elapsed_seconds! / launch.boot_timeout_seconds!) * 100,
-      )
-    : 0;
   return (
     <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
       <div className="flex items-center justify-between">
@@ -337,33 +329,7 @@ function PendingLaunchCard({
           )}
         </div>
       </div>
-      {booting && (
-        <div className="mt-2">
-          <div className="flex items-center justify-between text-xs text-amber-800">
-            <span>Booting on {cloudName(launch.provider ?? LAMBDA_PROVIDER)}</span>
-            <span className="tabular-nums">
-              {mmss(launch.boot_elapsed_seconds!)} /{" "}
-              {mmss(launch.boot_timeout_seconds!)}
-            </span>
-          </div>
-          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-amber-200">
-            <div
-              className="h-full rounded-full bg-amber-500 transition-all"
-              style={{ width: `${pct}%` }}
-            />
-          </div>
-          <p className="mt-1 text-[11px] text-amber-700">
-            Large machines can take 15 to 40 minutes to start. You can leave
-            this page.
-          </p>
-        </div>
-      )}
-      {!booting && launch.phase_detail && (
-        <p className="mt-2 text-xs text-amber-800">{launch.phase_detail}</p>
-      )}
-      {launch.error && (
-        <p className="mt-2 text-xs text-amber-800">{launch.error}</p>
-      )}
+      <StartingUp launch={launch} />
       {refused && <p className="mt-2 text-xs text-red-700">{refused}</p>}
     </div>
   );
