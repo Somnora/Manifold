@@ -426,13 +426,13 @@ async function deployWizard() {
   const preview = page.getByTestId("compile-plan-btn");
   const plan = page.getByTestId("serving-plan-preview");
   const launch = page.getByRole("button", { name: "Launch and run it" });
+  const disks = await hold(page, (url) => url.pathname === "/filesystems");
   await model.fill("org/small-7b");
   await preview.click();
   await plan.waitFor();
   ok(await plan.getByText("$1.29/hr (running already)").count() === 1
      && await page.getByRole("button", { name: "Run it on this machine" }).count() === 1
      && await launch.count() === 0, "the wizard says that a machine is running already");
-  const disks = await hold(page, (url) => url.pathname === "/filesystems");
   await plan.getByText("Lambda AI · gpu_1x_h100_pcie").click();
   ok(await launch.isDisabled(), "nothing is launched while the filesystems are still loading");
   disks.open({ json: { filesystems: [{ id: "f", name: "home", region: "us-east-1",
@@ -814,7 +814,7 @@ async function chosenAndGone() {
     finished_at: null, exit_code: null, error: null, output_paths: [], auto_manage: false,
     deps: [], depends_on: [] });
   let fleet = [box("connected")];
-  let jobs = [job("first", "running")];
+  let jobs = [job("earlier-1", "running")];
   const sent = [];
   await page.route(`${BASE}/instances`, (route) =>
     route.fulfill({ json: { clouds_not_answering: [], turned_off: [], instances: fleet } }));
@@ -827,7 +827,7 @@ async function chosenAndGone() {
   await page.getByLabel("Template", { exact: true }).selectOption("gpu-smoke");
   const runOn = page.locator("label", { hasText: /^Run on/ }).locator("select");
   await runOn.selectOption("box-1");
-  const after = page.locator("label", { hasText: "first" }).getByRole("checkbox");
+  const after = page.locator("label", { hasText: "earlier-1" }).getByRole("checkbox");
   await after.check();
 
   fleet = [box("reconnecting")];
@@ -840,7 +840,7 @@ async function chosenAndGone() {
   ok(await until(async () => (await page.getByText("No machine is connected").count()) === 1),
      "the first free one can be chosen instead");
 
-  jobs = [job("first", "failed")];
+  jobs = [job("earlier-1", "failed")];
   await page.getByText("would never run. Uncheck it.").waitFor();
   ok(await after.isChecked(), "a job to wait for stays in the list when it has failed");
   await after.uncheck();
@@ -850,6 +850,62 @@ async function chosenAndGone() {
   await until(() => sent.length === 1);
   ok(sent[0] && !sent[0].target_instance_id && !sent[0].depends_on?.length,
      "what the form shows is what is sent");
+  await page.close();
+}
+
+// An agent's launch had limits that the lists of the card do not have. "None" stood
+// there, Save kept the three hours, and the other limit could not be changed at all.
+async function limitsOfAMachine() {
+  const page = await newPage();
+  const box = {
+    id: "box-1", name: "box", status: "active", connection_state: "connected", region: "r1",
+    instance_type: "gpu_1x_a10", gpu_description: "A10", ip: null, hourly_rate_cents: 100,
+    hourly_rate_usd: 1, provider: "lambda", filesystems: [], connection_mode: "direct-ssh",
+    launch_id: "l1", activity: null, idle: { idle_seconds: 0, timeout_seconds: 2700, keep_alive: false },
+    max_lifetime_seconds: 10800, ceiling_seconds_remaining: 9000, ceiling_deferred_by: null,
+    max_active_seconds: 5400, active_seconds_remaining: 4000,
+  };
+  await page.route(`${BASE}/instances`, (route) =>
+    route.fulfill({ json: { clouds_not_answering: [], turned_off: [], instances: [box] } }));
+  const sent = [];
+  let refuse = false;
+  await page.route(/\/instances\/box-1\/(idle-timeout|max-lifetime|max-active)$/, (route) => {
+    const [name] = route.request().url().split("/").slice(-1);
+    sent.push([name, ...Object.values(route.request().postDataJSON())]);
+    return refuse
+      ? route.fulfill({ status: 409, json: { detail: "Not changed: it would end at once." } })
+      : route.fulfill({ json: {} });
+  });
+  await page.setViewportSize({ width: 560, height: 900 });
+  await page.goto(BASE, { waitUntil: "domcontentloaded" });
+  const card = page.locator("div.rounded-xl", { has: page.getByRole("heading", { name: "box", exact: true }) });
+  await card.getByRole("button", { name: "Browse" }).waitFor();
+  const pressable = [];
+  for (const name of ["Terminal", "Chat", "Files", "Browse", "Terminate"])
+    pressable.push(await card.getByRole("button", { name, exact: true }).click({ trial: true, timeout: 3000 })
+      .then(() => "", () => name));
+  ok(!pressable.join(""), `in a narrow window every button of a machine can be pressed (${pressable.join(" ")})`);
+
+  const shown = [];
+  for (const what of ["the idle timeout", "the time limit", "the time limit from when it is ready"]) {
+    await card.getByRole("button", { name: `Change ${what}`, exact: true }).click();
+    shown.push(await card.locator("form select").evaluate((s) => s.options[s.selectedIndex].text));
+    await card.locator("form").getByRole("button", { name: "Cancel" }).click();
+  }
+  ok(String(shown) === "45m,3 hours,1h 30m", `what is set is what the list shows (${shown})`);
+
+  await card.getByRole("button", { name: "Change the time limit from when it is ready", exact: true }).click();
+  await card.locator("form select").selectOption("");
+  await card.locator("form").getByRole("button", { name: "Save" }).click();
+  await until(async () => (await card.locator("form").count()) === 0);
+  refuse = true;
+  await card.getByRole("button", { name: "Change the time limit", exact: true }).click();
+  await card.locator("form select").selectOption("7200");
+  await card.locator("form").getByRole("button", { name: "Save" }).click();
+  await card.getByText("Not changed: it would end at once.").waitFor();
+  ok(JSON.stringify(sent) === JSON.stringify([["max-active", null], ["max-lifetime", 7200]]),
+     `each limit is changed by itself (${JSON.stringify(sent)})`);
+  ok(await card.locator("form select").inputValue() === "7200", "and after a refusal the form stays open");
   await page.close();
 }
 
@@ -948,7 +1004,7 @@ async function launchedTwice() {
   await page.close();
 }
 
-const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, jobWithoutAFilesystem, launchForm, launchChoices, regionalPrice, stopTheServer, chosenAndGone, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
+const checks = [launchedTwice, presetOfAModel, deployWizard, deployedModel, modelOnAVolume, codeFromTheRepo, jobOnItsOwnMachine, jobWithoutAFilesystem, launchForm, launchChoices, regionalPrice, stopTheServer, chosenAndGone, limitsOfAMachine, capacityWatch, silentGoogle, hardwareGuide, storageFiles, modelFit, jobPreview];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

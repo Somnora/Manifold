@@ -1502,6 +1502,13 @@ export const api = {
       body: JSON.stringify({ max_lifetime_seconds: maxLifetimeSeconds }),
     }),
 
+  // The limit that counts from when it was ready.
+  setMaxActive: (instanceId: string, maxActiveSeconds: number | null) =>
+    request<{ max_active_seconds: number | null }>(`/instances/${instanceId}/max-active`, {
+      method: "POST",
+      body: JSON.stringify({ max_active_seconds: maxActiveSeconds }),
+    }),
+
   templates: () =>
     request<{
       templates: Template[];

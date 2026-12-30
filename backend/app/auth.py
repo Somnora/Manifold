@@ -235,6 +235,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/instances"): "operator",
     ("POST", "/instances/{instance_id}/idle-timeout"): "operator",
     ("POST", "/instances/{instance_id}/max-lifetime"): "operator",
+    ("POST", "/instances/{instance_id}/max-active"): "operator",
     ("POST", "/instances/{instance_id}/keep-alive"): "operator",
     ("POST", "/instances/{instance_id}/name"): "operator",
     ("DELETE", "/instances/{instance_id}"): "operator",

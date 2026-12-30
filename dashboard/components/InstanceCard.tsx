@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   api,
   ApiError,
@@ -19,6 +19,12 @@ import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShowFolder } from "@/components/ShowFolder";
 import { TelemetryChart } from "@/components/TelemetryChart";
 import { useTerminalDock } from "@/components/TerminalDock";
+import {
+  ACTIVE_TIMES,
+  ChangeTime,
+  IDLE_TIMES,
+  LIFETIMES,
+} from "@/components/TimeSelect";
 import { ask } from "@/components/Ask";
 import { endAnyway } from "@/lib/endAnyway";
 import {
@@ -34,6 +40,13 @@ import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
 import { Terminal, MessageSquare, FileClock, FolderTree } from "lucide-react";
 
+type Limit = "idle" | "lifetime" | "active";
+const SAVE: Record<Limit, (id: string, seconds: number | null) => Promise<unknown>> = {
+  idle: api.setIdleTimeout,
+  lifetime: api.setMaxLifetime,
+  active: api.setMaxActive,
+};
+
 export function InstanceCard({
   instance,
   onChanged,
@@ -44,41 +57,13 @@ export function InstanceCard({
   onEnded: (rescue: RescueReport | null) => void;
 }) {
   const [confirming, setConfirming] = useState(false);
-  // When the dock (or a narrow window) squeezes the card, the action row
-  // used to push its buttons off the page. Below the needed width the dock
-  // buttons collapse into a ">>" menu; Terminate always stays visible.
-  // Hysteresis: remember the width the full row NEEDED when it overflowed,
-  // and only expand again once that much room is back (no flicker).
-  const actionsRef = useRef<HTMLDivElement>(null);
-  const neededWidth = useRef(0);
-  const [collapsed, setCollapsed] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
-  useEffect(() => {
-    const row = actionsRef.current;
-    if (!row) return;
-    const check = () => {
-      if (!collapsed && row.scrollWidth > row.clientWidth + 1) {
-        neededWidth.current = row.scrollWidth;
-        setCollapsed(true);
-      } else if (collapsed && row.clientWidth >= neededWidth.current) {
-        setCollapsed(false);
-        setMenuOpen(false);
-      }
-    };
-    check();
-    const obs = new ResizeObserver(check);
-    obs.observe(row);
-    return () => obs.disconnect();
-  }, [collapsed]);
   // Terminal / Chat / Files / Browse all open in the DOCK (snappable bottom
   // or right, tabs or split) instead of unrolling inside this card.
   const { dockInstance, dockPanel } = useTerminalDock();
   const [renaming, setRenaming] = useState(false);
   const [newName, setNewName] = useState("");
-  const [editingTimeout, setEditingTimeout] = useState(false);
-  const [newTimeout, setNewTimeout] = useState("");
-  const [editingCeiling, setEditingCeiling] = useState(false);
-  const [newCeiling, setNewCeiling] = useState("");
+  // Which limit is being changed, and to what.
+  const [changing, setChanging] = useState<{ limit: Limit; to: string } | null>(null);
   const [busy, setBusy] = useState<"" | "terminating" | "rescuing" | "restarting">("");
   // Set when termination was REFUSED: the rescue ran and some file still
   // could not be saved. `blockedRescue` says what it did manage to save.
@@ -182,6 +167,24 @@ export function InstanceCard({
     }
   }
 
+  // What a "Change" beside a limit needs.
+  const change = (limit: Limit, seconds: number | null) => ({
+    seconds,
+    open: changing?.limit === limit ? changing.to : null,
+    setOpen: (to: string | null) => setChanging(to === null ? null : { limit, to }),
+    save: async (to: number | null) => {
+      setError("");
+      try {
+        await SAVE[limit](instance.id, to);
+        setChanging(null);
+        onChanged();
+      } catch (err) {
+        // A limit that is too short, or over already, is refused with the reason.
+        setError(err instanceof ApiError ? err.message : String(err));
+      }
+    },
+  });
+
   async function toggleKeepAlive() {
     setError("");
     try {
@@ -232,7 +235,7 @@ export function InstanceCard({
       animate={{ opacity: 1, y: 0 }}
       className="rounded-xl border border-zinc-200/80 bg-white/80 backdrop-blur-md p-5 shadow-sm transition-all hover:shadow-md hover:border-zinc-300"
     >
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
             {renaming ? (
@@ -306,10 +309,8 @@ export function InstanceCard({
           </p>
           <ActivityLine instance={instance} />
         </div>
-        <div
-          ref={actionsRef}
-          className="flex items-center gap-2 overflow-hidden text-right"
-        >
+        {/* They go on in a second line where there is no room beside the name. */}
+        <div className="flex flex-wrap items-center gap-2">
           {everConnected &&
             (() => {
               const dockActions = [
@@ -318,50 +319,17 @@ export function InstanceCard({
                 [{ label: "Files", says: "What was written lately, and a place to upload to", icon: <FileClock className="w-3.5 h-3.5" /> }, () => dockPanel("files", instance.id, instance.name || instance.id)],
                 [{ label: "Browse", says: "Every folder on this machine: open, download, delete", icon: <FolderTree className="w-3.5 h-3.5" /> }, () => dockPanel("browse", instance.id, instance.name || instance.id)],
               ] as [{ label: string; says: string; icon: React.ReactNode }, () => void][];
-              if (!collapsed) {
-                return dockActions.map(([info, action]) => (
-                  <button
-                    key={info.label}
-                    onClick={action}
-                    title={info.says}
-                    className="flex items-center gap-1.5 rounded border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:border-zinc-400 transition-colors"
-                  >
-                    {info.icon}
-                    {info.label}
-                  </button>
-                ));
-              }
-              return (
-                <div className="relative">
-                  <button
-                    onClick={() => setMenuOpen((o) => !o)}
-                    aria-label="More actions"
-                    aria-expanded={menuOpen}
-                    title="More panels (not enough room to show every button)"
-                    className="rounded border border-zinc-300 px-2 py-1 font-mono text-xs font-medium text-zinc-700 hover:bg-zinc-50"
-                  >
-                    {">>"}
-                  </button>
-                  {menuOpen && (
-                    <div className="absolute right-0 z-30 mt-1 w-32 rounded border border-zinc-200 bg-white py-1 shadow-lg">
-                      {dockActions.map(([info, action]) => (
-                        <button
-                          key={info.label}
-                          title={info.says}
-                          onClick={() => {
-                            setMenuOpen(false);
-                            action();
-                          }}
-                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-700 hover:bg-zinc-50 transition-colors"
-                        >
-                          {info.icon}
-                          {info.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
+              return dockActions.map(([info, action]) => (
+                <button
+                  key={info.label}
+                  onClick={action}
+                  title={info.says}
+                  className="flex items-center gap-1.5 rounded border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:border-zinc-400 transition-colors"
+                >
+                  {info.icon}
+                  {info.label}
+                </button>
+              ));
             })()}
           {confirming ? (
             <div className="flex items-center gap-2">
@@ -484,48 +452,12 @@ export function InstanceCard({
                   )} left)`}
             </span>
           )}
-          {editingTimeout ? (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                try {
-                  await api.setIdleTimeout(instance.id, newTimeout ? parseInt(newTimeout, 10) : null);
-                  setEditingTimeout(false);
-                  onChanged();
-                } catch (err) {
-                  setError(err instanceof ApiError ? err.message : String(err));
-                }
-              }}
-              className="flex items-center gap-1.5"
-            >
-              <select
-                autoFocus
-                value={newTimeout}
-                onChange={(e) => setNewTimeout(e.target.value)}
-                className="rounded border border-zinc-300 bg-white px-2 py-0.5 text-xs"
-              >
-                <option value="">Default</option>
-                <option value="1800">30 min</option>
-                <option value="3600">1 hour</option>
-                <option value="7200">2 hours</option>
-                <option value="14400">4 hours</option>
-                <option value="28800">8 hours</option>
-              </select>
-              <button type="submit" className="rounded bg-zinc-900 px-2 py-0.5 text-xs text-white">Save</button>
-              <button type="button" onClick={() => setEditingTimeout(false)} className="text-zinc-500">Cancel</button>
-            </form>
-          ) : (
-            <button
-              onClick={() => {
-                setNewTimeout(instance.idle!.timeout_seconds.toString());
-                setEditingTimeout(true);
-              }}
-              className="text-zinc-400 hover:text-zinc-700"
-              aria-label="Change the idle timeout"
-            >
-              Change
-            </button>
-          )}
+          <ChangeTime
+            what="the idle timeout"
+            {...change("idle", instance.idle.timeout_seconds)}
+            times={IDLE_TIMES}
+            none="Default"
+          />
           <button
             onClick={toggleKeepAlive}
             className="rounded border border-zinc-300 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-50"
@@ -607,6 +539,14 @@ export function InstanceCard({
             {instance.idle?.keep_alive ? "" : "it is idle or "}you end it.
           </span>
         )}
+        {(instance.max_lifetime_seconds || !instance.max_active_seconds) && (
+          <ChangeTime
+            what="the time limit"
+            {...change("lifetime", instance.max_lifetime_seconds)}
+            times={LIFETIMES}
+            none="None"
+          />
+        )}
         {/* The ACTIVE-anchored ceiling (Phase 97): run time, boot excluded.
             Only rendered when set - and its countdown distinguishes "not
             active yet, no clock" from a real number. */}
@@ -628,57 +568,14 @@ export function InstanceCard({
             .
           </span>
         ) : null}
-        {editingCeiling ? (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              try {
-                await api.setMaxLifetime(
-                  instance.id,
-                  newCeiling ? parseInt(newCeiling, 10) : null,
-                );
-                setEditingCeiling(false);
-                onChanged();
-              } catch (err) {
-                // The backend REJECTS a value under its minimum rather than
-                // clamping it, and the message explains the boot budget.
-                setError(err instanceof ApiError ? err.message : String(err));
-              }
-            }}
-            className="flex items-center gap-1.5"
-          >
-            <select
-              autoFocus
-              value={newCeiling}
-              onChange={(e) => setNewCeiling(e.target.value)}
-              className="rounded border border-zinc-300 bg-white px-2 py-0.5 text-xs"
-            >
-              <option value="">None</option>
-              <option value="7200">2 hours</option>
-              <option value="14400">4 hours</option>
-              <option value="28800">8 hours</option>
-              <option value="86400">24 hours</option>
-              <option value="259200">3 days</option>
-            </select>
-            <button type="submit" className="rounded bg-zinc-900 px-2 py-0.5 text-xs text-white">Save</button>
-            <button type="button" onClick={() => setEditingCeiling(false)} className="text-zinc-500">Cancel</button>
-          </form>
-        ) : (
-          <button
-            onClick={() => {
-              setNewCeiling(
-                instance.max_lifetime_seconds
-                  ? String(Math.round(instance.max_lifetime_seconds))
-                  : "",
-              );
-              setEditingCeiling(true);
-            }}
-            className="text-zinc-400 hover:text-zinc-700"
-            aria-label="Change the time limit"
-          >
-            Change
-          </button>
-        )}
+        {instance.max_active_seconds ? (
+          <ChangeTime
+            what="the time limit from when it is ready"
+            {...change("active", instance.max_active_seconds)}
+            times={ACTIVE_TIMES}
+            none="None"
+          />
+        ) : null}
       </div>
 
       {everConnected && <TelemetryChart key={instance.id} instanceId={instance.id} />}

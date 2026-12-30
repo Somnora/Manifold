@@ -676,6 +676,17 @@ def idle_timeout_within_bounds(settings, value: float | None) -> float | None:
                min(value, settings.idle.timeout_max_seconds))
 
 
+def _seconds_since(stamp: str | None) -> float | None:
+    """None when it is not known: no guess on what ends a machine."""
+    try:
+        at = datetime.fromisoformat(str(stamp))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - at).total_seconds()
+
+
 def validate_max_lifetime(settings, value: float | None) -> float | None:
     """Check a requested ceiling, or raise LaunchRejected explaining why not.
 
@@ -1973,6 +1984,43 @@ class Orchestrator:
             return "admin"
         row = self.db.principal_by_name(created_by)
         return (row.get("role") or "operator") if row else None
+
+    def change_time_limit(self, instance_id: str, limit: str,
+                          seconds: float | None, *, actor: str) -> float | None:
+        """Set or clear a limit of a machine that runs: `max_lifetime`, from
+        its launch, or `max_active`, from when it was ready (Phase 516).
+
+        One that is over already is refused, as one that is too short for the
+        start is at a launch: whoever chose "2 hours" for a machine that has
+        run for five would see it end within the minute."""
+        launch = self.db.find_launch_by_instance(instance_id)
+        if not launch:
+            raise LaunchRejected(404, f"No launch found for instance {instance_id}")
+        if limit == "max_lifetime":
+            seconds = validate_max_lifetime(self.settings, seconds)
+            began, since = launch.get("launched_at"), "from its launch"
+            denial = (None if seconds is not None
+                      else self.policy.allows_no_lifetime(self._role_of(actor)))
+            if denial is not None:
+                self.db.record_audit(actor, "policy_denied",
+                                     f"{instance_id} without a max lifetime: {denial}")
+                raise LaunchRejected(403, f"Not changed: {denial}.")
+        else:
+            seconds = validate_max_active(self.settings, seconds)
+            began, since = launch.get("active_at"), "from when it was ready"
+        age = _seconds_since(began)
+        if seconds is not None and age is not None and age >= seconds:
+            raise LaunchRejected(
+                409, f"Not changed: this machine has run for {_span(age)}, so a "
+                     f"limit of {_span(seconds)} {since} would end it at once. "
+                     f"Terminate it if that is what you want.")
+        self.db.update_launch(launch["id"], **{f"{limit}_seconds": seconds})
+        self.db.record_audit(
+            actor, f"{limit}_update",
+            f"{instance_id} {limit.replace('_', ' ')} "
+            + (f"set to {seconds:.0f}s ({since})" if seconds is not None
+               else "removed; no ceiling"))
+        return seconds
 
     def wrong_processor(self, template, *, instance_id: str = "",
                         instance_type: str | None = None) -> str | None:

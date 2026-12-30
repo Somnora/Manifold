@@ -148,7 +148,6 @@ from .orchestrator import (
     launch_progress,
     idle_timeout_within_bounds,
     max_lifetime_bounds,
-    validate_max_lifetime,
 )
 from .preferences import (GATEABLE_ACTIONS, PreferenceStore,
                           wrong_preferences)
@@ -620,6 +619,10 @@ class IdleTimeoutRequest(RequestModel):
 
 class MaxLifetimeRequest(RequestModel):
     max_lifetime_seconds: float | None = None
+
+
+class MaxActiveRequest(RequestModel):
+    max_active_seconds: float | None = None
 
 
 class PrincipalRequest(RequestModel):
@@ -3381,17 +3384,17 @@ def create_app(
         bound the launch path applies — one definition, in the orchestrator,
         so the two write paths cannot drift apart and leave a hole.
         """
-        launch = db.find_launch_by_instance(instance_id)
-        if not launch:
-            raise HTTPException(404, f"No launch found for instance {instance_id}")
-        value = validate_max_lifetime(settings, req.max_lifetime_seconds)
-        db.update_launch(launch["id"], max_lifetime_seconds=value)
-        db.record_audit(
-            current_principal(), "max_lifetime_update",
-            f"{instance_id} max lifetime "
-            + (f"set to {value:.0f}s (from launch acceptance, boot included)"
-               if value is not None else "removed; no ceiling"))
-        return {"max_lifetime_seconds": value}
+        return {"max_lifetime_seconds": orchestrator.change_time_limit(
+            instance_id, "max_lifetime", req.max_lifetime_seconds,
+            actor=current_principal())}
+
+    @app.post("/instances/{instance_id}/max-active")
+    async def set_max_active(instance_id: str, req: MaxActiveRequest):
+        """Set (or clear) the limit that counts from when it was ready. An
+        agent's launch can have one, and nobody could change it (Phase 516)."""
+        return {"max_active_seconds": orchestrator.change_time_limit(
+            instance_id, "max_active", req.max_active_seconds,
+            actor=current_principal())}
 
     @app.get("/ssh-keys")
     async def list_ssh_keys():

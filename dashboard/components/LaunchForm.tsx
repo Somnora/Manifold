@@ -24,6 +24,12 @@ import { regionOfZone, volumeBlocker } from "@/lib/volumes";
 import { AddThisKey } from "@/components/AddThisKey";
 import { GoogleSignIn } from "@/components/GoogleSignIn";
 import { HardwareGuide } from "@/components/HardwareGuide";
+import {
+  ACTIVE_TIMES,
+  IDLE_TIMES,
+  LIFETIMES,
+  TimeSelect,
+} from "@/components/TimeSelect";
 
 // Guided order of operations, mirroring Lambda's own console:
 //   1. Pick a GPU — available types first, cheapest to priciest; the ones
@@ -911,54 +917,39 @@ export function LaunchForm({
           </label>
           <label className="block text-xs font-medium text-zinc-600">
             Idle timeout
-            <select
+            <TimeSelect
               className={`${field} mt-1`}
               value={idleTimeout}
-              onChange={(e) => setIdleTimeout(e.target.value)}
-            >
-              <option value="">Default</option>
-              <option value="1800">30 min</option>
-              <option value="3600">1 hour</option>
-              <option value="7200">2 hours</option>
-              <option value="14400">4 hours</option>
-              <option value="28800">8 hours</option>
-            </select>
+              onChange={setIdleTimeout}
+              times={IDLE_TIMES}
+              none="Default"
+            />
             <span className="mt-1 block text-[11px] font-normal text-zinc-400">
               Ends the machine when nothing used it for this long.
             </span>
           </label>
           <label className="block text-xs font-medium text-zinc-600">
             Time limit from the launch
-            <select
+            <TimeSelect
               className={`${field} mt-1`}
               value={maxLifetime}
-              onChange={(e) => setMaxLifetime(e.target.value)}
-            >
-              <option value="">None</option>
-              <option value="7200">2 hours</option>
-              <option value="14400">4 hours</option>
-              <option value="28800">8 hours</option>
-              <option value="86400">24 hours</option>
-              <option value="259200">3 days</option>
-            </select>
+              onChange={setMaxLifetime}
+              times={LIFETIMES}
+              none="None"
+            />
             <span className="mt-1 block text-[11px] font-normal text-zinc-400">
               Ends it also while it is in use. Starting counts, 5 to 40 minutes.
             </span>
           </label>
           <label className="block text-xs font-medium text-zinc-600">
             Time limit once it is ready
-            <select
+            <TimeSelect
               className={`${field} mt-1`}
               value={maxActive}
-              onChange={(e) => setMaxActive(e.target.value)}
-            >
-              <option value="">None</option>
-              <option value="3600">1 hour</option>
-              <option value="7200">2 hours</option>
-              <option value="14400">4 hours</option>
-              <option value="28800">8 hours</option>
-              <option value="86400">24 hours</option>
-            </select>
+              onChange={setMaxActive}
+              times={ACTIVE_TIMES}
+              none="None"
+            />
             <span className="mt-1 block text-[11px] font-normal text-zinc-400">
               The same, without the time it takes to start.
             </span>

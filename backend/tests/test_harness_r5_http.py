@@ -997,6 +997,7 @@ BASE_BODIES = {
                              "max_lifetime_seconds": 7200, "max_active_seconds": 7200},
     ("POST", "/instances/{instance_id}/idle-timeout"): {"idle_timeout_seconds": 1800},
     ("POST", "/instances/{instance_id}/max-lifetime"): {"max_lifetime_seconds": 7200},
+    ("POST", "/instances/{instance_id}/max-active"): {"max_active_seconds": 7200},
     ("POST", "/instances/{instance_id}/keep-alive"): {"enabled": True},
     ("POST", "/instances/{instance_id}/name"): {"name": "box"},
     ("POST", "/instances/{instance_id}/run"): {"command": "true", "timeout": 5},

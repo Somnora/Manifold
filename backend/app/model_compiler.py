@@ -2395,9 +2395,9 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         warnings.append(
             f"not deployable as planned: {best['instance_type']} was "
             f"picked from a weight size guessed from the model name, and "
-            f"Manifold does not launch a machine on that guess. Name the "
+            f"Manifold does not launch a machine on that guess. Choose the "
             f"machine yourself (instance_type) once the real size is "
-            f"checked, or deploy onto a connected instance")
+            f"checked, or run it on a machine that is connected already")
     if best is not None:
         # Said once more where it will be read: the chosen machine was not
         # checked against a quantized checkpoint's GPU requirement.

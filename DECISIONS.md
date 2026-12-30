@@ -25526,3 +25526,28 @@ another one is chosen or it is back. What is proposed stays once it is proposed
 **Alternatives:** Falling back to another free model. Which one would be right depends on
 the goal, and the person is there to say it.
 
+## 2026-12-30 - Phase 516: the limits of a machine that runs
+
+**Found on a machine's card:**
+- "Change" beside the time limit offered None, 2, 4, 8, 24 hours and 3 days. An agent can
+  set any limit. For one of 3 hours the list showed "None", and Save sent the 3 hours again:
+  the machine would have ended while the person believed that it had no limit. The idle
+  timeout showed "Default" in the same way.
+- The limit that counts from when a machine is ready could not be changed or removed by
+  anybody, and "Change" beside it changed the other one.
+- "2 hours" for a machine that had run for five ended it within the minute.
+- `require_max_lifetime` in policy.yaml was held against launches alone. A second call took
+  the limit away again.
+- The ">>" menu for narrow windows (2026-07-17) was cut off by its own row, so nothing in it
+  could be pressed, and it stayed after the window was wide again.
+
+**Decided:** The list always has what is set. `POST /instances/{id}/max-active` changes the
+second limit, and both go through `orchestrator.change_time_limit`, which refuses a limit
+that is over already and holds the policy for the role of whoever asks. The buttons of a card
+go on in a second line; the menu and its measuring are gone.
+
+**Alternatives:** Repairing the menu: it hides what a second line shows. Asking "really?"
+for a limit that is over: a launch refuses a limit that is too short as well, and Terminate
+is there. A tool for agents to change limits: they set them at the launch, and a limit is
+there to end what an agent forgot.
+

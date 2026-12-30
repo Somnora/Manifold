@@ -75,10 +75,7 @@ class Policy:
         pass, the rate cap is the smaller of the two, and the lifetime
         requirement is either's. An unknown/absent role (open mode,
         legacy actors) is bound by the global block alone."""
-        blocks = [("policy", self.launch)]
-        if role and role in self.roles:
-            blocks.append((f"policy for role '{role}'", self.roles[role]))
-        for label, rules in blocks:
+        for label, rules in self._blocks(role):
             if not _matches(instance_type, rules.allowed_instance_types):
                 return (
                     f"{label} does not allow instance type "
@@ -97,6 +94,22 @@ class Policy:
                 return (
                     f"{label} requires a max lifetime on every launch "
                     f"(set one, or launch from a job/template that does)")
+        return None
+
+    def _blocks(self, role: str | None) -> list[tuple[str, RuleSet]]:
+        blocks = [("policy", self.launch)]
+        if role and role in self.roles:
+            blocks.append((f"policy for role '{role}'", self.roles[role]))
+        return blocks
+
+    def allows_no_lifetime(self, role: str | None) -> str | None:
+        """None when a running machine may lose its max lifetime, else the
+        reason. The rule was held against launches alone, and one click
+        afterwards undid it (Phase 516)."""
+        for label, rules in self._blocks(role):
+            if rules.require_max_lifetime:
+                return (f"{label} requires a max lifetime on every machine: "
+                        f"set another one instead of none")
         return None
 
     def allows_remote_code(self, role: str | None) -> str | None:
