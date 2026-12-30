@@ -1,18 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { api } from "@/lib/api";
+import { api, type AuditEntry as Entry } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { Badge } from "@/components/Badge";
 import { formatDate } from "@/lib/format";
-
-type Entry = {
-  id: number;
-  at: string;
-  actor: string;
-  action: string;
-  detail: string;
-};
 
 // The backend says which entries belong to "agent" and "system" (db.py), so
 // that a filter goes through the whole log and not only through what is here.
@@ -23,7 +15,7 @@ const PAGE = 200;
 
 // A run of adjacent entries that share (actor, action) collapses into one row
 // with a count and a time range — so N honest backend restarts read as
-// "reconnect_on_startup ×N, 9:34–9:42" instead of N near-identical lines.
+// "connected again after the start ×N, 9:34–9:42" instead of N near-identical lines.
 type Group = { first: Entry; last: Entry; count: number; members: Entry[] };
 
 function groupConsecutive(entries: Entry[]): Group[] {
@@ -46,13 +38,23 @@ function groupConsecutive(entries: Entry[]): Group[] {
 export function AuditLog() {
   const [filter, setFilter] = useState<Filter>("all");
   const [limit, setLimit] = useState(PAGE);
+  // What is typed is asked for as soon as nobody types for a moment.
+  const [typed, setTyped] = useState("");
+  const [text, setText] = useState("");
+  useEffect(() => {
+    const later = setTimeout(() => {
+      setText(typed.trim());
+      setLimit(PAGE);
+    }, 300);
+    return () => clearTimeout(later);
+  }, [typed]);
   const { data, error, refresh } = usePolling(
     () =>
       api
-        .auditTrail(filter === "all" ? null : filter, limit)
+        .auditTrail(filter === "all" ? null : filter, limit, text)
         .then((r) => ({ ...r, limit })),
     3000,
-    filter,
+    `${filter} ${text}`,
   );
   useEffect(() => {
     if (limit > PAGE) refresh();
@@ -75,6 +77,15 @@ export function AuditLog() {
           cannot act outside this log: all tool calls flow through the same
           guarded backend as the dashboard.
         </p>
+        <input
+          type="search"
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          maxLength={200}
+          placeholder="Find a machine, a command, a file…"
+          aria-label="Find in the audit trail"
+          className="ml-auto w-64 rounded border border-zinc-300 bg-white px-2 py-1 text-xs"
+        />
         <div className="flex overflow-hidden rounded border border-zinc-300 text-xs">
           {tabs.map((t) => (
             <button
@@ -106,9 +117,9 @@ export function AuditLog() {
           <thead className="bg-zinc-50 text-left text-xs uppercase tracking-wide text-zinc-500">
             <tr>
               <th className="px-4 py-2 font-medium">When</th>
-              <th className="px-4 py-2 font-medium">Actor</th>
-              <th className="px-4 py-2 font-medium">Action</th>
-              <th className="px-4 py-2 font-medium">Detail</th>
+              <th className="px-4 py-2 font-medium">Who</th>
+              <th className="px-4 py-2 font-medium">What</th>
+              <th className="px-4 py-2 font-medium">Details</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100">
@@ -129,9 +140,11 @@ export function AuditLog() {
                     ? error
                       ? "The log could not be loaded."
                       : "Loading\u2026"
-                    : filter === "all"
-                      ? "Nothing has been done yet."
-                      : "No entries match this filter."}
+                    : text
+                      ? `Nothing in ${filter === "all" ? "the whole log" : "this part of the log"} has “${text}” in it.`
+                      : filter === "all"
+                        ? "Nothing has been done yet."
+                        : "No entries match this filter."}
                 </td>
               </tr>
             )}
@@ -141,7 +154,7 @@ export function AuditLog() {
 
       {data?.older && (
         <p className="flex items-center gap-3 text-sm text-zinc-500">
-          These are the newest {entries.length} entries.
+          These are the newest {entries.length} entries{text ? ` with “${text}”` : ""}.
           <button
             onClick={() => setLimit((n) => n + PAGE)}
             disabled={data.limit < limit}
@@ -167,10 +180,10 @@ function CollapsedRow({ group }: { group: Group }) {
           {start} – {end}
         </td>
         <td className="px-4 py-2">
-          <Badge label={group.first.actor} tone="zinc" />
+          <Badge label={group.first.who} tone="zinc" />
         </td>
-        <td className="whitespace-nowrap px-4 py-2 font-mono text-xs">
-          {group.first.action}
+        <td className="px-4 py-2 text-xs" title={group.first.action}>
+          {group.first.said}
           <span className="ml-1.5 rounded bg-zinc-200 px-1.5 py-0.5 font-sans text-[11px] font-medium text-zinc-600">
             ×{group.count}
           </span>
@@ -213,14 +226,17 @@ function AuditRow({ entry, nested }: { entry: Entry; nested?: boolean }) {
       </td>
       <td className="px-4 py-2">
         <Badge
-          label={entry.actor}
+          label={entry.who}
           tone={entry.actor === "mcp" ? "green" : "zinc"}
         />
       </td>
-      <td className="whitespace-nowrap px-4 py-2 font-mono text-xs">
-        {entry.action}
+      <td className="px-4 py-2 text-xs" title={entry.action}>
+        {entry.said}
       </td>
       <td className="px-4 py-2 text-xs text-zinc-600">
+        {entry.machines.length > 0 && (
+          <span className="mr-1.5 font-medium text-zinc-900">{entry.machines.join(", ")}</span>
+        )}
         {parsed ? (
           <div className="space-y-0.5">
             {parsed.note && (

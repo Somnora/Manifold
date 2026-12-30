@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import threading
 import uuid
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from . import audit_words
 from .machine_names import next_name
 from .redact import without_known_keys
 
@@ -2397,8 +2399,11 @@ class Database:
     }
 
     def list_audit(self, actor: str | None = None, limit: int = 200, *,
-                   kind: str | None = None, before: int | None = None) -> list[dict]:
-        """The newest rows first; `before` leaves out that row's id and all after it."""
+                   kind: str | None = None, before: int | None = None,
+                   text: str = "") -> list[dict]:
+        """The newest rows first; `before` leaves out that row's id and all after
+        it. `text` stands in the row, or in what the page shows for it: its
+        action in words, or the name of a machine whose id is in it."""
         where, values = ["1"], []
         if actor:
             where.append("actor = ?")
@@ -2408,10 +2413,42 @@ class Database:
         if before is not None:
             where.append("id < ?")
             values.append(before)
+        if text:
+            like = "%" + re.sub(r"([\\%_])", r"\\\1", text) + "%"
+            called = [machine for machine, name in self._machines_called().items()
+                      if text.lower() in name.lower()]
+            columns = ("detail", "actor", "action", "replace(action, '_', ' ')")
+            where.append("(" + " OR ".join(
+                [f"{column} LIKE ? ESCAPE '\\'" for column in columns]
+                + ["action IN (SELECT value FROM json_each(?))",
+                   "actor IN (SELECT value FROM json_each(?))",
+                   "EXISTS (SELECT 1 FROM json_each(?)"
+                   " WHERE instr(audit_log.detail, value))"]) + ")")
+            values += [like] * len(columns) + [json.dumps(found) for found in (
+                audit_words.meant(text, audit_words.ACTIONS),
+                audit_words.meant(text, audit_words.ACTORS), called)]
         rows = self._execute(
             f"SELECT * FROM audit_log WHERE {' AND '.join(where)} "
             f"ORDER BY id DESC LIMIT ?", (*values, limit)).fetchall()
         return [dict(r) for r in rows]
+
+    def _machines_called(self) -> dict[str, str]:
+        """Each machine that somebody or Manifold gave a name, also the ended."""
+        named = self._execute(
+            "SELECT lambda_instance_id AS id, name FROM launches"
+            " WHERE name IS NOT NULL AND lambda_instance_id IS NOT NULL").fetchall()
+        return {r["id"]: r["name"] for r in named} | self.instance_names()
+
+    def machines_in(self, texts: list[str]) -> list[list[str]]:
+        """What the machines are called whose ids stand in each of these texts.
+        At Google the id is the name; one like "training" may be just a word."""
+        ids = {r["id"] for r in self._execute(
+            "SELECT lambda_instance_id AS id FROM launches"
+            " WHERE lambda_instance_id IS NOT NULL").fetchall()} | set(self.instance_names())
+        found = [sorted(ids.intersection(re.findall(r"[\w-]*\d[\w-]*", text)), key=text.find)
+                 for text in texts]
+        called = {i: self.machine_name(i) for i in set().union(*found)}
+        return [[called[i] for i in row] for row in found]
 
     # -- tasks -----------------------------------------------------------------
 

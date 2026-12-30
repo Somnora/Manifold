@@ -673,14 +673,17 @@ async function auditTrail() {
   const page = await newPage();
   const asked = [];
   let refused = false;
-  const entry = (id) => ({ id, at: "2026-12-29T12:00:00+00:00", actor: "owner",
-    action: id % 2 ? "file_upload" : "instance_command", detail: `entry ${id} of the log` });
+  const entry = (id) => ({ id, at: "2026-12-29T12:00:00+00:00", actor: "owner", who: "owner",
+    action: id % 2 ? "file_upload" : "instance_command",
+    said: id % 2 ? "file upload" : "command on a machine",
+    detail: `entry ${id} of the log`, machines: id % 2 ? [] : ["a10-1"] });
   await page.route((url) => url.pathname === "/audit", (route) => {
     const ask = new URL(route.request().url()).searchParams;
     asked.push(ask.toString());
     if (refused) return route.fulfill({ status: 503, json: { detail: "No answer." } });
     const limit = Number(ask.get("limit"));
-    const all = Array.from({ length: ask.get("kind") ? 3 : 250 }, (_, n) => entry(250 - n));
+    const all = Array.from({ length: ask.get("text") === "nobody did this" ? 0
+      : ask.get("kind") ? 3 : 250 }, (_, n) => entry(250 - n));
     return route.fulfill({ json: { entries: all.slice(0, limit), older: all.length > limit } });
   });
   await visit(page, `${BASE}/history?tab=audit`, "/audit");
@@ -699,6 +702,17 @@ async function auditTrail() {
   await page.getByRole("button", { name: "System" }).click();
   ok(await until(() => asked.at(-1) === "limit=200&kind=system"),
      "a filter asks the whole log, not what is on the page");
+  ok(await page.getByRole("cell", { name: "command on a machine" }).count() === 2 &&
+     await page.getByRole("cell", { name: "a10-1 entry 250 of the log" }).count() === 1,
+     "an entry says in words what was done, and on which machine");
+  // Entries come and go every 3 seconds: what is typed is asked for once.
+  const before = asked.length;
+  await page.getByLabel("Find in the audit trail").pressSequentially("nobody did this", { delay: 20 });
+  await page.clock.fastForward(400);
+  ok(await says(page, "Nothing in this part of the log has “nobody did this” in it.") &&
+     asked.slice(before).filter((a) => a.includes("text=")).every((a) =>
+       a === "limit=200&kind=system&text=nobody+did+this"),
+     "a search goes through the whole log too, once somebody has typed");
   await page.close();
 }
 

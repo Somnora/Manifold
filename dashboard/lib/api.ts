@@ -535,6 +535,18 @@ export type ScriptState = {
   reason?: string;
 };
 
+export type AuditEntry = {
+  id: number;
+  at: string;
+  actor: string;
+  action: string;
+  detail: string;
+  // The same in words, and what the machines are called whose ids are in it.
+  who: string;
+  said: string;
+  machines: string[];
+};
+
 export type Launch = {
   id: string;
   provider?: string;
@@ -1963,17 +1975,10 @@ export const api = {
     ).then((r) => r.entries),
 
   // The newest `limit` entries of one kind, and whether there are older ones.
-  auditTrail: (kind: "agent" | "system" | null, limit: number) =>
-    request<{
-      entries: {
-        id: number;
-        at: string;
-        actor: string;
-        action: string;
-        detail: string;
-      }[];
-      older: boolean;
-    }>(`/audit?limit=${limit}${kind ? `&kind=${kind}` : ""}`),
+  auditTrail: (kind: "agent" | "system" | null, limit: number, text = "") =>
+    request<{ entries: AuditEntry[]; older: boolean }>(
+      `/audit?limit=${limit}${kind ? `&kind=${kind}` : ""}${text ? `&text=${encodeURIComponent(text)}` : ""}`,
+    ),
 
   // An instance can serve several models, one per loopback port (Phase
   // 114). With no `port` the top-level fields describe the FIRST endpoint;

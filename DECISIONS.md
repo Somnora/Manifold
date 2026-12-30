@@ -25973,3 +25973,21 @@ tables.
 
 **Why:** The bell says "a10-1 has ended", and the list of launches is where
 somebody looks for what it was and what it cost.
+
+## 2026-12-30 - Phase 543: the audit trail is searched by the backend, and read in words
+
+**Decided:** The audit trail has a search field. The backend looks through the
+whole log for the text: in the entry, in its action in words, and in the names
+of the machines whose ids stand in it. Each entry comes with its action and
+actor in words and with those names. The log keeps what it kept; the short name
+of the action is the hint of its cell.
+
+**Alternatives:** Searching on the page: it has the newest 200 entries, and an
+evening of an agent's work is four times as many. Words and names in the log
+itself: older entries would keep the short ones, and a machine can be renamed.
+Words on the page only: a search for what is shown would find nothing. An index
+for full-text search: 100,000 entries take 0.15 seconds without one, and the
+owner's log has 5,000 after five months.
+
+**Why:** "What did the agent do on that machine" could not be answered: the
+entries name it by 32 characters, and nothing found one from last week.

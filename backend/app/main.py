@@ -31,6 +31,7 @@ import time
 from collections import Counter
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
@@ -89,6 +90,7 @@ from .lambda_api import (
     capacity_error,
 )
 from .agent import Autopilot
+from . import audit_words
 from . import bootstrap as boot
 from . import own_machine
 from . import serving
@@ -7864,13 +7866,26 @@ def create_app(
 
     @app.get("/audit")
     async def list_audit(actor: str | None = None, limit: RowCount = 200,
-                         kind: Literal["agent", "system"] | None = None):
+                         kind: Literal["agent", "system"] | None = None,
+                         text: Annotated[str, Query(max_length=200)] = ""):
         """The newest `limit` entries, and whether there are older ones: a
-        list that ends without a word looks like all of it (Phase 475)."""
-        entries = db.list_audit(actor=actor, limit=limit, kind=kind)
-        last = entries[-1]["id"] if entries else None
-        return {"entries": entries,
-                "older": bool(db.list_audit(actor=actor, limit=1, kind=kind, before=last))}
+        list that ends without a word looks like all of it (Phase 475).
+        `text` looks through the whole log. Each entry also has its action and
+        actor in words, and the names of the machines in it (Phase 543)."""
+        ask = partial(db.list_audit, actor=actor, kind=kind, text=text.strip())
+
+        def look():
+            entries = ask(limit=limit)
+            last = entries[-1]["id"] if entries else None
+            machines = db.machines_in([e["detail"] or "" for e in entries])
+            return {"entries": [
+                {**entry, "said": audit_words.said(entry["action"]),
+                 "who": audit_words.ACTORS.get(entry["actor"], entry["actor"]),
+                 "machines": names} for entry, names in zip(entries, machines)],
+                    "older": bool(entries and ask(limit=1, before=last))}
+
+        # Off-loop: a search reads every row there is.
+        return await asyncio.to_thread(look)
 
     @app.get("/project-brief")
     async def get_project_brief():
