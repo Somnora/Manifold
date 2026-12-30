@@ -57,7 +57,8 @@ def _name_of(pid: int) -> str | None:
     """The program's name alone: its arguments can hold a key."""
     try:
         said = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], env=for_programs(),
-                              capture_output=True, text=True, errors="replace", timeout=2)
+                              capture_output=True, encoding="utf-8", errors="replace",
+                              timeout=2)
     except (OSError, subprocess.SubprocessError):
         return None
     return said.stdout.strip().rsplit("/", 1)[-1].lstrip("-") or None
