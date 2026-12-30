@@ -24686,3 +24686,22 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   amount on the way: enough for a fast line is too much for a slow one.
 - **Not changed:** downloads. They keep a session each, and lines are faster in
   that direction.
+
+## 2026-12-29 - Phase 472: small unclear places on the pages
+
+- **What:** things that a newcomer had to guess.
+  - Settings showed "missing" in red for Google Cloud and the S3 keys, which
+    nobody needs who works with Lambda. Red is now for having no cloud at all;
+    what is optional says "not set". The S3 keys say what they are for.
+  - "Files" and "Browse" on a machine say what each of them opens. "Browse" had
+    a globe as its icon.
+  - The file browser says which of the two disks is kept and which goes with the
+    machine. Its buttons beside a file were hidden in a way that the Tab key
+    skips, so they were there for the mouse only.
+  - "Try again" in the launch form shows that it asks.
+- **Names of places are looked for:** one text sent people to "Guardrails &
+  Team", which has not been there since Phase 461. Whatever says "Settings, <a
+  card's title>", in the docs, the backend or the pages, is compared with the
+  titles that the page has (`test_settings_places.py`).
+- **Not chosen:** one button for Files and Browse. They do overlap, but putting
+  two features together is the owner's decision.

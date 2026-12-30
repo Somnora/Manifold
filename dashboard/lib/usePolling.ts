@@ -58,7 +58,8 @@ export function usePolling<T>(
       a snapshot from lastSuccess, not live state. Render it as such. */
   stale: boolean;
   lastSuccess: Date | null;
-  refresh: () => void;
+  /** ends when the answer is there */
+  refresh: () => Promise<void>;
 } {
   const nothing: Answer<T> = { key, data: null, error: "", lastSuccess: null };
   const [answer, setAnswer] = useState(nothing);

@@ -76,8 +76,8 @@ export function ConnectAgentPanel({
         installed app reads the API token by itself. From a source checkout
         the agent needs{" "}
         <span className="font-mono">MANIFOLD_API_TOKEN</span> in the MCP
-        config&apos;s env block, or better a token of its own (Guardrails
-        &amp; Team, API access). Claude Desktop, Codex, and Gemini CLI:{" "}
+        config&apos;s env block, or better a token of its own
+        (Settings, API access). Claude Desktop, Codex, and Gemini CLI:{" "}
         <span className="font-mono">docs/mcp-setup.md</span>.
       </p>
       <p className="mt-2 text-xs text-zinc-500">

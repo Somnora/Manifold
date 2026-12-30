@@ -194,8 +194,8 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
               go("");
             }}
           >
-            <option value="persistent">persistent (/lambda/nfs)</option>
-            <option value="ephemeral">ephemeral (/workspace/ephemeral)</option>
+            <option value="persistent">persistent, is kept (/lambda/nfs)</option>
+            <option value="ephemeral">ephemeral, goes with the machine (/workspace/ephemeral)</option>
           </select>
           <button
             onClick={() => go(crumbs.slice(0, -1).join("/"))}
@@ -374,7 +374,8 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
                       {formatDate(entry.modified)}
                     </td>
                     <td className="whitespace-nowrap px-3 py-1.5 text-right">
-                      <span className="invisible flex justify-end gap-1 group-hover:visible">
+                      {/* Not `invisible`: the Tab key skips what is. */}
+                      <span className="flex justify-end gap-1 opacity-0 focus-within:opacity-100 group-hover:opacity-100">
                         <button
                           onClick={() => copyPath(absolute(entry.name))}
                           className="rounded border border-zinc-300 px-1.5 py-0.5 text-zinc-600 hover:bg-zinc-100"

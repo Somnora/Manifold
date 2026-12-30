@@ -336,6 +336,7 @@ export function LaunchForm({
     ONCE,
     settled ? provider : "",
   );
+  const [askingAgain, setAskingAgain] = useState(false);
   const [taken, setTaken] = useState<typeof loaded>(null);
   if (loaded && loaded !== taken) {
     setTaken(loaded);
@@ -645,10 +646,15 @@ export function LaunchForm({
           <p>{loadError}</p>
           <button
             type="button"
-            className="mt-2 rounded border border-red-300 px-3 py-1 text-xs font-medium hover:bg-red-100"
-            onClick={loadAgain}
+            className="mt-2 rounded border border-red-300 px-3 py-1 text-xs font-medium hover:bg-red-100 disabled:opacity-50"
+            disabled={askingAgain}
+            onClick={async () => {
+              setAskingAgain(true);
+              await loadAgain();
+              setAskingAgain(false);
+            }}
           >
-            Try again
+            {askingAgain ? "Asking…" : "Try again"}
           </button>
         </div>
       </div>

@@ -47,6 +47,9 @@ function SettingsTabs() {
     setChanges((n) => n + 1);
   };
   const show = (t: SettingsTab) => tab === "all" || tab === t;
+  const anyCloud = Boolean(
+    status?.lambda_configured || status?.gcp_configured || status?.shadeform_configured,
+  );
 
   return (
     /* The full centered container, in two columns at lg. This page lived in
@@ -104,13 +107,16 @@ function SettingsTabs() {
               label="Lambda API key"
               ok={status.lambda_configured}
               okLabel="configured"
-              badLabel="missing"
+              // One cloud is enough. Red is for having none.
+              badLabel={anyCloud ? "not set" : "missing"}
+              badTone={anyCloud ? "zinc" : "red"}
             />
             <StatusItem
               label="Google Cloud"
               ok={status.gcp_configured}
               okLabel="configured"
-              badLabel="missing"
+              badLabel="not set"
+              badTone="zinc"
             />
             <StatusItem
               label="Shadeform"
@@ -123,7 +129,8 @@ function SettingsTabs() {
               label="S3 storage keys"
               ok={status.s3_configured}
               okLabel="configured"
-              badLabel="missing"
+              badLabel="not set"
+              badTone="zinc"
             />
             <StatusItem
               label="Tailscale"
@@ -877,8 +884,14 @@ function S3KeysForm({ onSaved }: { onSaved: () => void }) {
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
       <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-        S3 storage keys (for the Storage page)
+        S3 storage keys
       </h2>
+      <p className="mt-2 text-xs text-zinc-500">
+        Only for looking into a Lambda filesystem on the Storage page while no
+        machine has it. Launches, jobs and saved files work without them. On
+        Lambda&rsquo;s website they are called S3 Adapter Keys, and each belongs
+        to one region.
+      </p>
       <form onSubmit={submit} className="mt-3 space-y-2">
         <input
           type="text"

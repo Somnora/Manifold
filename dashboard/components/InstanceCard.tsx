@@ -23,7 +23,7 @@ import { endAnyway } from "@/lib/endAnyway";
 import { cloudName, formatBytes, formatDate, formatMoney, whatIsLeft } from "@/lib/format";
 import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
-import { Terminal, MessageSquare, FolderOpen, Globe } from "lucide-react";
+import { Terminal, MessageSquare, FileClock, FolderTree } from "lucide-react";
 
 export function InstanceCard({
   instance,
@@ -312,17 +312,17 @@ export function InstanceCard({
           {everConnected &&
             (() => {
               const dockActions = [
-                [{ label: "Terminal", icon: <Terminal className="w-3.5 h-3.5" /> }, () => dockInstance(instance.id, instance.name || instance.id)],
-                [{ label: "Chat", icon: <MessageSquare className="w-3.5 h-3.5" /> }, () => dockPanel("chat", instance.id, instance.name || instance.id)],
-                [{ label: "Files", icon: <FolderOpen className="w-3.5 h-3.5" /> }, () => dockPanel("files", instance.id, instance.name || instance.id)],
-                [{ label: "Browse", icon: <Globe className="w-3.5 h-3.5" /> }, () => dockPanel("browse", instance.id, instance.name || instance.id)],
-              ] as [{ label: string; icon: React.ReactNode }, () => void][];
+                [{ label: "Terminal", says: "A shell on this machine", icon: <Terminal className="w-3.5 h-3.5" /> }, () => dockInstance(instance.id, instance.name || instance.id)],
+                [{ label: "Chat", says: "Talk to the model that runs on this machine", icon: <MessageSquare className="w-3.5 h-3.5" /> }, () => dockPanel("chat", instance.id, instance.name || instance.id)],
+                [{ label: "Files", says: "What was written lately, and a place to upload to", icon: <FileClock className="w-3.5 h-3.5" /> }, () => dockPanel("files", instance.id, instance.name || instance.id)],
+                [{ label: "Browse", says: "Every folder on this machine: open, download, delete", icon: <FolderTree className="w-3.5 h-3.5" /> }, () => dockPanel("browse", instance.id, instance.name || instance.id)],
+              ] as [{ label: string; says: string; icon: React.ReactNode }, () => void][];
               if (!collapsed) {
                 return dockActions.map(([info, action]) => (
                   <button
                     key={info.label}
                     onClick={action}
-                    title={`Open ${info.label.toLowerCase()} in the dock (snap it bottom or right)`}
+                    title={info.says}
                     className="flex items-center gap-1.5 rounded border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:border-zinc-400 transition-colors"
                   >
                     {info.icon}
@@ -346,6 +346,7 @@ export function InstanceCard({
                       {dockActions.map(([info, action]) => (
                         <button
                           key={info.label}
+                          title={info.says}
                           onClick={() => {
                             setMenuOpen(false);
                             action();

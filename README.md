@@ -1,9 +1,9 @@
 # Manifold
 
-A local control room for Lambda Cloud GPUs: launch, work, and shut down without
-ever losing a file or leaking a dollar. One guarded FastAPI backend owns
-every action; a dashboard, a desktop app, and an MCP server for AI agents
-are all thin clients of it.
+A local control room for rented GPUs, on Lambda, Google Cloud, and Shadeform:
+launch, work, and shut down without ever losing a file or leaking a dollar.
+One guarded FastAPI backend owns every action; a dashboard, a desktop app, and
+an MCP server for AI agents are all thin clients of it.
 
 ![The Manifold dashboard in the demo: the launch form with purpose and runtime ceilings, and a running instance with its GPU](docs/images/dashboard.png)
 

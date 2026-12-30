@@ -459,7 +459,29 @@ async function volumes() {
   await page.close();
 }
 
-const checks = [volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
+// A cloud can take seconds to say no. The button looked as if it did nothing.
+async function askedAgain() {
+  const page = await newPage();
+  let asked = 0;
+  let answer;
+  const slow = new Promise((r) => (answer = r));
+  await page.route((url) => url.pathname === "/instance-types", async (route) => {
+    asked += 1;
+    if (asked > 1) await slow;
+    return route.fulfill({ status: 503, json: { detail: "The cloud did not answer." } });
+  });
+  await visit(page, BASE, "/instance-types");
+  const again = page.getByRole("button", { name: "Try again" });
+  await again.click();
+  const asking = page.getByRole("button", { name: "Asking\u2026" });
+  ok(await until(() => asking.count()) && await asking.isDisabled(),
+     "the launch form shows that it asks the cloud again");
+  answer();
+  ok(await until(() => again.isEnabled()), "and can be asked once more after another no");
+  await page.close();
+}
+
+const checks = [askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage];
 await Promise.all(checks.map((check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`))));
 await browser.close();

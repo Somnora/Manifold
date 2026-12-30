@@ -30,6 +30,16 @@ await withSshBackend("files-panel", async ({ page, folder, base, tell, shot }) =
   await row(strange).waitFor();
   ok((await row(strange).innerText()).includes("5.0 B"), "a file has its name and its size", await row(strange).innerText());
   await shot("browse");
+  // What one can do with a file was there for the mouse only.
+  await page.mouse.move(0, 0);
+  await page.getByRole("button", { name: "Up", exact: true }).focus();
+  const reached = async () => page.evaluate(() => {
+    const at = document.activeElement;
+    return at.closest("tr") && at.textContent === "Download"
+      ? getComputedStyle(at.parentElement).opacity : "";
+  });
+  for (let i = 0; i < 40 && !(await reached()); i++) await page.keyboard.press("Tab");
+  ok(await reached() === "1", "the Tab key gets to a file's buttons, and they show then");
   // The list was 384 px in a pane of less: two scroll bars, and its end below
   // the edge of the window.
   const [pane, list] = await row(strange).evaluate((r) => {
