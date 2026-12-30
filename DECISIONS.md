@@ -25132,3 +25132,17 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - **Room for the words:** the everyday tools may take 32,000 letters, and 17 were left.
   The texts of the two tools for research keys lost explanations, not rules.
 - **Not done:** `run_job` of Autopilot, of the chat and of agent sessions.
+
+## 2026-12-30 - Phase 494: the form asks where a job runs
+
+- The most expensive choice of the form was a checkbox called "Auto-manage the instance
+  for this job", with an explanation of "On" and "Off" below it.
+- **What:** two answers to one question, "Where it runs": on a machine that is running, or
+  on a new GPU, only for this job. The first one stays chosen: nothing is rented unasked.
+- The job's card, the reason why it waits, and the refusals say the same: a machine that
+  is there for one job only. The API and the tools keep `auto_manage`.
+- The window of a run record said "Submission integrity", "Resolved digest", "Frozen
+  rendered template" and "Immutable logs". It says what was sent, whether it is unchanged,
+  and "Run it again" where it said "Replay workload".
+- **Not done:** choosing the new GPU by itself when no machine runs. It would spend money
+  on a default.

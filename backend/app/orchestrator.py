@@ -2018,8 +2018,8 @@ class Orchestrator:
             raise LaunchRejected(409, why)
         if instance_id in self.db.auto_managed_instance_ids():
             raise LaunchRejected(
-                409, f"instance {instance_id} belongs to an auto-managed "
-                     f"job's lifecycle, which terminates it after that job")
+                409, f"instance {instance_id} is there for one job only and "
+                     f"is terminated after it")
         if instance_id in self.connections:
             return
         if launch_gone(launch):

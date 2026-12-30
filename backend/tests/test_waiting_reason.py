@@ -113,8 +113,8 @@ def test_an_instance_that_an_auto_managed_job_owns(rig):
     rig.connect("i-1")
     loose = queued(rig)
     assert why(rig, loose) == ("no instance takes jobs that name none: "
-                               "i-1 belongs to an auto-managed job")
-    behind = f"auto-managed jobs run one at a time, and job {first} (gpu-smoke) is ready"
+                               "i-1 is there for one job only")
+    behind = f"jobs on a machine of their own run one at a time, and job {first} (gpu-smoke) is ready"
     assert why(rig, second) == behind
     # It had waited for its GPU when the other one passed it (Phase 276).
     rig.db.set_task_lifecycle(second, "waiting", detail="no gpu_1x_a10 capacity in us-east-1")

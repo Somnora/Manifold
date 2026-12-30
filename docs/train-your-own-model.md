@@ -60,8 +60,9 @@ the persistent filesystem), or the fetch script above for community sets.
 ### 3. Train, with the meter visible
 
 From the Jobs page (or MCP `run_job`): template `lerobot-act`,
-`dataset=<name>`, auto-manage ON with a gpu_1x_a10. Manifold rents the
-GPU, trains, syncs, and terminates without you. Two habits worth having:
+`dataset=<name>`, and under **Where it runs** a new GPU, only for this job
+(gpu_1x_a10; `auto_manage=true` over MCP). Manifold rents the GPU, trains,
+saves the files, and terminates without you. Two habits worth having:
 
 - **Prove the loop first**: `steps=2000` costs ~$0.30 and confirms your
   dataset parses before you commit to the full 100k.
@@ -78,8 +79,8 @@ the earlier folder is kept as `<run_name>-before-<date and time>`.
 
 ### 4. Bring the policy home
 
-The trained policy is in `<filesystem>/outputs/<run_name>/`. When you queue the
-training with auto-manage, **Copy its results to this computer** is on: what it
+The trained policy is in `<filesystem>/outputs/<run_name>/`. When the
+training has a GPU only for itself, **Copy its results to this computer** is on: what it
 wrote is in `~/Manifold/results/` before its machine is ended. It is a few
 hundred MB at most.
 

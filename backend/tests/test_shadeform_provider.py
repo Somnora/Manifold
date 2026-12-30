@@ -1576,7 +1576,7 @@ def test_auto_manage_and_auto_launch_watches_are_refused_on_shadeform(
             "auto_manage": True, "gpu_type": A4000, "region": OSLO,
             "filesystem": filesystem, "provider": "shadeform"})
         assert resp.status_code == 422, resp.text
-        assert "scratch-only" in resp.json()["detail"]
+        assert "cannot have a machine of its own on shadeform" in resp.json()["detail"]
     assert client.get("/tasks").json()["tasks"] == []
 
     resp = client.post("/watches", json={

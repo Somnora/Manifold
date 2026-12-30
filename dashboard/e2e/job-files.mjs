@@ -132,13 +132,16 @@ await withSshBackend("job-files", async ({ page, folder, base, shot }) => {
   ok(await back.count() === 0, "a server, which has no end, does not offer it");
   await choose("script-run", "script");
   ok(!(await back.isChecked()), "a job on a machine that goes on copies nothing by itself");
-  const own = page.getByRole("checkbox", { name: /auto-manage/i });
+  const there = page.getByRole("radio", { name: /On a machine that is running/ });
+  const own = page.getByRole("radio", { name: /only for this job/ });
+  ok(await there.isChecked() && !(await own.isChecked()), "no GPU is rented for a job unasked");
   await own.check();
   ok(await back.isChecked() && await page.getByText("Its machine is ended after that").isVisible(),
      "one with a machine of its own does, and says what that costs");
   await back.scrollIntoViewIfNeeded();
   await shot("own-machine");
-  await own.uncheck();
+  await there.check();
+  ok(await page.getByLabel("Region").count() === 0, "back on a running machine nothing is asked about a new one");
   await back.check();
   await named("script").fill("train.py");
   await queue();

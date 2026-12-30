@@ -9,8 +9,8 @@ const STAGES: { key: Lifecycle; label: string }[] = [
   { key: "launching", label: "Launching" },
   { key: "ready", label: "Ready" },
   { key: "running", label: "Running" },
-  { key: "syncing", label: "Syncing" },
-  { key: "terminating", label: "Terminating" },
+  { key: "syncing", label: "Saving files" },
+  { key: "terminating", label: "Ending the machine" },
   { key: "done", label: "Done" },
 ];
 

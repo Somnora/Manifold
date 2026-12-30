@@ -520,8 +520,8 @@ What actually moves the bill:
 
 - **The meter is wall-clock instance time, not per job.** An instance
   sitting idle between your steps costs exactly as much as one working.
-  Auto-manage, or the idle timeout, is how you stop paying for thinking
-  time.
+  A GPU only for the job, or the idle timeout, is how you stop paying for
+  thinking time.
 - **The teacher dominates.** A bigger teacher means a bigger box at a higher
   hourly rate, and slower generation per record. Check the launch options
   list for today's prices.

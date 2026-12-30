@@ -343,7 +343,7 @@ async function modelFit() {
   await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
   await page.locator("select", { has: page.locator('option[value="vllm-serve"]') })
     .first().selectOption("vllm-serve");
-  await page.getByLabel("Auto-manage the instance for this job").check();
+  await page.getByLabel("only for this job").check();
   const model = page.locator('[name="model_id"]');
   const note = (name) => page.getByText(`${name} will not fit.`).count();
   await model.fill("org/big");
@@ -692,7 +692,7 @@ async function jobOnItsOwnMachine() {
   await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
   await page.locator("select", { has: page.locator('option[value="gpu-smoke"]') })
     .first().selectOption("gpu-smoke");
-  await page.getByLabel("Auto-manage the instance for this job").check();
+  await page.getByLabel("only for this job").check();
   const field = (name) => page.locator("label", { hasText: new RegExp(`^${name}`) }).locator("select");
   const shown = async () => (await Promise.all(["Cloud", "GPU", "(Zone|Region)", "(Data volume|Filesystem)"]
     .map((name) => field(name).inputValue()))).join(" ");
@@ -837,7 +837,7 @@ async function presetOfAModel() {
   is = await shows("16384 mistral qwen3");
   ok(is === true, `the first one gets it back, but for what was changed by hand (${is})`);
   // With a machine to run on the page asks about the model.
-  await page.getByLabel("Auto-manage the instance for this job").check();
+  await page.getByLabel("only for this job").check();
   await field("model_id").fill("openai/gpt-oss-20b");
   await page.getByRole("button", { name: "need openai_gptoss here" }).click();
   is = await shows("32768 mistral openai_gptoss");
@@ -847,7 +847,7 @@ async function presetOfAModel() {
     ? route.fulfill({ status: 202, json: { task: { id: "t1", template: "vllm-serve" },
                                           advice: "This job was queued without a parser." } })
     : route.fallback());
-  await page.getByLabel("Auto-manage the instance for this job").uncheck();
+  await page.getByLabel("On a machine that is running").check();
   await page.getByRole("button", { name: /^Queue/ }).click();
   ok(await until(async () => await page.getByText(
        "Queued t1 (Run a model on a GPU (vLLM)). This job was queued without a parser.").count() === 1),

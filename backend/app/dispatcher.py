@@ -3152,7 +3152,7 @@ class Dispatcher:
             return "no instance is free for it: " + _some(busy)
         if connected:
             return ("no instance takes jobs that name none: " + _some([
-                f"{iid} belongs to an auto-managed job" if iid in auto_owned else
+                f"{iid} is there for one job only" if iid in auto_owned else
                 f"{iid} is a node of cluster {multi_node[iid]} (jobs run there "
                 f"with target_instance_id)" for iid in connected]))
         coming = [self._not_usable(iid) for iid in self.orchestrator.connections]
@@ -3167,7 +3167,8 @@ class Dispatcher:
                           if (job["lifecycle_detail"] or "").startswith(NO_FREE_SLOT)),
                          None)
         if first and first["id"] != task["id"]:
-            return (f"auto-managed jobs run one at a time, and {_job(first)} is "
+            return (f"jobs on a machine of their own run one at a time, and "
+                    f"{_job(first)} is "
                     f"{first['lifecycle']}")
         return task.get("lifecycle_detail") or None
 
@@ -3386,7 +3387,7 @@ class Dispatcher:
                     continue
                 if target and target in auto_owned:
                     waiting[task["id"]] = (
-                        f"{target} belongs to an auto-managed job")
+                        f"{target} is there for one job only")
                     continue
                 busy = []
                 open_to_it = [target] if target else [
@@ -3484,7 +3485,7 @@ class Dispatcher:
         for member in members:
             iid = member.get("target_instance_id")
             why = (self._not_usable(iid) if iid not in connected else
-                   f"{iid} belongs to an auto-managed job" if iid in auto_owned
+                   f"{iid} is there for one job only" if iid in auto_owned
                    else held(iid, member, self._is_server(member)))
             if why:
                 return [], why
@@ -5258,8 +5259,8 @@ class Dispatcher:
                 if instance_id in auto_owned:
                     self._note_activity(
                         instance_id, "auto_managed", True,
-                        "an auto-managed job owns this instance and will "
-                        "tear it down when it finishes")
+                        "this machine is there for one job only and is ended "
+                        "after it")
                     continue
                 if instance_id in pinned_batch:
                     self._note_activity(
@@ -5567,7 +5568,7 @@ class Dispatcher:
             elif iid in pinned_batch:
                 blockers.append(f"a batch job is running on n{rank}")
             elif iid in auto_owned:
-                blockers.append(f"an auto-managed job owns n{rank}")
+                blockers.append(f"n{rank} is there for one job only")
         return blockers
 
     async def _judge_clusters(self, verdicts, cluster_of: dict[str, str],
@@ -6749,7 +6750,7 @@ class Dispatcher:
         if task is None:
             raise LaunchRejected(404, f"task {task_id} not found")
         if not task["auto_manage"]:
-            raise LaunchRejected(400, f"task {task_id} is not auto-managed")
+            raise LaunchRejected(400, f"job {task_id} has no machine of its own")
         lc = task["lifecycle"]
         if lc in ("done", "failed", "cancelled", "skipped"):
             raise LaunchRejected(409, f"job is already {lc}")

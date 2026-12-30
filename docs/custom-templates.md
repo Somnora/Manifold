@@ -25,7 +25,7 @@ agent is scaffolding, not a dependency.
 
 Saved templates are live immediately (no restart), appear on the Jobs
 page under "Your own templates", and work with every existing mechanism: parameter
-validation at enqueue, auto-manage, the cost estimate, Autopilot's
+validation at enqueue, a GPU only for one job, the cost estimate, Autopilot's
 `run_job`, image preflight. A custom template with the same name as a
 bundled one overrides it; deleting the custom copy restores the original.
 

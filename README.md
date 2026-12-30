@@ -88,8 +88,8 @@ The Jobs page asks what you want to do and shows the few fields that it needs.
 Work is YAML job templates run as supervised containers: `vllm-serve`,
 `sglang-serve`, `whisper-batch`, `axolotl-finetune`, `llm-synthesize`,
 `lora-merge`, `sdxl-generate`, `script-run`, and more. Jobs stream logs,
-survive backend restarts, and can auto-manage their own instance: rent a
-GPU, run, sync outputs, terminate. Templates take tuning flags through a
+survive backend restarts, and can have a GPU only for themselves: rent it,
+run, save the files, terminate. Templates take tuning flags through a
 per-template allowlist (`extra_args: "--max-num-seqs 8"` on vllm-serve);
 anything outside the list is refused at enqueue with the list in the error.
 For long work that fits no template, `run_detached` starts a command that

@@ -43,7 +43,7 @@ async def test_a_job_for_a_free_gpu_passes_one_for_a_rare_one(rig, queue):  # no
     # Now it is the other one that both wait for, and they say so.
     for waiting in (rare, last):
         assert rig.dispatcher._auto_managed_wait(rig.queue.get(waiting)) == (
-            f"auto-managed jobs run one at a time, and job {usual} (gpu-smoke) "
+            f"jobs on a machine of their own run one at a time, and job {usual} (gpu-smoke) "
             f"is launching")
     await rig.dispatcher._auto_manage_once()
     assert states(rig, ids) == ["waiting", "launching", "queued"]
@@ -71,7 +71,7 @@ async def test_no_free_slot_is_none_for_everybody(rig, queue, monkeypatch):  # n
     assert states(rig, ids) == ["waiting", "queued"] and len(asked) == 1
     assert [rig.dispatcher._auto_managed_wait(rig.queue.get(i)) for i in ids] == [
         "waiting for a free instance slot (One runs already.)",
-        f"auto-managed jobs run one at a time, and job {ids[0]} (gpu-smoke) is waiting"]
+        f"jobs on a machine of their own run one at a time, and job {ids[0]} (gpu-smoke) is waiting"]
 
 
 async def test_a_job_that_can_never_start_keeps_nobody(rig, queue, monkeypatch):  # noqa: F811

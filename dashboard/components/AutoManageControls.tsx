@@ -61,7 +61,8 @@ export type AutoManageState = {
   filesystem: string;
 };
 
-// "Auto-manage instance": rent a GPU just for this job. When on, Manifold
+// Where a job runs: on a machine that is there, or on one that is rented just
+// for it (`auto_manage` in the API). Then Manifold
 // launches a dedicated instance (through the same guarded path as the launch
 // form), runs the job, syncs outputs, and terminates it — so nothing bills
 // while there is no work. The GPU/region/filesystem cascade mirrors the
@@ -204,25 +205,24 @@ export function AutoManageControls({
           : "";
 
   return (
-    <div className="rounded border border-sky-200 bg-sky-50/60 p-3">
-      <label className="flex cursor-pointer items-start gap-2">
-        <input
-          type="checkbox"
-          className="mt-0.5"
-          checked={value.enabled}
-          onChange={(e) => set({ enabled: e.target.checked })}
+    <fieldset className="rounded border border-sky-200 bg-sky-50/60 p-3">
+      <legend className="px-1 text-xs font-medium text-sky-900">
+        Where it runs
+      </legend>
+      <div className="space-y-2">
+        <Place
+          chosen={!value.enabled}
+          onChoose={() => set({ enabled: false })}
+          name="On a machine that is running"
+          about="It waits in the queue until one has room for it."
         />
-        <span className="text-xs">
-          <span className="font-medium text-sky-900">
-            Auto-manage the instance for this job
-          </span>
-          <span className="mt-0.5 block text-sky-800/80">
-            On: rent a NEW GPU just for this job - Manifold launches it, runs
-            the job, syncs outputs, then terminates it. Off: the job queues
-            onto an instance you already have running.
-          </span>
-        </span>
-      </label>
+        <Place
+          chosen={value.enabled}
+          onChoose={() => set({ enabled: true })}
+          name="On a new GPU, only for this job"
+          about="Manifold rents it, runs the job, saves its files to your filesystem and ends the machine. You pay for that time, its start included."
+        />
+      </div>
 
       {value.enabled && (
         <>
@@ -338,6 +338,34 @@ export function AutoManageControls({
           )}
         </>
       )}
-    </div>
+    </fieldset>
+  );
+}
+
+function Place({
+  chosen,
+  onChoose,
+  name,
+  about,
+}: {
+  chosen: boolean;
+  onChoose: () => void;
+  name: string;
+  about: string;
+}) {
+  return (
+    <label className="flex cursor-pointer items-start gap-2">
+      <input
+        type="radio"
+        name="where_it_runs"
+        className="mt-0.5"
+        checked={chosen}
+        onChange={onChoose}
+      />
+      <span className="text-xs">
+        <span className="font-medium text-sky-900">{name}</span>
+        <span className="mt-0.5 block text-sky-800/80">{about}</span>
+      </span>
+    </label>
   );
 }

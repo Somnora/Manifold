@@ -8184,7 +8184,7 @@ def create_app(
             launch = db.find_launch_by_instance(iid)
             if iid in auto_owned:
                 skipped.append({"instance_id": iid, "reason":
-                                "owned by an auto-managed job's lifecycle"})
+                                "it is there for one job only and is ended after it"})
                 continue
             if iid in cluster_nodes:
                 cid = cluster_nodes[iid]
@@ -8725,8 +8725,8 @@ def create_app(
                 raise HTTPException(409, orchestrator.no_connection(target_instance))
             if target_instance in db.auto_managed_instance_ids():
                 raise HTTPException(
-                    409, f"instance {target_instance} belongs to an "
-                         f"auto-managed job's lifecycle")
+                    409, f"instance {target_instance} is there for one job "
+                         f"only and is terminated after it")
             collisions = serving.port_collisions(
                 template, parameters, templates, db, target_instance)
             if collisions:

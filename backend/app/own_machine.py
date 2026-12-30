@@ -50,16 +50,15 @@ async def check(orchestrator, template, parameters: dict, *, provider: str,
         # terminated, and a scratch-only cloud refuses every launch that names
         # one. Accepted, the job could only fail when it launched.
         raise LaunchRejected(
-            422, f"auto-manage cannot run on {provider}: an "
-                 f"auto-managed job syncs its outputs to a persistent "
-                 f"filesystem before it terminates the machine, and "
-                 f"{provider} launches are scratch-only. Launch a "
-                 f"{provider} instance yourself (POST /instances) and "
-                 f"run the job on it, or auto-manage on a cloud with "
-                 f"persistent storage.")
+            422, f"A job cannot have a machine of its own on {provider}: what "
+                 f"it wrote is saved to a filesystem before that machine is "
+                 f"ended, and {provider} has none. Launch a {provider} "
+                 f"instance yourself and run the job there, or choose a "
+                 f"cloud with a filesystem.")
     if not (gpu_type and region and filesystem):
-        raise LaunchRejected(422, "auto-manage needs gpu_type (instance_type for an agent), "
-                                  "region, and filesystem")
+        raise LaunchRejected(422, "a machine only for this job (auto_manage) needs "
+                                  "gpu_type (instance_type for an agent), region, "
+                                  "and filesystem")
     why = orchestrator.wrong_processor(template, instance_type=gpu_type)
     if why:
         raise LaunchRejected(422, f"Nothing was queued: {why}.")

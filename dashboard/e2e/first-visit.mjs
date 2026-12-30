@@ -404,7 +404,7 @@ const install = async (status) => {
   name = await proposes(page.locator("div", { hasText: "Estimated cost" }).last()
     .locator("xpath=.."));
   ok(cheapest(name), `a job's cost is estimated for a GPU (${name})`);
-  await page.getByLabel(/Auto-manage the instance/).check();
+  await page.getByLabel(/only for this job/).check();
   name = await proposes(page.locator("label", { hasText: /^GPU/ }));
   ok(cheapest(name), `and a GPU is rented for it (${name})`);
 

@@ -320,7 +320,7 @@ export function ParameterForm({
       <div className="flex flex-col overflow-hidden rounded-lg border border-zinc-200 bg-[#09090b]">
         <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-100 px-3 py-2">
           <span className="text-xs font-medium tracking-wide text-zinc-500 uppercase">
-            Rendered Config
+            What will run
           </span>
           <button
             type="button"

@@ -284,8 +284,8 @@ export default function JobsPage() {
       if (auto.enabled && !autoConfig) {
         setError(
           auto.provider === "gcp"
-            ? "Auto-manage needs a GPU, a zone and a data volume."
-            : "Auto-manage needs a GPU, region, and filesystem.",
+            ? "A new GPU for this job needs a zone and a data volume. Choose them under Where it runs."
+            : "A new GPU for this job needs a region and a filesystem. Choose them under Where it runs.",
         );
         setSubmitting(false);
         return;
@@ -603,7 +603,7 @@ export default function JobsPage() {
                     with one
                     {template.role === "server"
                       ? "."
-                      : ", or turn on auto-manage above."}
+                      : ", or choose a new GPU for this job above."}
                   </p>
                 )}
               {offersToStop && (
@@ -635,18 +635,18 @@ export default function JobsPage() {
                   while the first may be running fine. */}
               {!auto.enabled && instances != null && connected.length === 0 && (
                 <p className="rounded border border-zinc-200 bg-zinc-100 px-3 py-2 text-xs text-zinc-500">
-                  No instance is connected: this job will wait in the queue
-                  until one is running (launch one on Instances)
+                  No machine is connected: this job will wait in the queue
+                  until one is (launch one on Instances)
                   {serverTemplates.has(selected)
                     ? ". Or deploy the model from the Models page, which can rent the GPU too."
-                    : ", or turn on auto-manage above to rent a GPU just for it."}
+                    : ", or choose a new GPU for this job above."}
                 </p>
               )}
 
               {/* Run after (Phase 77): chain this job behind others. It
                   stays queued until every checked job succeeds, and settles
-                  as "skipped" if one of them fails. For auto-manage jobs the
-                  GPU is not rented until the parents finish. */}
+                  as "skipped" if one of them fails. A GPU that is
+                  only for this job is not rented until the parents finish. */}
               {depCandidates.length > 0 && (
                 <div className="rounded border border-zinc-200 bg-zinc-50 p-3">
                   <p className="text-xs font-medium text-zinc-600">
@@ -680,7 +680,7 @@ export default function JobsPage() {
               )}
 
               {/* Advisory pre-launch estimate: what a run of this template is
-                  likely to cost. When auto-manage is on it follows that GPU. */}
+                  likely to cost. With a GPU of its own it is about that one. */}
               {estimatedAt && (
                 <EstimateWidget
                   template={template.name}
@@ -694,7 +694,8 @@ export default function JobsPage() {
               {isVllm && presets.length > 0 && (
                 <div className="mb-4 rounded border border-zinc-100 bg-zinc-50 p-2.5">
                   <p className="mb-2 text-xs font-medium text-zinc-600">
-                    Presets (click to fill · ungated, no token needed)
+                    Models to start with (a click fills in the form, and none
+                    needs a Hugging Face token)
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {presets.map((p) => (
@@ -904,11 +905,11 @@ export default function JobsPage() {
                     list does not: the capsule panel does, one at a time. */}
                 <span
                   className="font-mono text-zinc-400"
-                  title="Open the record to check the result against its own hash."
+                  title="Compared by SHA-256. Open the record to compare its result too."
                 >
                   {c.integrity_verified
-                    ? "submission sha256 verified"
-                    : "submission integrity failed"}
+                    ? "unchanged since it was sent"
+                    : "changed since it was sent"}
                 </span>
               </button>
             ))}
@@ -927,6 +928,9 @@ export default function JobsPage() {
     </div>
   );
 }
+
+const UNCHANGED = "Unchanged since then (SHA-256 compared)";
+const CHANGED = "Changed since then: its SHA-256 does not match";
 
 function CapsulePanel({
   capsule,
@@ -974,9 +978,9 @@ function CapsulePanel({
 
         <div className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
           <div className="rounded border border-zinc-200 p-3">
-            <p className="font-medium text-zinc-700">Submission integrity</p>
+            <p className="font-medium text-zinc-700">What was sent</p>
             <p className={capsule.integrity_verified ? "text-emerald-700" : "text-red-700"}>
-              {capsule.integrity_verified ? "SHA-256 verified" : "Verification failed"}
+              {capsule.integrity_verified ? UNCHANGED : CHANGED}
             </p>
             <p className="mt-1 break-all font-mono text-zinc-400">{capsule.capsule_sha256}</p>
           </div>
@@ -992,10 +996,10 @@ function CapsulePanel({
             {/* The result's own hash check, beside the submission's. null =
                 no result to check, which is not a pass and prints nothing. */}
             {capsule.result_integrity_verified === true && (
-              <p className="text-emerald-700">SHA-256 verified</p>
+              <p className="text-emerald-700">{UNCHANGED}</p>
             )}
             {capsule.result_integrity_verified === false && (
-              <p className="text-red-700">Verification failed</p>
+              <p className="text-red-700">{CHANGED}</p>
             )}
             {capsule.result_sha256 && (
               <p className="mt-1 break-all font-mono text-zinc-400">{capsule.result_sha256}</p>
@@ -1003,20 +1007,20 @@ function CapsulePanel({
             {/* Only a known mismatch is said. null and absent print nothing. */}
             {capsule.summary_matches_result === false && (
               <p className="mt-1 text-red-700">
-                The archive list shows a status, runtime or cost for this
-                run that does not match this record. Trust this record.
+                The list shows a status, runtime or cost for this run that
+                does not match this record. Trust this record.
               </p>
             )}
           </div>
         </div>
 
         <dl className="mt-4 grid gap-x-5 gap-y-2 text-xs sm:grid-cols-[9rem_1fr]">
-          <dt className="text-zinc-500">Parent</dt>
-          <dd className="font-mono">{capsule.parent_capsule_id ?? "none"}</dd>
+          <dt className="text-zinc-500">Repeats</dt>
+          <dd className="font-mono">{capsule.parent_capsule_id ?? "no earlier run"}</dd>
           <dt className="text-zinc-500">Image</dt>
           <dd className="break-all font-mono">{capsule.snapshot.template.image_ref}</dd>
-          <dt className="text-zinc-500">Resolved digest</dt>
-          <dd className="break-all font-mono">{result?.resolved_image_digest ?? "not observed"}</dd>
+          <dt className="text-zinc-500">Image digest</dt>
+          <dd className="break-all font-mono">{result?.resolved_image_digest ?? "unknown"}</dd>
           <dt className="text-zinc-500">Environment</dt>
           <dd className="break-all font-mono">{JSON.stringify(result?.actual_environment ?? capsule.snapshot.environment)}</dd>
           <dt className="text-zinc-500">Parameters</dt>
@@ -1031,7 +1035,7 @@ function CapsulePanel({
         </dl>
 
         <details className="mt-4 rounded border border-zinc-200 p-3 text-xs">
-          <summary className="cursor-pointer font-medium text-zinc-700">Frozen rendered template</summary>
+          <summary className="cursor-pointer font-medium text-zinc-700">The job as it was sent</summary>
           <pre className="mt-3 overflow-x-auto whitespace-pre-wrap rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-zinc-800">
             {capsule.snapshot.template.rendered_yaml}
           </pre>
@@ -1039,7 +1043,7 @@ function CapsulePanel({
         {result?.logs?.length ? (
           <details className="mt-3 rounded border border-zinc-200 p-3 text-xs">
             <summary className="cursor-pointer font-medium text-zinc-700">
-              Immutable logs ({result.logs.length})
+              Log ({result.logs.length} {result.logs.length === 1 ? "line" : "lines"})
             </summary>
             <pre className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-zinc-800">
               {result.logs.map((l) => l.line).join("\n")}
@@ -1053,7 +1057,7 @@ function CapsulePanel({
             disabled={busy || !capsule.integrity_verified}
             className="rounded bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-50"
           >
-            {busy ? "Working..." : "Replay workload"}
+            {busy ? "Working..." : "Run it again"}
           </button>
           <button onClick={() => void download("json")} className="rounded border px-3 py-1.5 text-xs">
             Export JSON
@@ -1063,7 +1067,7 @@ function CapsulePanel({
           </button>
           {exportError && <p className="w-full text-xs text-red-700">{exportError}</p>}
           <p className="w-full text-[11px] text-zinc-400">
-            Replay runs the same job once more, as it was sent then, and keeps a record of its own. It does not wait for the jobs that the first one waited for.
+            It runs the same job once more, as it was sent then, and that run gets a record of its own. It does not wait for the jobs that the first one waited for.
           </p>
         </div>
       </div>
@@ -1161,9 +1165,9 @@ function TaskCard({
           {auto && (
             <span
               className="rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-medium text-sky-800"
-              title="Manifold rents and tears down a GPU just for this job"
+              title="Manifold rents a GPU only for this job and ends it afterwards"
             >
-              auto-manage
+              own GPU
             </span>
           )}
           <span className="text-sm font-medium">{jobTitle(task.template)}</span>
@@ -1225,7 +1229,7 @@ function TaskCard({
           {task.capsule_id && (
             <button
               onClick={() => onCapsule(task.capsule_id!)}
-              title="Open the immutable execution record"
+              title="What was sent, what came out, and its whole log"
               className="rounded border border-violet-200 px-2 py-0.5 text-violet-700 hover:bg-violet-50"
             >
               Record
