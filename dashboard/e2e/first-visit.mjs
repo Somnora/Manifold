@@ -452,7 +452,7 @@ const install = async (status) => {
   await visit(page, `${BASE}/`, "/instance-types");
   const form = page.locator("form", { hasText: "Which GPU do I need?" });
   await form.getByRole("button", { name: "Shadeform" }).click();
-  await form.getByText("Shadeform machines have no filesystem").waitFor({ state: "attached" });
+  await form.getByText("None (Shadeform machines have none)").waitFor({ state: "attached" });
   await form.locator("option", { hasText: "vCPUs" }).first().waitFor({ state: "attached" });
   const machines = await form.locator("select").first().locator("option").allTextContents();
   ok(machines.length > 1 && machines.every((m) => /vCPUs · [a-z]+( · |$)/.test(m)),
