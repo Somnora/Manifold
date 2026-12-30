@@ -2,7 +2,8 @@
 // beside it: the API, the agents and the docs know a job by that one.
 // backend/tests/test_job_goals.py holds this list against templates/.
 
-import type { Template } from "@/lib/api";
+import type { RunCapsule, Template } from "@/lib/api";
+import { cloudName } from "@/lib/format";
 
 const GOALS: Record<string, Record<string, string>> = {
   "Run a model": {
@@ -119,6 +120,26 @@ export function chosenFor(
   return Object.entries(parameters)
     .map(([name, value]): [string, string] => [name, String(value ?? "")])
     .filter(([name, value]) => value !== "" && (name === "model_id" || value !== usual.get(name)));
+}
+
+/** Where a job ran, and before it has: what was asked for. */
+export function whereItRan({ snapshot, result }: RunCapsule): string {
+  const sent = snapshot.environment;
+  const machine = (of: Record<string, unknown>) =>
+    [
+      of.gpu_type,
+      of.provider && `at ${cloudName(String(of.provider))}`,
+      of.region && `in ${of.region}`,
+      of.filesystem && `with the filesystem ${of.filesystem}`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  if (result && !result.instance_id) return "on no machine";
+  if (result) return machine(result.actual_environment) || "unknown";
+  if (sent.auto_manage) return `a new GPU, only for this job: ${machine(sent)}`;
+  if (sent.target_instance_id) return `the machine that was chosen: ${sent.target_instance_id}`;
+  if (sent.target_launch_id) return `the machine that was launched for it: ${sent.target_launch_id}`;
+  return "any machine that is running";
 }
 
 /** Where a job left its files, by filesystem. The folder for downloads

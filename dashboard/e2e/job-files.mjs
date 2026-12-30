@@ -177,5 +177,9 @@ await withSshBackend("job-files", async ({ page, folder, base, shot }) => {
   ok(await record.getByText("scripts/train.py", { exact: true }).count() === 1
        && await record.getByRole("button", { name: "Run it again" }).isEnabled(),
      "its record names what came with it, and offers to run it again");
+  ok(await record.getByText(/^gpu_1x_a10 .* with the filesystem manifold-data$/).count() === 1
+       && await record.getByText("Script file: train.py", { exact: true }).count() === 1
+       && !/[{}]/.test(await record.innerText()),
+     "and says in words where it ran and with which settings");
   await shot("record");
 });

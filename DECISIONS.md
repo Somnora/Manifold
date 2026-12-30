@@ -25268,3 +25268,18 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   changed, one waited for a job that could never start.
 - **Dropped:** replacing ids in the finished sentence, in one place: an id can be part of
   another word, and whoever reads the code would not find where the name comes from.
+
+## 2026-12-30 - Phase 502: a run record in words, and a field that filled itself
+
+- The window of a run record showed two lines of JSON, "Environment" and "Parameters". It
+  says where the job ran ("gpu_1x_a10 at Lambda AI in us-east-1 with the filesystem ..."),
+  or what was asked for while it has not, and one line for each setting. All settings, not
+  only those that differ from the template as on a job's card: the template may have other
+  values today, and a record must not leave one out for that. The export keeps the JSON.
+- **A session's model was two names in one.** The form fills in the first model as soon as
+  the list of models is there. Whoever was in that field already typed behind it, and the
+  session was refused for a model that nobody has. Now the field keeps what it shows while
+  somebody is in it, and is filled in later when they leave it empty. The page check of the
+  Workbench found this; the check itself was right.
+- "This machine" for the person's own computer is gone from the names of local models and
+  four refusals (Phase 498 had missed them).

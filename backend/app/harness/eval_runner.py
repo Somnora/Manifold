@@ -375,7 +375,7 @@ class EvalRunner:
             raise EvalError(422, (
                 f"budget_usd_cap ${cap:g} cannot be kept, because what "
                 f"{', '.join(unknown)} costs is not known. Manifold knows the cost of a "
-                f"model on this machine or on a GPU instance with a known price, not of an "
+                f"model on this computer or on a GPU machine with a known price, not of an "
                 f"API. Leave budget_usd_cap out to compare them without a cap."))
 
     async def _model_to_ask(self, cand: dict) -> str:
@@ -408,8 +408,8 @@ class EvalRunner:
         if role != "admin":
             raise EvalError(
                 403,
-                "local workspace shootout evals require the admin role "
-                "(verification commands execute on this machine)",
+                "a comparison in a folder of this computer needs the admin role: "
+                "its check runs on this computer",
             )
         clean_name = (name or "").strip()
         if not clean_name:

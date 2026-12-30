@@ -1443,7 +1443,7 @@ class HarnessRuntime:
             raise HarnessError(422, str(exc)) from exc
         if kind == "local" and role != "admin":
             raise HarnessError(403, "local workspaces need the admin role: approving a "
-                                    "command there runs it on this machine")
+                                    "command there runs it on this computer")
         mcp_servers = list(dict.fromkeys(_field(req, "mcp_servers", []) or []))
         self._check_mcp_servers(mcp_servers, role)
 
@@ -1593,7 +1593,7 @@ class HarnessRuntime:
             raise HarnessError(
                 403,
                 "local workspaces need the admin role: approving a command "
-                "there runs it on this machine",
+                "there runs it on this computer",
             )
         hs = self.hs
         gated = effective_gated(hs.gated_classes, parent_session.get("gated_classes") or [])

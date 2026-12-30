@@ -38,7 +38,7 @@ import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 import { forget, keepFiles, type Along, type Picked } from "@/lib/jobFiles";
-import { chosenFor, fieldTitle, jobsByGoal, jobTitle, wroteTo } from "@/lib/jobGoals";
+import { chosenFor, fieldTitle, jobsByGoal, jobTitle, whereItRan, wroteTo } from "@/lib/jobGoals";
 
 // Accept a pasted HuggingFace URL or a bare id, and trim stray whitespace /
 // trailing punctuation (a trailing ";" once caused a serve failure).
@@ -1035,10 +1035,17 @@ function CapsulePanel({
           <dd className="break-all font-mono">{capsule.snapshot.template.image_ref}</dd>
           <dt className="text-zinc-500">Image digest</dt>
           <dd className="break-all font-mono">{result?.resolved_image_digest ?? "unknown"}</dd>
-          <dt className="text-zinc-500">Environment</dt>
-          <dd className="break-all font-mono">{JSON.stringify(result?.actual_environment ?? capsule.snapshot.environment)}</dd>
-          <dt className="text-zinc-500">Parameters</dt>
-          <dd className="break-all font-mono">{JSON.stringify(capsule.snapshot.parameters)}</dd>
+          <dt className="text-zinc-500">{result ? "Where it ran" : "Where it is to run"}</dt>
+          <dd className="break-words">{whereItRan(capsule)}</dd>
+          <dt className="text-zinc-500">Settings</dt>
+          <dd className="space-y-0.5">
+            {/* All of them: the template's own values may be others today. */}
+            {chosenFor(capsule.snapshot.parameters, undefined).map(([name, value]) => (
+              <span key={name} className="block break-words">
+                {fieldTitle(name)}: <span className="break-all font-mono">{value}</span>
+              </span>
+            ))}
+          </dd>
           {capsule.snapshot.files && (
             <>
               <dt className="text-zinc-500">Came with it</dt>

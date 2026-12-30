@@ -727,7 +727,7 @@ class BrainRegistry:
                     window = windows.get(client.name_in_windows(model))
                     configured.append((ep.name, BrainInfo(
                         ref=ref, kind="local",
-                        label=f"{model} ({ep.name}, this machine)",
+                        label=f"{model} ({ep.name}, this computer)",
                         model=model, detail=ep.base_url,
                         context_length=window and window.tokens,
                         raise_context=window and window.raise_it,

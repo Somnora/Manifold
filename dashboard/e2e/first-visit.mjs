@@ -511,9 +511,10 @@ const install = async (status) => {
   // The model that wrote the draft takes all of that GPU, so the job waits for it.
   const served = (await call("/tasks")).tasks.filter((t) => t.template === "vllm-serve" && t.status === "running");
   for (const { id } of served) await call(`/tasks/${id}/cancel`, {});
-  ok(await page.getByText(/Its files are on .*, in outputs\b/).first().waitFor({ timeout: 60000 })
-       .then(() => true, () => false) && await page.getByText(/cache\/huggingface/).count() === 0,
-     "and where its files are, without the folder for downloads");
+  const left = page.getByText(/^Its files are on /).first();
+  await left.waitFor({ timeout: 60000 }).catch(() => {});
+  const where = await left.count() ? await left.innerText() : "nothing";
+  ok(/, in outputs\.$/.test(where), `and where its files are, without the folder for downloads (${where})`);
   await page.close();
 }
 

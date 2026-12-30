@@ -430,7 +430,7 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
                                brain_ref=requested)]
         raise RouteError(
             404, f"Local model '{requested}' is not answering on this "
-                 f"machine. Running now: {', '.join(local_refs) or 'none'}.",
+                 f"computer. Running now: {', '.join(local_refs) or 'none'}.",
             "model_not_found")
     if requested.startswith("api:"):
         raise RouteError(

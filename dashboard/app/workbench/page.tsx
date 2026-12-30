@@ -1504,6 +1504,10 @@ function NewSessionModal({
             list="workbench-brains"
             value={model}
             onChange={(e) => setModel(e.target.value)}
+            // The first model is filled in when the list is here, but not into a
+            // field that somebody types in: the two names became one.
+            onFocus={() => setModel(model)}
+            onBlur={() => model === "" && setModel(null)}
             placeholder="one of the above, or an alias"
             className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
           />
