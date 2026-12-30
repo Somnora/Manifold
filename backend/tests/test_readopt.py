@@ -91,7 +91,7 @@ async def test_a_job_whose_machine_was_restarted_says_so(rig):
     orch.connections["i-test"] = ScriptedConn([(0, "restarted\n", "")])
     await d._readopt_running_tasks()
     task = queue.get(task_id)
-    assert (task["status"], task["exit_code"]) == ("failed", -1)
+    assert (task["status"], task["exit_code"]) == ("failed", None)      # nobody saw one
     assert task["error"].startswith("the machine was restarted while the job ran")
     assert f"/lambda/nfs/manifold-data/task-logs/{task_id}.log" in task["error"]
 
@@ -204,3 +204,15 @@ async def test_connection_loss_hands_off_to_the_exit_file_poller(
     assert settled["exit_code"] == 0
     log = " ".join(r["line"] for r in queue.get_logs(task_id))
     assert "connection lost; reattached" in log
+
+
+async def test_a_job_that_nobody_saw_the_end_of_has_no_exit_code(rig):
+    """Phase 553. It said "exit -1", as if a program had. The rows from before
+    hold the same -1; a real code is told as it is."""
+    d, orch, queue, db = rig
+    for ended, told in ((-1, None), (0, 0), (137, 137)):
+        task_id = plant_running_task(queue, db)
+        d._finish_task(task_id, exit_code=ended, output_paths=[], error="x" if ended else "")
+        assert queue.get(task_id)["exit_code"] == told
+        assert [t["exit_code"] for t in db.list_tasks() if t["id"] == task_id] == [told]
+        assert queue.get(task_id)["status"] == ("failed" if ended else "succeeded")

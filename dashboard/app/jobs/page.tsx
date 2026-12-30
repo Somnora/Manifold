@@ -1169,7 +1169,7 @@ function TaskCard({
     ? !!lc && (CANCELLABLE.includes(lc) || lc === "running")
     : task.status === "queued" || task.status === "running";
 
-  // A failed job must show WHY inline, not just "exit -1": pull the last 10
+  // A failed job must show WHY inline, not just its exit code: pull the last 10
   // lines of its retained log automatically. Not for a cancel - the user
   // stopped it; there is no mystery to post-mortem.
   useEffect(() => {

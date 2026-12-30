@@ -26136,3 +26136,15 @@ the look for its machine is turned away. A test holds that for both clouds, beca
 a launch that is sent twice is paid twice.
 
 **Not tried:** Shadeform's description names no 429; what it really does is not known.
+
+## 2026-12-30 - Phase 553: a job without an exit code has none
+
+**Decided:** A job that never started, or whose end nobody saw, is finished with -1.
+Whoever reads a job gets `exit_code: null` for that: the pages, agents, the worklog
+and new run records. `error` says what happened, as before.
+
+**Alternatives:** Storing NULL: the rows from before would still say -1, and changing
+them is not needed. Hiding it on the pages alone: agents read the same field.
+
+**Why:** "exit -1" in red looks like something the program said. No container can end
+with it.

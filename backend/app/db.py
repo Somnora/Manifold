@@ -2667,6 +2667,11 @@ class Database:
         task = dict(row)
         task["parameters"] = json.loads(task["parameters"])
         task["output_paths"] = json.loads(task["output_paths"] or "[]")
+        if (task["exit_code"] or 0) < 0:
+            # The dispatcher ends a job with -1 when there is no exit code: it
+            # never started, or nobody saw how it ended. That is no number that
+            # a program gave (Phase 553); `error` says what happened.
+            task["exit_code"] = None
         task["auto_manage"] = bool(task.get("auto_manage"))
         task["stop_server"] = bool(task.get("stop_server"))
         for name in ("files", "results"):       # absent when there are none
