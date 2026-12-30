@@ -60,6 +60,8 @@ async function demo() {
   await settled(page);
   await take("models");
   await open("/jobs", "/templates", 860);
+  await page.getByLabel("Template", { exact: true }).selectOption("vllm-serve");
+  await settled(page);
   await take("jobs");
   await open("/storage", "/filesystems", 880);
   await take("storage");

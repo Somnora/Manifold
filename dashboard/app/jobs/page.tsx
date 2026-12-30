@@ -283,8 +283,8 @@ export default function JobsPage() {
         : "";
       setNotice(
         (autoConfig
-          ? `Queued ${task.id} (${task.template}): Manifold will rent a ${autoConfig.gpu_type} for it${chained}`
-          : `Queued ${task.id} (${task.template})${chained}`) +
+          ? `Queued ${task.id} (${jobTitle(task.template)}): Manifold will rent a ${autoConfig.gpu_type} for it${chained}`
+          : `Queued ${task.id} (${jobTitle(task.template)})${chained}`) +
           (advice ? `. ${advice}` : ""),
       );
       setDependsOn([]);
@@ -616,7 +616,7 @@ export default function JobsPage() {
                           onChange={() => toggleDep(t.id)}
                           className="rounded border-zinc-300"
                         />
-                        <span className="font-medium">{t.template}</span>
+                        <span className="font-medium">{jobTitle(t.template)}</span>
                         <span className="font-mono text-zinc-400">{t.id}</span>
                         <StatusBadge status={t.status} />
                       </label>
@@ -906,7 +906,7 @@ function CapsulePanel({
               Run record
             </p>
             <h2 id="capsule-title" className="mt-1 text-lg font-semibold text-zinc-900">
-              {capsule.snapshot.template.name}
+              {jobTitle(capsule.snapshot.template.name)}
             </h2>
             <p className="font-mono text-xs text-zinc-500">{capsule.id}</p>
           </div>
@@ -1228,11 +1228,11 @@ function TaskCard({
               title={
                 dep.status === "missing"
                   ? "This dependency's record was removed."
-                  : `Runs after ${dep.template} (${dep.id}) succeeds.`
+                  : `Runs after ${dep.template ? jobTitle(dep.template) : "a job"} (${dep.id}) succeeds.`
               }
             >
               <span className="font-medium text-zinc-700">
-                {dep.template ?? "(removed)"}
+                {dep.template ? jobTitle(dep.template) : "(removed)"}
               </span>
               <span className="font-mono text-zinc-400">{dep.id}</span>
               <StatusBadge status={dep.status} />

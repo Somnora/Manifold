@@ -850,7 +850,7 @@ async function presetOfAModel() {
   await page.getByLabel("Auto-manage the instance for this job").uncheck();
   await page.getByRole("button", { name: /^Queue/ }).click();
   ok(await until(async () => await page.getByText(
-       "Queued t1 (vllm-serve). This job was queued without a parser.").count() === 1),
+       "Queued t1 (Run a model on a GPU (vLLM)). This job was queued without a parser.").count() === 1),
      "and what a queued server lacks is said");
   await page.close();
 }

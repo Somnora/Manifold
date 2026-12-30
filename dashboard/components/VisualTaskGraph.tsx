@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type Task } from "@/lib/api";
+import { jobTitle } from "@/lib/jobGoals";
 import { usePolling } from "@/lib/usePolling";
 import {
   ReactFlow,
@@ -63,8 +64,8 @@ function TaskNode({ data }: { data: { task: Task } }) {
         />
       )}
       <div className="flex items-center justify-between gap-2 mb-1.5">
-        <span className="font-mono text-xs text-zinc-900 font-medium truncate">
-          {task.template}
+        <span className="text-xs text-zinc-900 font-medium truncate" title={task.template}>
+          {jobTitle(task.template)}
         </span>
         <span
           className={`h-2 w-2 rounded-full ${
@@ -343,8 +344,9 @@ export function VisualTaskGraph() {
       {selectedTask && (
         <div className="mt-4 rounded-lg border border-zinc-200 bg-zinc-50 p-4 shrink-0">
           <div className="flex items-center justify-between border-b border-zinc-200 pb-2 mb-3">
-            <h3 className="text-xs font-semibold text-zinc-900 font-mono">
-              Task Node Output: {selectedTask.template} ({selectedTask.id})
+            <h3 className="text-xs font-semibold text-zinc-900">
+              Output of {jobTitle(selectedTask.template)}{" "}
+              <span className="font-mono">({selectedTask.id})</span>
             </h3>
             <button
               onClick={() => setSelectedTask(null)}

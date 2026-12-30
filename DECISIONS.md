@@ -24621,3 +24621,13 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
 - **Not chosen:** hiding the MCP servers in the fold. They are listed only where
   somebody has set some up, and then they are wanted. Leaving the form out when
   no model runs: a session may name an alias whose model wakes when it is asked.
+
+## 2026-12-29 - Phase 469: one name for a job everywhere, and the README after the new pages
+
+- **What:** the chips "after:", the choice of jobs to wait for, the notice after
+  queueing, the map of jobs and the run record show a job's title of Phase 464
+  too. They still had the template's name, so the same job was called two things
+  on one page. The README uses the pages' words (Phase 463), and the script for
+  its pictures chooses a job first, because none is chosen by itself now.
+- **Not chosen:** titles in the audit log, in logs and in what agents get. There
+  the template's name is what somebody can type.

@@ -1,6 +1,6 @@
 # Manifold
 
-A local cockpit for Lambda Cloud GPUs: launch, work, and shut down without
+A local control room for Lambda Cloud GPUs: launch, work, and shut down without
 ever losing a file or leaking a dollar. One guarded FastAPI backend owns
 every action; a dashboard, a desktop app, and an MCP server for AI agents
 are all thin clients of it.
@@ -84,6 +84,7 @@ client:
 
 ## Jobs, not shell sessions
 
+The Jobs page asks what you want to do and shows the few fields that it needs.
 Work is YAML job templates run as supervised containers: `vllm-serve`,
 `sglang-serve`, `whisper-batch`, `axolotl-finetune`, `llm-synthesize`,
 `lora-merge`, `sdxl-generate`, `script-run`, and more. Jobs stream logs,
@@ -96,7 +97,7 @@ survives disconnects and backend restarts, records its exit code, and
 counts as activity, so the box protects itself from the idle sweep while
 an rsync or a compile runs.
 
-![The Jobs page in the demo: a served model ready with tuning flags via extra_args, a cost estimate before the launch, and the job history](docs/images/jobs.png)
+![The Jobs page in the demo: jobs by what they are for, the fields of the chosen one with a cost estimate, and the job history](docs/images/jobs.png)
 
 The whole distillation loop is templates end to end: `llm-synthesize`
 (teacher writes a training set) -> `axolotl-finetune` (LoRA on the student)
@@ -148,7 +149,7 @@ has an invented one to read.*
 - Commands run in a Docker container or directly on your computer, as you pick.
 - A session can start helpers, each in a private copy of the folder. Their work
   comes back file by file, and on a conflict nothing is written.
-- A shootout gives several models the same tasks and scores what the check
+- A comparison gives several models the same tasks and scores what the check
   says, not what the model says about itself.
 - The same sessions run in a terminal with `manifold-agent`.
 
@@ -208,12 +209,12 @@ looking where it already looks. The dashboard says "no agent connected"
 until the first MCP call ever arrives.
 
 There is also Autopilot, an agent loop that runs *inside* Manifold, driven
-by any brain: a model served on your own instance, a model on this computer,
+by any model: one served on your own instance, one on this computer,
 or a frontier API. It works on Manifold itself, with jobs and machines where the
 Workbench works on files. Launches pause for your approval, and jobs and
 shutdowns too if you want.
 
-![Autopilot in the demo: give a goal, pick a brain, choose what has to ask first](docs/images/autopilot.png)
+![Autopilot in the demo: give a goal, pick a model, choose what has to ask first](docs/images/autopilot.png)
 
 ## From source
 
