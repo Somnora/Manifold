@@ -175,7 +175,7 @@ async def test_a_cloud_that_stays_away_ends_the_launch(settings, db, monkeypatch
     )
     final = await orch.wait_for_launch(launch["id"])
     assert final["status"] == "failed"
-    assert final["error"] == ("could not reach lambda to create the machine "
+    assert final["error"] == ("could not reach Lambda AI to create the machine "
                               "(ConnectError); nothing was sent.")
     assert len(mock.launch_calls) == UNREACHED_TURNS + 1
 

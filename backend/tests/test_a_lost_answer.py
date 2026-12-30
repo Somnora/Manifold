@@ -80,7 +80,7 @@ async def test_a_job_asks_again_when_nothing_was_started(rig, monkeypatch):
     monkeypatch.setattr("app.orchestrator.UNCONFIRMED_CREATE_GRACE_SECONDS", 0.0)
     await rig.orch.instances_with_state()
     assert rig.db.get_launch(launch)["error"].endswith(
-        "lambda has listed no machine for this launch since, so as far as that "
+        "Lambda AI has listed no machine for this launch since, so as far as that "
         "shows none was started.")
     task = await look(rig, job)
     assert (task["status"], task["lifecycle"]) == ("queued", "waiting")

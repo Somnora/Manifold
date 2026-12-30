@@ -57,7 +57,7 @@ from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected, launch_pr
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines,
                            nothing_came_of, why_not_ready)
-from .providers.base import ProviderError
+from .providers.base import ProviderError, cloud_name
 from . import detached as det
 from .hf_lookup import least_download_gb, split_model_ref
 from . import awake, engine_options, instance_disks, needs_files, serving, uploads
@@ -7224,8 +7224,8 @@ class Dispatcher:
             # watches' own toggle (the "Job parked" notice shares it too).
             self.notifier.notify_once(
                 "capacity_available",
-                f"Watch cannot see {provider} capacity",
-                f"{what}: the {provider} catalog lists where a type is "
+                f"Watch cannot see {cloud_name(provider)} capacity",
+                f"{what}: the {cloud_name(provider)} catalog lists where a type is "
                 f"sold, not whether it is in stock, so this watch has "
                 f"nothing to match and will not fire"
                 + (" or auto-launch" if watch["auto_launch"] else "")

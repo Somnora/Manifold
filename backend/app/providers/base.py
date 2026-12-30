@@ -13,6 +13,15 @@ class ProviderError(Exception):
     """
     pass
 
+# The clouds as the pages write them (dashboard/lib/format.ts).
+CLOUD_NAMES = {"lambda": "Lambda AI", "gcp": "Google Cloud", "shadeform": "Shadeform"}
+
+
+def cloud_name(provider: str) -> str:
+    """What a sentence for a person calls a cloud (Phase 550)."""
+    return CLOUD_NAMES.get(provider, provider)
+
+
 class ProviderCapacityError(ProviderError):
     """The provider has no capacity for this request RIGHT NOW.
 
@@ -72,6 +81,11 @@ class ProviderAuthRefused(ProviderUnreachable):
     Its own class only so a caller validating a NEW key can say "this key
     was refused" instead of "could not reach the provider".
     """
+    pass
+
+class ProviderTurnedAway(ProviderError):
+    """The provider was asked too often and refused this one order for that
+    alone. Nothing was started, and the same order can be sent again soon."""
     pass
 
 class ProviderCreateUnconfirmed(ProviderError):

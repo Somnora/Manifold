@@ -26088,3 +26088,29 @@ Google refuses, its own words stay: there we have none that say more.
 took the volume first, and a queued job asks again then. The first version of this
 change broke that, and no test saw it: the test had a copy of the sentence. It now
 takes the one that the provider really says.
+
+## 2026-12-30 - Phase 550: a cloud that says no was reached
+
+**Found:** Google's no about the project itself (the account has no right to make
+machines, no billing, no network "default") is a `ProviderAuthRefused`, and that is
+a `ProviderUnreachable`, so that nobody writes machines off for it. A launch took it
+for an outage. It asked eleven times, then said "could not reach gcp ... nothing was
+sent", and a queued job or a watch launched again after that, without an end.
+
+**Decided:**
+- A launch ends at such a no, with its sentence. Nobody asks again by himself.
+- Google's limit of requests a minute is `ProviderTurnedAway`: the launch waits for
+  its turn, as it does at Lambda. It was called a missing quota for GPUs.
+- "New projects start with 0" is only said of quotas for GPUs. A disk that is too
+  large for the quota names it the same way.
+- A rule of the organization ("constraints/...") is said in words, for the three
+  that a machine of ours meets first, and with the page where an exception is made.
+- Sentences for a person name a cloud as the pages do (`cloud_name`).
+
+**Alternatives:** Making `ProviderAuthRefused` no `ProviderUnreachable`: whoever
+lists machines relies on it. Wording the organization's rule in `_run`: that one
+serves the lists as well, where any plain `ProviderError` would say that the cloud
+runs nothing of ours.
+
+**Not tried:** any of this against the real Google. The texts are from its
+documentation and from reports of others.

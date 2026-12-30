@@ -14,6 +14,7 @@ from app.providers.base import (
     ProviderAuthRefused,
     ProviderCreateUnconfirmed,
     ProviderError,
+    ProviderTurnedAway,
     ProviderUnavailable,
     ProviderUnreachable,
 )
@@ -132,6 +133,37 @@ def _about_the_project(exc: BaseException, project: str) -> str | None:
     return None
 
 
+def _asked_too_often(text: str) -> bool:
+    """Google's limit of requests in a minute, or of orders at work at once. Both
+    speak of a "quota", which has nothing to do with GPUs (Phase 550)."""
+    return bool(re.search(r"rate[ _]?limit[ _]?exceeded|CONCURRENT_OPERATIONS_QUOTA"
+                          r"|per minute", text, re.IGNORECASE))
+
+
+# What such a rule means for a machine of ours, for the ones that are met most.
+_RULES = {
+    "compute.vmExternalIpAccess": "machines there may not have a public address, "
+                                  "and Manifold gives each one such an address",
+    "gcp.resourceLocations": "nothing may be made in this place; another region "
+                             "may be allowed",
+    "compute.trustedImageProjects": "machines there may not start from the images "
+                                    "of Ubuntu's maker (ubuntu-os-cloud)",
+}
+
+
+def _forbidden(text: str, project: str) -> str | None:
+    """A rule that an organization made for all its projects, and that forbids
+    this. Google names it "constraints/..." (Phase 550)."""
+    rule = re.search(r"constraints/([\w.]*\w)", text)
+    if not rule or "violate" not in text.lower():
+        return None
+    why = _RULES.get(rule[1])
+    return (f"The organization that the project '{project}' belongs to forbids this"
+            + (f": {why}" if why else "") + f" (its rule {rule[1]}). Whoever looks "
+            f"after the organization can make an exception for the project: "
+            f"https://console.cloud.google.com/iam-admin/orgpolicies?project={project}")
+
+
 # From here Google's console opens SSH in the browser. Nobody else has it.
 _GOOGLES_OWN_DOOR = ipaddress.ip_network("35.235.240.0/20")
 
@@ -165,22 +197,23 @@ def _somebody_gets_in(network) -> bool:
         for policy in network.firewall_policys for rule in policy.rules)
 
 
-def _no_quota(text: str, gpu: str, zone: str, metric: str, project: str) -> str:
+def _no_quota(text: str, what: str, zone: str, metric: str, project: str) -> str:
     """Google's refusal for a quota, in words. It names the one that is used up;
     a new project has 0 of the one for all regions together as well."""
     from . import gcp_catalog
     named = re.search(r"Quota '(\w+)' exceeded", text)
     metric = named[1] if named else metric
     # As Google's console and the launch form call it.
-    called = ("GPUs (all regions)" if metric == "GPUS_ALL_REGIONS"
-              else re.sub(r" GPUS$", " GPUs", metric.replace("_", " ")))
-    where = "" if metric == "GPUS_ALL_REGIONS" else (
-        f" in {gcp_catalog.zone_to_region(zone)}")
+    everywhere = metric.endswith("_ALL_REGIONS")
+    called = re.sub(r"([GC]PU)S\b", r"\1s", metric.removesuffix("_ALL_REGIONS")
+                    .replace("_", " ")) + (" (all regions)" if everywhere else "")
+    where = "" if everywhere else f" in {gcp_catalog.zone_to_region(zone)}"
     limit = re.search(r"Limit: (\d+)", text)
     allowed = f"is {limit[1]}" if limit else "is used up"
-    return (f"The project '{project}' has no quota for another {gpu} "
-            f"machine: \"{called}\"{where} {allowed}. New projects start with 0. Ask "
-            f"Google for more at https://console.cloud.google.com/iam-admin/quotas"
+    return (f"The project '{project}' has no quota for {what}: "
+            f"\"{called}\"{where} {allowed}. "
+            + ("New projects start with 0. " if "GPU" in metric else "") +
+            f"Ask Google for more at https://console.cloud.google.com/iam-admin/quotas"
             f"?project={project} (metric {metric}). A small request is usually "
             f"answered in minutes to hours.")
 
@@ -566,7 +599,8 @@ class RealGCPProvider(GCPProvider):
                     f"Google was asked to {what} and gave no usable answer: "
                     f"{_in_short(exc)}") from exc
             raise ProviderError(
-                f"Google refused to {what}: {_in_short(exc)}") from exc
+                _forbidden(str(exc), self.project_id)
+                or f"Google refused to {what}: {_in_short(exc)}") from exc
 
     async def _run(self, fn, *, in_thread=asyncio.to_thread):
         """Run one sync SDK call off the event loop, translating auth
@@ -917,7 +951,8 @@ class RealGCPProvider(GCPProvider):
                     project=self.project_id, zone=zone, instance_resource=inst)
             except Exception as exc:
                 if _never_sent(exc):
-                    raise ProviderUnreachable("Google cannot be reached.") from exc
+                    raise ProviderUnreachable(
+                        "no connection could be made") from exc
                 if _answer_lost(exc):
                     raise ProviderCreateUnconfirmed(
                         "Google's answer to the launch did not arrive.",
@@ -977,10 +1012,16 @@ class RealGCPProvider(GCPProvider):
                 raise ProviderCapacityError(
                     f"Google has no {entry.gpu_type} machine free in {zone} "
                     f"right now.") from exc
+            if forbidden := _forbidden(text, self.project_id):
+                raise ProviderError(forbidden) from exc
+            if _asked_too_often(text):
+                raise ProviderTurnedAway(
+                    "Google takes only so many requests a minute from one "
+                    "project") from exc
             if "QUOTA" in upper:
                 raise ProviderError(_no_quota(
-                    text, entry.gpu_type, zone, gcp_catalog.quota_metric(entry),
-                    self.project_id)) from exc
+                    text, f"another {entry.gpu_type} machine", zone,
+                    gcp_catalog.quota_metric(entry), self.project_id)) from exc
             raise ProviderError(f"GCE launch failed: {text[:300]}") from exc
 
     async def terminate_instance(self, instance_id: str) -> bool:
@@ -1151,8 +1192,13 @@ class RealGCPProvider(GCPProvider):
                     f"A disk named '{name}' already exists in this project. "
                     f"Disk names are unique per zone; pick another name."
                 ) from exc
+            if "QUOTA" in text.upper() and not _asked_too_often(text):
+                raise ProviderError(_no_quota(
+                    text, f"another disk of {size_gb} GB", zone, "SSD_TOTAL_GB",
+                    self.project_id)) from exc
             raise ProviderError(
-                f"Creating the volume failed: {text[:300]}") from exc
+                _forbidden(text, self.project_id)
+                or f"Creating the volume failed: {text[:300]}") from exc
         created = await self.find_volume(name)
         if created is None:
             # The insert operation succeeded and the disk is not listable:

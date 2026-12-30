@@ -121,9 +121,10 @@ from .sidecar_client import RealSidecarClient, SidecarClient, SidecarError
 from .uploads import UploadRefused, sha256_there
 from .ide_attach import remove_ssh_config_block
 from .providers import ProviderRegistry
-from .providers.base import ProviderCapacityError, ProviderError
-from .providers.base import ProviderCreateUnconfirmed
-from .providers.base import ProviderUnavailable, ProviderUnreachable
+from .providers.base import (ProviderAuthRefused, ProviderCapacityError,
+                             ProviderCreateUnconfirmed, ProviderError,
+                             ProviderTurnedAway, ProviderUnavailable,
+                             ProviderUnreachable, cloud_name)
 from .providers.gcp_catalog import zone_to_region
 
 logger = logging.getLogger("manifold.orchestrator")
@@ -6301,7 +6302,7 @@ class Orchestrator:
                 "launched_at": sent_at,
                 "error": (f"{launch.get('error') or 'launch failed'} "
                           f"The create did go through: instance {inst.id} "
-                          f"was found on {provider} and belongs to this "
+                          f"was found on {cloud_name(provider)} and belongs to this "
                           f"launch"
                           + (", already stopped." if stopped else ".")),
             }
@@ -6339,7 +6340,7 @@ class Orchestrator:
         self.db.update_launch(
             launch["id"], resolved_at=utcnow(),
             error=(launch.get("error") or "").split(_NOT_KNOWN)[0].rstrip(".")
-            + f". {provider} has listed no machine for this launch since, so as "
+            + f". {cloud_name(provider)} has listed no machine for this launch since, so as "
               f"far as that shows none was started.")
         # The audit row states what THIS listing showed (review, round
         # four). It used to say no machine of that name was listed even
@@ -6555,6 +6556,28 @@ class Orchestrator:
                         error=f"attempt {attempts}: {err}",
                         **_NO_CREATE_PENDING)
                     continue
+                except ProviderTurnedAway as err:
+                    if turned_away < LAUNCH_TURNS:
+                        turned_away += 1
+                        attempts -= 1
+                        waiting.insert(0, candidate)
+                        await self._ask_later(
+                            plan, attempts, f"{err}; this one waits for its turn")
+                        continue
+                    self.db.update_launch(
+                        plan.launch_id, status="failed",
+                        error=f"{err}. It was asked {turned_away + 1} times, and no "
+                              f"machine was started. Try again later.",
+                        **_NO_CREATE_PENDING)
+                    return None
+                except ProviderAuthRefused as err:
+                    # Before ProviderUnreachable, which it is for everybody who
+                    # lists machines. It is an answer: asking again changes
+                    # nothing until a person did what it says (Phase 550).
+                    self.db.update_launch(
+                        plan.launch_id, status="failed", error=str(err),
+                        **_NO_CREATE_PENDING)
+                    return None
                 except (httpx.ConnectError, httpx.ConnectTimeout,
                         ProviderUnreachable) as err:
                     # It never got there, so nothing was started (Phase 294).
@@ -6567,12 +6590,12 @@ class Orchestrator:
                         attempts -= 1
                         waiting.insert(0, candidate)
                         await self._ask_later(
-                            plan, attempts, f"{p_name} cannot be reached ({said}); "
+                            plan, attempts, f"{cloud_name(p_name)} cannot be reached ({said}); "
                                             f"it is asked again")
                         continue
                     self.db.update_launch(
                         plan.launch_id, status="failed",
-                        error=f"could not reach {p_name} to create the "
+                        error=f"could not reach {cloud_name(p_name)} to create the "
                               f"machine ({said}); nothing was sent.",
                         **_NO_CREATE_PENDING)
                     return None
@@ -6710,9 +6733,9 @@ class Orchestrator:
             create_unconfirmed_at=sent_at, create_unconfirmed_name=name,
             error=(f"{detail.rstrip('.')}{_NOT_KNOWN} "
                    f"is unknown. Manifold looks for one named '{name}' on "
-                   f"{provider} and takes it on as this launch's if it "
+                   f"{cloud_name(provider)} and takes it on as this launch's if it "
                    f"appears, so it is counted and idle-stopped like any "
-                   f"other; check the {provider} console meanwhile and "
+                   f"other; check the {cloud_name(provider)} console meanwhile and "
                    f"terminate it there if you do not want it."))
         self.db.record_audit(
             "backend", "launch_create_unconfirmed",

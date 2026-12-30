@@ -20,7 +20,8 @@ from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from app.providers import gcp_provider
 from app.providers.base import (
-    ProviderCapacityError, ProviderCreateUnconfirmed, ProviderError, ProviderUnreachable,
+    ProviderCapacityError, ProviderCreateUnconfirmed, ProviderError, ProviderTurnedAway,
+    ProviderUnreachable,
 )
 
 ZONE = "us-central1-a"
@@ -240,6 +241,59 @@ async def test_the_quota_that_is_used_up_is_named(cloud, google_says):
     google_says("POST instances", order("RUNNING"))
     google_says("GET operations", refused("QUOTA_EXCEEDED", NO_QUOTA, 403, "FORBIDDEN"))
     with pytest.raises(ProviderError, match=r"metric GPUS_ALL_REGIONS\)"):
+        await launch(cloud)
+
+
+async def test_another_quota_is_not_called_one_for_gpus(cloud, google_says):
+    """Phase 550. "New projects start with 0" is true of GPUs only."""
+    google_says("POST instances", no(403, "Quota 'SSD_TOTAL_GB' exceeded.  Limit: 250.0 in "
+                                          "region us-central1."))
+    with pytest.raises(ProviderError) as told:
+        await launch(cloud)
+    assert '"SSD TOTAL GB" in us-central1 is 250. Ask Google' in str(told.value)
+    google_says("POST disks", no(403, "Quota 'SSD_TOTAL_GB' exceeded.  Limit: 250.0 in "
+                                      "region us-central1."))
+    with pytest.raises(ProviderError, match='quota for another disk of 500 GB: "SSD TOTAL GB" in '
+                                            'us-central1 is 250[.] Ask'):
+        await cloud.create_volume(name="crops", zone=ZONE, size_gb=500)
+    google_says("POST instances", no(403, "Quota 'CPUS_ALL_REGIONS' exceeded.  Limit: 12.0 "
+                                          "globally."))
+    with pytest.raises(ProviderError, match=r'"CPUs \(all regions\)" is 12[.] Ask Google'):
+        await launch(cloud)
+
+
+@pytest.mark.parametrize("text", [
+    "Rate Limit Exceeded",
+    "Quota exceeded for quota metric 'Queries' and limit 'Queries per minute' of service "
+    "'compute.googleapis.com' for consumer 'project_number:1'.",
+    "Rate Limit Exceeded reason: CONCURRENT_OPERATIONS_QUOTA_EXCEEDED"])
+async def test_too_many_requests_are_no_missing_quota_for_gpus(cloud, google_says, text):
+    google_says("POST instances", no(403, text))
+    with pytest.raises(ProviderTurnedAway, match="^Google takes only so many requests a minute"):
+        await launch(cloud)
+
+
+async def test_a_rule_of_the_organization_is_said_in_words(cloud, google_says):
+    """Google's own words of two such rules (412 at the order)."""
+    google_says("POST instances", no(412,
+        "Constraint constraints/compute.vmExternalIpAccess violated for project 4711. Add "
+        "instance projects/p/zones/us-central1-a/instances/manifold-x to the constraint to "
+        "use external IP with it."))
+    with pytest.raises(ProviderError) as told:
+        await launch(cloud)
+    assert str(told.value) == (
+        "The organization that the project 'p' belongs to forbids this: machines there may "
+        "not have a public address, and Manifold gives each one such an address (its rule "
+        "compute.vmExternalIpAccess). Whoever looks after the organization can make an "
+        "exception for the project: https://console.cloud.google.com/iam-admin/orgpolicies"
+        "?project=p")
+    google_says("POST disks", no(412, f"{ZONE} violates constraint constraints/"
+                                      "gcp.resourceLocations on the resource projects/p."))
+    with pytest.raises(ProviderError, match="another region may be allowed [(]its rule gcp"):
+        await cloud.create_volume(name="crops", zone=ZONE, size_gb=100)
+    google_says("POST instances", no(412, "Constraint constraints/compute.other violated for "
+                                          "projects/p."))
+    with pytest.raises(ProviderError, match=r"forbids this \(its rule compute.other\)[.] Who"):
         await launch(cloud)
 
 
