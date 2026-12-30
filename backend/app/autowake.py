@@ -370,7 +370,7 @@ def machine_may_be_up(launch: Mapping | None) -> bool:
 
     A boot timeout, a provisioning timeout, an 'unhealthy' boot or a cloud
     that reports an error all mark the launch failed WITHOUT terminating
-    the box (the orchestrator says "it may still be running and billing").
+    the box (the orchestrator says "it may still be running and cost money").
     Such a launch is over, but its machine may not be. It stops counting
     only once the reconcile sweep records the machine gone: terminated_at
     when a stop was observed, resolved_at when it found the box missing.
@@ -490,11 +490,9 @@ def decide(row: Mapping, *, launch: Mapping | None, task: Mapping | None,
             fields["instance_id"] = instance_id
             return Decision("update", fields,
                             ("autowake_refused", f"{name}: {reason}"))
-        reason = (f"{launch_ended().rstrip('.')}. Its instance "
-                  f"{instance_id} may still be running and billing, so "
-                  f"nothing new is launched until Manifold sees that "
-                  f"machine gone. Terminate it yourself if you do not "
-                  f"want it.")
+        reason = (f"{launch_ended().rstrip('.')}. That machine may still be "
+                  f"running and cost money, so nothing new is launched until "
+                  f"Manifold sees that it is gone.")
         return in_vain(launch_ended(), reason, "launch_failed_instance_up",
                        "autowake_refused", keep_launch=True)
 

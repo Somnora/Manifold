@@ -131,7 +131,7 @@ def test_from_the_model_page_to_the_gateway(client, mock_model, monkeypatch):
     assert client.post("/v1/embeddings", json={"model": MODEL, "input": "x"}).status_code == 200
     label, = (b["label"] for b in client.get("/brains").json()["brains"]
               if b["kind"] == "instance")
-    assert label.endswith("(GPU instance, embeddings only)")
+    assert label.endswith("(GPU machine, embeddings only)")
 
 
 def test_how_the_job_was_started_decides(client, mock_model):

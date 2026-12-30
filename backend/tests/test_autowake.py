@@ -333,7 +333,7 @@ def test_a_failed_launch_whose_machine_may_be_up_blocks_a_rewake():
         assert "launch_id" not in d.fields            # still blocks a claim
         assert d.fields["instance_id"] == "i-1"
         assert d.fields["last_refusal_code"] == "launch_failed_instance_up"
-        assert "may still be running and billing" in d.fields["last_refusal"]
+        assert "may still be running and cost money" in d.fields["last_refusal"]
     held = row(state="sleeping", task_id=None, instance_id="i-1")
     assert judge(held, launch=FAILED_UP).action == "none"
     # Released once the reconcile sweep records the machine gone, whether

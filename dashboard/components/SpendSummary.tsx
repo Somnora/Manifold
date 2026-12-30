@@ -36,7 +36,7 @@ export function useSpendSummary() {
 export function DemoMarker() {
   return (
     <span
-      title="Mock mode: demo figures from fixture data, not real spend."
+      title="This is the demo: the figures are invented."
       className="rounded border border-zinc-300 bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-zinc-600"
     >
       demo data
@@ -144,8 +144,7 @@ export function SpendSummaryPanel() {
         <>
           {data.mock && (
             <div className="rounded-lg border border-zinc-300 bg-zinc-100 px-4 py-3 text-xs text-zinc-600">
-              Mock mode: every figure below is demo data from the fixture
-              catalog, not real spend.
+              This is the demo: every figure below is invented.
             </div>
           )}
 

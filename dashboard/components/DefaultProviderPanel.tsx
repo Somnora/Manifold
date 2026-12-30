@@ -68,7 +68,7 @@ export function DefaultProviderPanel({
   if (!prefs) {
     return (
       <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-500">
-        {error || "Loading default provider..."}
+        {error || "Loading..."}
       </section>
     );
   }
@@ -77,7 +77,7 @@ export function DefaultProviderPanel({
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
       <div className="flex items-baseline justify-between">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-          Default provider
+          Default cloud
         </h2>
         {saved && (
           <span className="font-mono text-[11px] text-teal-400">saved</span>
@@ -110,15 +110,15 @@ export function DefaultProviderPanel({
                 </span>
                 {ready === false && (
                   <span className="ml-1.5 text-xs text-amber-700">
-                    not configured yet:{" "}
+                    not set up yet:{" "}
                     {name === "gcp"
-                      ? "needs gcloud ADC and a project id in Settings"
-                      : "needs its credentials in Settings"}
+                      ? "needs your Google login and a project id, on this page"
+                      : "needs its API key, on this page"}
                   </span>
                 )}
                 {ready === true && (
                   <span className="ml-1.5 text-xs text-zinc-400">
-                    configured
+                    set up
                   </span>
                 )}
               </span>
@@ -129,9 +129,8 @@ export function DefaultProviderPanel({
 
       {configured(prefs.providers.default_provider) === false && (
         <p className="mt-3 rounded border border-amber-300/40 bg-amber-50 px-2 py-1 text-[11px] text-amber-700">
-          Launches that do not name a cloud will be refused with the setup
-          step until this one is configured. Nothing is lost: the refusal
-          says what to do, and naming a provider on the launch still works.
+          Until this one is set up, a launch that names no cloud is refused
+          and told what is missing. A launch that names another cloud works.
         </p>
       )}
 

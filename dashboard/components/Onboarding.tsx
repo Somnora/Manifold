@@ -174,7 +174,7 @@ function Welcome({
         <p className="mt-1 mb-2 text-xs text-zinc-500">
           {demoCommand
             ? "The demo opens in your browser, beside this app, with invented machines and a month of example history."
-            : "Restart the backend in demo mode and it serves a fixture catalog and a month of example history:"}
+            : "Restart the backend in demo mode. It shows invented machines and a month of example history:"}
         </p>
         {demoCommand ? (
           <DemoButton url={demoUrl} onChanged={onDemoChanged} />

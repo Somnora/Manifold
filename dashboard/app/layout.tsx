@@ -32,7 +32,7 @@ const mono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: "Manifold",
-  description: "Lambda Cloud GPU orchestrator",
+  description: "GPU machines, models and coding agents, run from your own computer",
 };
 
 export default function RootLayout({

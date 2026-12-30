@@ -592,7 +592,8 @@ def _plan(days: int, now: datetime, rng: Random) -> list[_Row]:
         status="failed", attempts=1,
         created_at=launched - timedelta(seconds=25),
         launched_at=launched, active_at=None, terminated_at=None,
-        error="instance never reached 'active' within the boot timeout",
+        error="the machine did not become active within 40 min; it may still be "
+              "running and cost money: terminate it if you do not want it.",
         with_instance=True,
     ))
 

@@ -56,7 +56,7 @@ from .model_compiler import (cannot_load, has_to_start_with, least_on_gpu_gb,
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected, launch_progress,
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines,
-                           nothing_came_of)
+                           nothing_came_of, why_not_ready)
 from .providers.base import ProviderError
 from . import detached as det
 from .hf_lookup import least_download_gb, split_model_ref
@@ -6571,8 +6571,7 @@ class Dispatcher:
         after a run (Phase 268). It used to be left to whoever read the error,
         and one that never answers over SSH is ended by nothing else."""
         # The launch says who has to end the machine, which is over here.
-        error = re.split(r"[;.] it may still be running", error,
-                         flags=re.IGNORECASE)[0]
+        error = why_not_ready(error)
         iid = launch["lambda_instance_id"]
         task = self.queue.get(job["id"])
         if task and task["status"] == "queued":

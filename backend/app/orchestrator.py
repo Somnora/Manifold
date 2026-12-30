@@ -818,6 +818,19 @@ def found_no_gpu(launch: dict) -> bool:
             and (launch.get("error") or "").startswith("No capacity"))
 
 
+# How the reason of a failed launch ends when its machine was started.
+_MAY_RUN = " may still be running and cost money: terminate it if you do not want it."
+
+
+def why_not_ready(error: str) -> str:
+    """The reason alone, for whoever says or does something about the machine."""
+    return re.split(r"[;.] (?:it|its machine) may still be running", error, flags=re.IGNORECASE)[0].rstrip(".")
+
+
+def _span(seconds: float) -> str:
+    return f"{seconds / 60:.0f} min" if seconds >= 120 else f"{seconds:g} s"
+
+
 def nothing_came_of(launch: dict) -> str | None:
     """Why a failed launch got no machine though nothing is wrong with it, for
     who may ask again without a person: a queued job, a capacity watch (Phase
@@ -830,7 +843,7 @@ def nothing_came_of(launch: dict) -> str | None:
     error = launch.get("error") or ""
     if found_no_gpu(launch):
         return "somebody else was faster"
-    if "interrupted by a backend restart" in error:
+    if re.search("Manifold was restarted before|interrupted by a backend restart", error):
         return "Manifold was restarted during the launch"
     if "nothing was sent" in error:
         return "the cloud could not be reached"
@@ -1396,10 +1409,10 @@ class Orchestrator:
             if from_default:
                 raise LaunchRejected(
                     400,
-                    f"The account's default provider is '{provider}', which "
-                    f"this backend has not registered. Registered providers: "
-                    f"{known}. Pick one under Settings -> Default provider, "
-                    f"or name a provider on the launch itself.",
+                    f"The default cloud is '{provider}', which this Manifold "
+                    f"does not know. It knows: {known}. Pick one under "
+                    f"Settings, Default cloud, or name a provider on the "
+                    f"launch itself.",
                     reason_code="provider")
             raise LaunchRejected(
                 400,
@@ -5973,9 +5986,8 @@ class Orchestrator:
                 # and this id was not in the answers.
                 self.db.update_launch(
                     launch["id"], status="failed",
-                    error=f"instance {instance_id} disappeared from the "
-                          f"provider while the launch was still "
-                          f"provisioning; it was not terminated by Manifold.",
+                    error="the machine disappeared from the cloud while it "
+                          "was still starting; Manifold did not terminate it.",
                     terminated_at=utcnow(), resolved_at=utcnow(),
                 )
                 self._worklog_instance(
@@ -6358,8 +6370,7 @@ class Orchestrator:
             return
         machine = launch["lambda_instance_id"]
         if machine:
-            error = (f"{error.rstrip('.')}; instance {machine} may still be running "
-                     f"and billing; check the dashboard and terminate it if unwanted.")
+            error = f"{error.rstrip('.')}; its machine{_MAY_RUN}"
         self.db.update_launch(launch_id, status="failed", error=error)
         if machine:
             self._ring_unfinished(launch_id)
@@ -6491,7 +6502,7 @@ class Orchestrator:
                     self.db.update_launch(
                         plan.launch_id, status="failed",
                         error=f"could not reach {p_name} to create the "
-                              f"instance ({said}); nothing was sent.",
+                              f"machine ({said}); nothing was sent.",
                         **_NO_CREATE_PENDING)
                     return None
                 except ProviderError as err:
@@ -6812,12 +6823,9 @@ class Orchestrator:
                 if self._took_too_long(waited(), policy.boot_timeout_seconds):
                     self.db.update_launch(
                         plan.launch_id, status="failed",
-                        error=f"instance {instance_id} could not be seen "
-                              f"to become active within "
-                              f"{policy.boot_timeout_seconds:.0f}s; the "
-                              f"last read failed ({why}). It may still "
-                              f"be running and billing; check the "
-                              f"dashboard and terminate it if unwanted.",
+                        error=f"the machine could not be seen to become "
+                              f"active within {_span(policy.boot_timeout_seconds)}, "
+                              f"and the last look failed ({why}); it{_MAY_RUN}",
                         ssh_unanswered_at=utcnow(),   # no connection was opened
                     )
                     self._ring_unfinished(plan.launch_id)
@@ -6840,7 +6848,7 @@ class Orchestrator:
                 # LAUNCH still failed, so status and error are unchanged.
                 self.db.update_launch(
                     plan.launch_id, status="failed",
-                    error=f"instance {instance_id} no longer exists",
+                    error="the machine no longer exists at the cloud",
                     terminated_at=utcnow(), resolved_at=utcnow(),
                 )
                 return None
@@ -6859,8 +6867,8 @@ class Orchestrator:
                 detail = getattr(instance, "status_detail", None)
                 fields: dict = {
                     "status": "failed",
-                    "error": f"instance entered status '{instance.status}' "
-                             f"while booting"
+                    "error": f"the cloud called the machine '{instance.status}' "
+                             f"while it was starting"
                              + (f": {detail}" if detail else ""),
                     # It never became active, so no connection was ever
                     # opened: its SSH never answered Manifold (see the
@@ -6879,10 +6887,8 @@ class Orchestrator:
             if self._took_too_long(waited(), policy.boot_timeout_seconds):
                 self.db.update_launch(
                     plan.launch_id, status="failed",
-                    error=f"instance {instance_id} did not become active within "
-                          f"{policy.boot_timeout_seconds:.0f}s; it may still be "
-                          f"running and billing; check the dashboard and terminate "
-                          f"it if unwanted.",
+                    error=f"the machine did not become active within "
+                          f"{_span(policy.boot_timeout_seconds)}; it{_MAY_RUN}",
                     ssh_unanswered_at=utcnow(),   # no connection was opened
                 )
                 self._ring_unfinished(plan.launch_id)
@@ -6947,10 +6953,9 @@ class Orchestrator:
                 if not (self.db.get_launch(launch_id) or {}).get("connected_at"):
                     self._fail_provisioning(
                         launch_id,
-                        f"instance {instance_id} never accepted an SSH "
-                        f"connection within "
-                        f"{policy.provisioning_timeout_seconds:.0f}s of "
-                        f"becoming reachable",
+                        f"the machine did not accept an SSH connection within "
+                        f"{_span(policy.provisioning_timeout_seconds)} of "
+                        f"becoming active",
                         ssh_never_answered=True,
                     )
                 return
@@ -7047,10 +7052,9 @@ class Orchestrator:
             if connected_at and self._provisioning_overdue(connected_at):
                 self._fail_provisioning(
                     launch_id,
-                    f"instance {instance_id} answered SSH and then stopped "
-                    f"answering: its connection has been {conn.state.value} "
-                    f"and the launch did not finish provisioning within "
-                    f"{budget:.0f}s of the first connection")
+                    f"the machine answered SSH and then stopped answering: its "
+                    f"connection has been {conn.state.value}, and it was not "
+                    f"set up within {_span(budget)} of the first connection")
             return
         if not connected_at:
             connected_at = utcnow()
@@ -7065,18 +7069,16 @@ class Orchestrator:
                 # says which, because the next step differs (read the init
                 # log / look at why the session died).
                 detail = (
-                    f"answered SSH but did not finish provisioning within "
-                    f"{budget:.0f}s (the driver and Docker are "
-                    f"installed by Manifold's boot script after first "
-                    f"boot; see /var/log/manifold-init.log on the box)"
+                    f"answered SSH but was not set up within "
+                    f"{_span(budget)} (Manifold's setup script installs the "
+                    f"driver and Docker after the first start; see "
+                    f"/var/log/manifold-init.log there)"
                     + await self._setup_step(conn, ". It got as far as: ")
                     if signal == "pending" else
-                    f"answered SSH, but Manifold could not ask it whether "
-                    f"provisioning had finished within {budget:.0f}s - the "
-                    f"session kept going away mid-question, so what state "
-                    f"the box reached is unknown")
-                self._fail_provisioning(
-                    launch_id, f"instance {instance_id} {detail}")
+                    f"answered SSH, but the connection broke at each question "
+                    f"for {_span(budget)}, so how far its setup came is not "
+                    f"known")
+                self._fail_provisioning(launch_id, f"the machine {detail}")
             return
         # The volume, BEFORE the docker check on purpose: a redial there
         # drops this session, and mkfs/mount issued into a session that is
@@ -7097,8 +7099,8 @@ class Orchestrator:
                     # including whether mkfs was ever issued.
                     self._fail_provisioning(
                         launch_id,
-                        f"instance {instance_id} could not be given its data "
-                        f"volume '{volume}': {detail}")
+                        f"the machine could not be given its data volume "
+                        f"'{volume}': {detail}")
                 return
         # Only on failure: a redial destroys every channel on the session,
         # and an unconditional cycle would kill a terminal somebody opened.
@@ -7127,7 +7129,7 @@ class Orchestrator:
                 + await self._setup_step(conn, ". It stopped at: ")
                 + ". The driver, Docker or the NVIDIA runtime may be missing, "
                   "so jobs may fail. Launch another one, or see "
-                  "/var/log/manifold-init.log on the instance.")
+                  "/var/log/manifold-init.log on the machine.")
             self.db.record_audit(
                 "backend", "provisioning_incomplete",
                 f"launch {launch_id}: instance {instance_id} promoted to "
@@ -7175,7 +7177,7 @@ class Orchestrator:
         if launch["lambda_instance_id"] in self.db.auto_managed_instance_ids():
             return      # its job rings, and ends the machine (Phase 268)
         name = self.db.machine_name(launch["lambda_instance_id"])
-        text = (launch["error"] or "").rstrip(".")
+        text = why_not_ready(launch["error"] or "")
         self.notifier.notify(
             "setup_incomplete", f"{name} is not ready to use",
             f"{text[:1].upper()}{text[1:]}. It costs money until it is ended.",
@@ -7237,13 +7239,13 @@ class Orchestrator:
         extra = {"ssh_unanswered_at": utcnow()} if ssh_never_answered else {}
         self.db.update_launch(
             launch_id, status="failed",
-            error=f"{detail}; it may still be running and billing; check the "
-                  f"dashboard and terminate it if unwanted.",
+            error=f"{detail}; it{_MAY_RUN}",
             **extra,
         )
         self.db.record_audit(
             "backend", "provisioning_timeout",
-            f"launch {launch_id}: {detail}; the instance was NOT terminated")
+            f"launch {launch_id}, instance {launch['lambda_instance_id']}: {detail}; "
+            f"the instance was NOT terminated")
         self._ring_unfinished(launch_id)
 
     def boot_script_via_cloud_init(self, launch: dict | None) -> bool:
@@ -7733,8 +7735,8 @@ class Orchestrator:
                     continue
                 self.db.update_launch(
                     launch["id"], status="failed",
-                    error="launch was interrupted by a backend restart "
-                          "before an instance was created; relaunch it",
+                    error="Manifold was restarted before a machine was created "
+                          "for this launch; launch again",
                 )
                 continue
             if launch["status"] != "booting":
@@ -7747,8 +7749,8 @@ class Orchestrator:
                 # flow; fail it rather than leave a zombie that never settles.
                 self.db.update_launch(
                     launch["id"], status="failed",
-                    error="launch was interrupted before an instance id was "
-                          "recorded; nothing to resume",
+                    error="Manifold was restarted before the cloud had named a "
+                          "machine for this launch",
                 )
                 continue
             resumed += self._resume(launch)

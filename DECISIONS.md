@@ -25367,3 +25367,18 @@ the `o` in `-euo` takes the next word, and the classifier read `pipefail` as the
   that needs S3 keys. It works in the regions where Lambda offers the adapter; the others
   say so, as before.
 - Not built: the same for the agents' `upload_file` and `download_file`.
+
+## 2026-12-30 - Phase 508: why a launch failed, in words
+
+- The history shows why a launch failed, and the bell says it: "instance 0920582c... did not
+  become active within 2400s; it may still be running and billing; check the dashboard and
+  terminate it if unwanted." It now reads "the machine did not become active within 40 min; it
+  may still be running and cost money: terminate it if you do not want it." The id is left out:
+  the row stands beside its machine, and the audit log keeps it.
+- `why_not_ready` in orchestrator.py gives the reason alone. The bell and a job that ends its
+  own machine used to cut the text each in its own way, and the bell said twice that it costs
+  money. Reasons that were stored before this still read right: the ending is found in both.
+- `nothing_came_of` knows a restart of Manifold by its text, old and new.
+- `readable.mjs` read only what is drawn. The choices of a list and the hints that a mouse
+  brings up kept "GPU instance" and "loopback port", so it reads those now as well.
+- "Default provider" is "Default cloud" in Settings; the API and the tools keep `provider`.

@@ -361,8 +361,8 @@ export function LaunchForm({
     (sshKeys?.default && sshKeys.ssh_keys.includes(sshKeys.default)
       ? sshKeys.default
       : (sshKeys?.ssh_keys[0] ?? ""));
-  // The tab opens on the account's default provider (Settings -> Default
-  // provider), so the form agrees with what an agent launching right now
+  // The tab opens on the account's default cloud (Settings, Default
+  // cloud), so the form agrees with what an agent launching right now
   // would get. The form always SENDS the provider explicitly, so what is
   // on screen is what launches, whatever the default does later.
   useEffect(() => {

@@ -20,7 +20,7 @@
 # On one machine (no group) it runs bridged and Ray binds 127.0.0.1 only
 # (--node-ip-address=127.0.0.1); nothing is published.
 name: ray-cluster
-description: Start a Ray cluster. On one machine, a Ray head bound to loopback; across a mesh-ready multi-node cluster (POST /clusters/{id}/jobs), a head on node 0 and a worker on every other node, joined over the private mesh with a per-run auth token.
+description: Start a Ray cluster. On one machine, a Ray head that only the machine itself can reach; across a mesh-ready multi-node cluster (POST /clusters/{id}/jobs), a head on node 0 and a worker on every other node, joined over the private mesh with a per-run auth token.
 # Pinned: every node must run the same Ray, and 2.61 is the version whose
 # listeners, flags and token rules Phase 118 was checked against.
 image: rayproject/ray:2.61.0-gpu

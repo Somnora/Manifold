@@ -91,7 +91,7 @@ export function HardwareGuide({
 
       {open && guide && guide.rungs.length === 0 && (
         <p className="mt-2 rounded border border-zinc-200 bg-zinc-50 px-3 py-2 text-[11px] text-zinc-500">
-          This provider has no GPU catalog to show yet.
+          There is no list of GPUs for this cloud yet.
         </p>
       )}
 

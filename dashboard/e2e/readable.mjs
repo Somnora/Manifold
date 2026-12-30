@@ -46,8 +46,16 @@ const readable = async (what) => {
 };
 const plain = async (what) => {
   // Our own names for things. The audit log keeps them: it shows what was recorded.
-  const ours = what.endsWith("audit") ? [] : (await page.locator("body").innerText())
-    .match(/[^\n]*\b(brains?|shootouts?|capsules?|cockpit|filebases?|swarm|principals?|harness|model hub|instances?)\b(?!\.md)[^\n]*/gi) ?? [];
+  // Also in the choices of a list and in the hints that a mouse brings up. A
+  // model's address (instance:<id>) is one of those.
+  const said = await page.evaluate(() => [
+    document.body.innerText,
+    ...[...document.querySelectorAll("option")].map((e) => e.textContent),
+    ...["title", "placeholder", "aria-label"].flatMap((name) =>
+      [...document.querySelectorAll(`[${name}]`)].map((e) => e.getAttribute(name))),
+  ].join("\n"));
+  const ours = what.endsWith("audit") ? [] : said
+    .match(/[^\n]*\b(brains?|shootouts?|capsules?|cockpit|filebases?|swarm|principals?|harness|model hub|instances?(?!:)|loopback|fixture|buckets)\b(?!\.md)[^\n]*/gi) ?? [];
   if (ours.length) ok(false, `${what} has words of ours:\n        ${ours.join("\n        ")}`);
 };
 

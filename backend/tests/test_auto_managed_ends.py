@@ -240,12 +240,15 @@ async def test_a_job_ends_with_its_machine(rig, lifecycle, then):
 
 # == the machine never gets ready (Phase 268) ===================================================
 
-TOO_SLOW = ("instance i-1 did not become active within 2400s; it may still be running and "
-            "billing; check the dashboard and terminate it if unwanted.")
+TOO_SLOW = ("the machine did not become active within 40 min; it may still be running and "
+            "cost money: terminate it if you do not want it.")
 
 
 @pytest.mark.parametrize("error, said", [
-    (TOO_SLOW, "instance i-1 did not become active within 2400s"),
+    (TOO_SLOW, "the machine did not become active within 40 min"),
+    ("internal error: a bug; its machine may still be running and cost money: terminate "
+     "it if you do not want it.", "internal error: a bug"),
+    # From before Phase 508.
     ("instance i-1 could not be seen to become active within 5s; the last read failed (X). "
      "It may still be running and billing; check the dashboard and terminate it if unwanted.",
      "instance i-1 could not be seen to become active within 5s; the last read failed (X)"),

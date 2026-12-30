@@ -6,7 +6,7 @@ export const SETTINGS_TABS = [
   {
     id: "cloud",
     label: "Clouds & storage",
-    holds: "Lambda, Google Cloud, Shadeform, default provider, S3 storage keys",
+    holds: "Lambda, Google Cloud, Shadeform, default cloud, S3 storage keys",
   },
   {
     id: "models",

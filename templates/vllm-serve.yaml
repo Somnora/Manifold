@@ -3,7 +3,7 @@
 # The port is bound to 127.0.0.1 on the instance by the dispatcher; reach it
 # from your machine through the backend's SSH port forward.
 name: vllm-serve
-description: Serve a model with vLLM (OpenAI-compatible API on a loopback port). Supports multi-LoRA subagent personas and speculative decoding draft models. Standard HF Transformers repos or local paths only.
+description: Serve a model with vLLM (OpenAI-compatible API, reached through Manifold only). Supports multi-LoRA subagent personas and speculative decoding draft models. Standard HF Transformers repos or local paths only.
 image: vllm/vllm-openai:latest
 
 # The image's own ENTRYPOINT is `vllm serve` and would consume this
@@ -136,7 +136,7 @@ parameters:
   - name: port
     type: integer
     default: 8080
-    description: Container port for the API server (loopback-only on the host)
+    description: Container port for the API server (only the machine itself can reach it)
   - name: tensor_parallel
     type: integer
     min: 1

@@ -690,7 +690,7 @@ class BrainRegistry:
                 ref=(f"instance:{ep.instance_id}" if first
                      else f"instance:{ep.instance_id}:{ep.port}"),
                 kind="instance",
-                label=f"{ep.model_id} (GPU instance"
+                label=f"{ep.model_id} (GPU machine"
                       + (", registered" if ep.registered else "")
                       + (", embeddings only" if self._gives_embeddings(ep.task_id)
                          else "") + ")",

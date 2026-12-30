@@ -261,7 +261,7 @@ async def test_the_budget_fails_the_launch_and_leaves_the_box_running(
 
     launch = gate.launch()
     assert launch["status"] == "failed"
-    assert "still be running and billing" in launch["error"]
+    assert "still be running and cost money" in launch["error"]
     assert gate.client.instances[gate.instance_id].status == "active"
     assert gate.instance_id in gate.orch.connections
     assert len(gate.audits("provisioning_timeout")) == 1
@@ -293,7 +293,7 @@ async def test_a_connection_that_drops_after_answering_once_still_ages_out(
     assert launch["status"] == "failed"
     assert "answered SSH and then stopped answering" in launch["error"]
     assert "reconnecting" in launch["error"]
-    assert "still be running and billing" in launch["error"]
+    assert "still be running and cost money" in launch["error"]
     assert len(gate.audits("provisioning_timeout")) >= 1
     # Never destroyed to tidy up a status field.
     assert gate.client.instances[gate.instance_id].status == "active"
@@ -330,7 +330,7 @@ async def test_a_box_that_stops_answering_mid_question_says_that(tmp_path, db):
 
     launch = gate.launch()
     assert launch["status"] == "failed"
-    assert "could not ask it whether provisioning had finished" in launch["error"]
+    assert "the connection broke at each question" in launch["error"]
     assert "manifold-init.log" not in launch["error"]
 
 
@@ -341,7 +341,7 @@ async def test_a_box_that_is_still_installing_says_where_to_look(tmp_path, db):
 
     await gate.sweep()
 
-    assert "did not finish provisioning" in gate.launch()["error"]
+    assert "was not set up within" in gate.launch()["error"]
     assert "/var/log/manifold-init.log" in gate.launch()["error"]
 
 
@@ -448,7 +448,8 @@ async def test_a_setup_that_takes_too_long_says_where_it_is_and_rings(tmp_path, 
     assert launch["status"] == "failed"
     assert ". It got as far as: driver; it may still be running" in launch["error"]
     [(kind, _title, body)] = bell.rung
-    assert kind == "setup_incomplete" and body.startswith("Instance i-gce answered SSH")
+    assert kind == "setup_incomplete" and body.startswith("The machine answered SSH")
+    assert body.endswith("It got as far as: driver. It costs money until it is ended.")
 
 
 def _on_shadeform(gate: "Gate") -> None:
@@ -497,7 +498,7 @@ async def test_where_cloud_init_does_not_run_the_script_a_missing_marker_fails(
     await gate.sweep()
     launch = gate.launch()
     assert launch["status"] == "failed"
-    assert "did not finish provisioning" in launch["error"]
+    assert "was not set up within" in launch["error"]
     assert gate.client.instances[gate.instance_id].status == "active"
 
 
@@ -693,8 +694,8 @@ async def test_a_box_that_never_answers_ssh_does_not_sit_in_booting(tmp_path,
 
     settled = await orch.wait_for_launch(launch["id"], timeout=5.0)
     assert settled["status"] == "failed"
-    assert "never accepted an SSH connection" in settled["error"]
-    assert "still be running and billing" in settled["error"]
+    assert "did not accept an SSH connection" in settled["error"]
+    assert "still be running and cost money" in settled["error"]
     assert settled["connected_at"] is None
     assert settled["ssh_unanswered_at"] is not None
     await orch.shutdown()

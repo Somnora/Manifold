@@ -183,7 +183,7 @@ parameters:
   - name: port
     type: integer
     default: 8080
-    description: The API port (127.0.0.1 on node 0 across nodes; the loopback publish on one machine).
+    description: The API port (only node 0 itself, or the one machine, can reach it).
   - name: tensor_parallel
     type: integer
     min: 1

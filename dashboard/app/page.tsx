@@ -120,8 +120,8 @@ export default function InstancesPage() {
       )}
       {setup && !setup.mock && !anyCloudConfigured && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <span className="font-medium">No cloud provider key yet:</span> add a
-          Lambda, Google Cloud, or Shadeform credential in{" "}
+          <span className="font-medium">No cloud is set up yet:</span> add a key
+          for Lambda or Shadeform, or your Google login, in{" "}
           <Link href="/settings" className="font-medium underline">
             Settings
           </Link>{" "}

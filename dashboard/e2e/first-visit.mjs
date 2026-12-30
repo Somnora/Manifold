@@ -94,7 +94,7 @@ const install = async (status) => {
   const read = page.waitForResponse((r) => r.url() === `${BASE}/settings/status`);
   await page.reload({ waitUntil: "domcontentloaded" });
   await read;
-  await page.getByText("No cloud provider key yet:").waitFor();
+  await page.getByText("No cloud is set up yet:").waitFor();
   await page.waitForTimeout(500);
   ok(await welcome.count() === 0, "and the welcome does not come back");
 
@@ -169,7 +169,7 @@ const install = async (status) => {
   await page.getByText("The key works and is in use.").waitFor();
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByText("Set your limits").waitFor();
-  ok(await page.getByText("No cloud provider key yet:").waitFor({ state: "detached", timeout: 3000 })
+  ok(await page.getByText("No cloud is set up yet:").waitFor({ state: "detached", timeout: 3000 })
        .then(() => true, () => false), "once the key is saved, the page does not say that there is none");
   await page.waitForTimeout(500);
   ok(await page.getByText("Set your limits").count() === 1, "and the guide goes on to the limits");
@@ -436,7 +436,7 @@ const install = async (status) => {
   const clouds = page.locator("label", { has: page.locator('input[name="default-provider"]') });
   await clouds.first().waitFor();
   const said = await clouds.allInnerTexts();
-  ok(said.length === 3 && said.every((text) => /not configured yet/.test(text)),
+  ok(said.length === 3 && said.every((text) => /not set up yet/.test(text)),
      `every cloud without a key is called that (${said.map((t) => t.replace(/\s+/g, " ")).join(" | ")})`);
   await page.close();
 }

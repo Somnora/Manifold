@@ -85,7 +85,7 @@ export function SpendChart({
   if (series.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500">
-        No spend in this window.
+        Nothing was spent in this time.
       </div>
     );
   }
@@ -106,7 +106,7 @@ export function SpendChart({
         <p className="font-mono text-xs tabular-nums text-zinc-500">
           {active
             ? `${bucketLabel(active.bucket)} · ${formatMoney(active.usd)} · ${active.launches} launch${active.launches === 1 ? "" : "es"}`
-            : `${series.length} buckets · ${currency}`}
+            : `in ${currency}`}
         </p>
       </div>
 
@@ -116,7 +116,7 @@ export function SpendChart({
           height={HEIGHT}
           className="block"
           role="img"
-          aria-label="Spend per bucket over the selected window"
+          aria-label="Spend over the chosen time"
           onMouseLeave={() => setHover(null)}
         >
           {ticks.map((t) => (

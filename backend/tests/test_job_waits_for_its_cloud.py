@@ -127,6 +127,8 @@ async def test_what_can_never_start_still_fails(rig, monkeypatch):
 @pytest.mark.parametrize("fields, why", [
     (dict(error="launch was interrupted by a backend restart before an instance "
                 "was created; relaunch it"), "Manifold was restarted during the launch"),
+    (dict(error="Manifold was restarted before a machine was created for this launch; "
+                "launch again"), "Manifold was restarted during the launch"),
     (dict(error="Lambda could not be reached for this, so nothing was sent "
                 "(ConnectError)."), "the cloud could not be reached")])
 async def test_a_job_whose_launch_never_reached_the_cloud_asks_again(rig, fields, why):

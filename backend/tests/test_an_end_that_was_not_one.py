@@ -87,11 +87,11 @@ async def test_a_launch_that_broke_says_that_its_machine_may_run(
     machine = launch["lambda_instance_id"]
     assert launch["status"] == "failed" and machine
     assert launch["error"] == (
-        f"internal error: a bug; instance {machine} may still be running and billing; "
-        f"check the dashboard and terminate it if unwanted.")
+        "internal error: a bug; its machine may still be running and cost money: "
+        "terminate it if you do not want it.")
     [(kind, title, body)] = bell
     assert (kind, title) == ("setup_incomplete", "gpu_1x_a10 is not ready to use")
-    assert "a bug; instance" in body
+    assert body == "Internal error: a bug. It costs money until it is ended."
 
 
 async def test_one_that_broke_before_there_was_a_machine_does_not(
