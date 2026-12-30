@@ -293,7 +293,7 @@ async function workspaces() {
   const over = page.locator("details", { hasText: "ended workspace" }).getByRole("listitem");
   const folded = await over.count() === 0;
   await page.getByText("1 ended workspace", { exact: true }).click();
-  ok(folded && /1 machine gpu_1x_a10 in us-east-1 · ended /.test(await over.innerText()),
+  ok(folded && /1 machine (gpu_1x_a10|1x A10 \(24 GB PCIe\)) in us-east-1 · ended /.test(await over.innerText()),
      "a workspace that has ended is one line, folded away");
   await page.close();
 }
@@ -745,10 +745,10 @@ async function whatIsFree() {
     filesystem: null, auto_launch: 0, detail: null }] }));
   // One that failed, and wanted no filesystem.
   await answer("/launches", () => ({ launches: [{ id: "l-0", provider: "lambda", status: "failed",
-    created_at: new Date().toISOString(), requested_type: "dear", requested_gpu: "2 dollar GPU",
-    launched_type: null, region: "r3", filesystem: "", connection_mode: "direct-ssh",
+    created_at: new Date().toISOString(), requested_type: "dear", launched_type: null, region: "r3", filesystem: "", connection_mode: "direct-ssh",
     hourly_rate_cents: 200, attempts: 5, error: "No capacity.", found_no_gpu: true, settled: true,
     lambda_instance_id: null, launched_at: null, active_at: null, terminated_at: null }] }));
+  await answer("/machine-types", () => ({ machine_types: { lambda: { dear: "2 dollar GPU" } } }));
   const sent = [];
   await page.route((url) => url.pathname === "/instances", (route) => {
     if (route.request().method() !== "POST") return route.fallback();

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { api, type Launch } from "@/lib/api";
+import { useGpuWords } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { StatusBadge } from "@/components/Badge";
 import { Asked, remember } from "@/components/Asked";
@@ -130,6 +131,7 @@ function WorklogLedger() {
 // carries those launches as a bounded range.
 function SpendLedger() {
   const { data: launches, error } = usePolling(() => api.launches(), 5000);
+  const gpu = useGpuWords();
 
   const rows = launches ?? [];
 
@@ -164,7 +166,7 @@ function SpendLedger() {
           </thead>
           <tbody className="divide-y divide-zinc-100">
             {rows.map((l) => (
-              <LaunchRow key={l.id} launch={l} />
+              <LaunchRow key={l.id} launch={l} gpu={(type) => gpu(type, l.provider)} />
             ))}
             {rows.length === 0 && (
               <tr>
@@ -187,7 +189,13 @@ function SpendLedger() {
   );
 }
 
-function LaunchRow({ launch: l }: { launch: Launch }) {
+function LaunchRow({
+  launch: l,
+  gpu,
+}: {
+  launch: Launch;
+  gpu: (type: string) => string;
+}) {
   const [open, setOpen] = useState(false);
 
   // Wall clock between two timestamps the record HAS. When there is no end
@@ -203,7 +211,8 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
             1000,
         )
       : null;
-  const fellBack = l.launched_type && l.launched_type !== l.requested_type;
+  const fellBack =
+    l.launched_type && l.launched_type !== l.requested_type && gpu(l.launched_type);
   const script = l.bootstrap?.state === "exited" && l.bootstrap.exit_code !== 0
     ? l.bootstrap : null;
 
@@ -228,11 +237,11 @@ function LaunchRow({ launch: l }: { launch: Launch }) {
         </td>
         <td className="px-4 py-2">
           {l.name && <span className="mr-1.5 font-medium text-zinc-900">{l.name}</span>}
-          {l.requested_gpu ?? l.requested_type}
+          {gpu(l.requested_type)}
           {fellBack && (
             <span className="text-zinc-500">
               {" "}
-              (launched {l.launched_gpu ?? l.launched_type})
+              (launched {fellBack})
             </span>
           )}
           {l.created_by && (

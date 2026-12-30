@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { api, ApiError, type AutowakeAlias } from "@/lib/api";
 import { SETTINGS_TABS, type SettingsTab } from "@/lib/settingsTabs";
 import { cloudName } from "@/lib/format";
+import { useGpuWords } from "@/lib/useClouds";
 import { usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
 import { WithLinks } from "@/components/WithLinks";
@@ -412,6 +413,7 @@ const WAKE_WORDS: Record<string, string> = {
 };
 
 function GatewayAliasesCard() {
+  const gpu = useGpuWords();
   const {
     data: cfg,
     error: cfgErr,
@@ -732,7 +734,7 @@ function GatewayAliasesCard() {
                     <span className="mx-1.5 text-zinc-400">→</span>
                     <span className="font-mono text-zinc-600">{a.model_id}</span>
                     <span className="ml-2 text-zinc-400">
-                      ({[cloudName(a.provider), a.instance_type, a.region].filter(Boolean).join(", ")})
+                      ({[cloudName(a.provider), gpu(a.instance_type, a.provider), a.region].filter(Boolean).join(", ")})
                     </span>
                   </div>
                   <div className="flex items-center gap-2">

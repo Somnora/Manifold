@@ -19,7 +19,7 @@ import { WithLinks } from "@/components/WithLinks";
 import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { ModalPortal } from "@/components/ModalPortal";
 import { endAnyway } from "@/lib/endAnyway";
-import { useUsualCloud } from "@/lib/useClouds";
+import { useGpuWords, useUsualCloud } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -65,6 +65,7 @@ function isActiveJob(t: Task): boolean {
 
 export default function JobsPage() {
   const router = useRouter();
+  const gpu = useGpuWords();
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateErrors, setTemplateErrors] = useState<Record<string, string>>({});
   const { data: presets } = usePolling(() => api.modelPresets(), ONCE);
@@ -313,7 +314,7 @@ export default function JobsPage() {
         : "";
       setNotice(
         (autoConfig
-          ? `Queued “${jobTitle(task.template)}” (${task.id}): Manifold will rent a ${autoConfig.gpu_type} for it${chained}`
+          ? `Queued “${jobTitle(task.template)}” (${task.id}): Manifold will rent a ${gpu(autoConfig.gpu_type, autoConfig.provider)} for it${chained}`
           : `Queued “${jobTitle(task.template)}” (${task.id})${chained}`) +
           (files.length
             ? `. ${files.length === 1 ? files[0].path : `${files.length} files`} will be put on its filesystem before it starts`

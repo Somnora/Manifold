@@ -89,7 +89,7 @@ await chip.waitFor({ timeout: 30000 });
 const note = await notes.first().innerText();
 ok(note.includes("Lambda AI did not say what is running there"), "the silent cloud is named");
 ok(note.includes("no answer after 8 seconds"), "and what went wrong");
-ok(note.includes("gpu_1x_h100_sxm5 in us-west-1 at $4.29/hr"),
+ok(note.includes("1x H100 (80 GB SXM5) in us-west-1 at $4.29/hr"),
    "a launch that no list has shown yet is named with its price");
 ok(/as of /.test(await body.innerText()), "the box's card says how old it is");
 const total = `$${(box.hourly_rate_usd + 4.29).toFixed(2)}/hr`;

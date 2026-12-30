@@ -13,6 +13,7 @@ import {
 import { ApprovalsPanel } from "@/components/ApprovalsPanel";
 import { Asked } from "@/components/Asked";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { useGpuWords } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { PageTitle } from "@/components/PageTitle";
 import { Badge, StatusBadge } from "@/components/Badge";
@@ -37,6 +38,7 @@ const KIND_TONE: Record<Brain["kind"], string> = {
 // is recorded below and on the Activity page's audit trail; budget and concurrency
 // guards bind the autopilot exactly as they bind you.
 export default function AutopilotPage() {
+  const gpu = useGpuWords();
   const [picked, setPicked] = useState<{ ref: string; label: string } | null>(null);
   const [goal, setGoal] = useState("");
   const [maxSteps, setMaxSteps] = useState(20);
@@ -378,7 +380,7 @@ export default function AutopilotPage() {
           className={`space-y-3 ${runsStale ? "pointer-events-none opacity-40" : ""}`}
         >
           {(runs ?? []).map((run) => (
-            <RunCard key={run.id} run={run} onChanged={refresh} />
+            <RunCard key={run.id} run={run} gpu={gpu} onChanged={refresh} />
           ))}
           {/* Only a fact once the list has loaded. */}
           {runs != null && runs.length === 0 && (
@@ -455,7 +457,15 @@ export default function AutopilotPage() {
   );
 }
 
-function RunCard({ run, onChanged }: { run: AgentRun; onChanged: () => void }) {
+function RunCard({
+  run,
+  gpu,
+  onChanged,
+}: {
+  run: AgentRun;
+  gpu: (type: string) => string;
+  onChanged: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [notCancelled, setNotCancelled] = useState("");
 
@@ -497,7 +507,7 @@ function RunCard({ run, onChanged }: { run: AgentRun; onChanged: () => void }) {
                 key={machine.launch_id}
                 tone="amber"
                 label={
-                  `still on: ${machine.instance_type}` +
+                  `still on: ${gpu(machine.instance_type)}` +
                   (machine.hourly_rate_usd == null
                     ? ""
                     : `, $${machine.hourly_rate_usd.toFixed(2)}/h`)

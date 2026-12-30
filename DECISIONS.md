@@ -26272,3 +26272,19 @@ have none.
 **Why:** On the owner's Mac all nine failed launches were followed by another one within
 a quarter of an hour, three of them for the same GPU. The form had to be filled in by hand,
 beside a card that said "gpu_1x_a10 in us-west-2".
+
+## 2026-12-30 - Phase 562: every page names a GPU in words
+
+**Decided:** `GET /machine-types` hands out what each cloud calls its machine types, from
+the table of Phase 561, and asks no cloud for it. The pages use it through
+`useGpuWords()`: launches, costs by hardware, workspaces, clouds that do not answer,
+machines that are turned off, Autopilot's list, names for models, and the notice after a
+job was queued. A type that nobody can name, or that two clouds have under different
+words, is shown as it is. The two fields that Phase 561 had put on each launch are gone.
+
+**Alternatives:** A field with the words in each of those eight answers: eight places to
+forget, and agents, who need the code, would read both. Reading the cloud's catalog on
+each page: it asks the cloud, and a silent cloud is one of the cases.
+
+**Why:** After Phase 561 the same machine was "1x A10 (24 GB PCIe)" on its launch and
+"gpu_1x_a10" in the costs right above it.

@@ -561,9 +561,6 @@ export type Launch = {
   name?: string; // the machine's, as on its card; absent while there is none
   requested_type: string;
   launched_type: string | null;
-  // What the cloud calls them; absent while its catalog was never read.
-  requested_gpu?: string;
-  launched_gpu?: string;
   region: string;
   filesystem: string | null;
   connection_mode: string;
@@ -1356,6 +1353,12 @@ export const api = {
   // provider as the account default, so a caller that omits it here can be
   // listing one cloud and submitting to another. See LAMBDA_PROVIDER.
   // With a template, the machines that a job of it is refused say why.
+  // What each cloud calls its machine types; see useGpuWords.
+  machineTypes: () =>
+    request<{ machine_types: Record<string, Record<string, string>> }>(
+      "/machine-types",
+    ).then((r) => r.machine_types),
+
   instanceTypes: (provider: string, template = "") =>
     request<Record<string, InstanceTypeInfo>>(
       `/instance-types?provider=${encodeURIComponent(provider)}` +

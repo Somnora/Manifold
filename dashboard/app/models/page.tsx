@@ -1042,7 +1042,7 @@ function DeployModelWizard({
                 <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-zinc-600">
                   {chosen.notes.map((n, i) => (
                     <li key={i}>
-                      {chosen.instance_type}: {n}
+                      {chosen.description || chosen.instance_type}: {n}
                     </li>
                   ))}
                 </ul>

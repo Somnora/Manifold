@@ -6,6 +6,7 @@ import {
   api,
   type SpendSummary,
 } from "@/lib/api";
+import { useGpuWords } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { formatMoney } from "@/lib/format";
 import { BudgetBurndown } from "@/components/BudgetBurndown";
@@ -236,6 +237,7 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
   const [groupBy, setGroupBy] = useState<"instance_type" | "created_by">(
     "instance_type",
   );
+  const gpu = useGpuWords();
   const { data, error } = usePolling(
     () =>
       Promise.all([
@@ -309,8 +311,8 @@ function SpendTrend({ tzOffsetMinutes }: { tzOffsetMinutes: number }) {
             {rows.slice(0, SHOWN).map((r) => (
               <li key={r.key} className="text-sm">
                 <div className="flex items-baseline justify-between gap-3">
-                  <span className="font-mono text-xs text-zinc-700">
-                    {r.key}
+                  <span className="text-xs text-zinc-700">
+                    {groupBy === "instance_type" ? gpu(r.key) : r.key}
                   </span>
                   <span className="tabular-nums text-zinc-900">
                     {formatMoney(r.usd)}

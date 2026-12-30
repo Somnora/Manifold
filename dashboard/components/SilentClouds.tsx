@@ -4,12 +4,14 @@ import { type Fleet } from "@/lib/api";
 import { GoogleSignIn } from "@/components/GoogleSignIn";
 import { WithLinks } from "@/components/WithLinks";
 import { cloudName, formatDate, formatMoney } from "@/lib/format";
+import { useGpuWords } from "@/lib/useClouds";
 
 // Clouds that did not say what they are running, above the list of instances.
 //
 // A cloud that failed used to be left out without a word, and the page went
 // on to say "No instances running. Nothing is billing." while one was.
 export function SilentClouds({ fleet }: { fleet: Fleet }) {
+  const gpu = useGpuWords();
   return fleet.clouds_not_answering.map((cloud) => {
     const shown = fleet.instances.filter(
       (box) => box.as_of && box.provider === cloud.provider,
@@ -44,7 +46,7 @@ export function SilentClouds({ fleet }: { fleet: Fleet }) {
             {cloud.on_record
               .map(
                 (box) =>
-                  `${box.instance_type} in ${box.region}` +
+                  `${gpu(box.instance_type, cloud.provider)} in ${box.region}` +
                   (box.hourly_rate_usd == null
                     ? ""
                     : ` at ${formatMoney(box.hourly_rate_usd)}/hr`),

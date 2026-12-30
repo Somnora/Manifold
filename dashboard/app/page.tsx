@@ -23,6 +23,7 @@ import {
 } from "@/components/SpendSummary";
 import { knownBurn } from "@/lib/fleet";
 import { formatMoney } from "@/lib/format";
+import { useGpuWords } from "@/lib/useClouds";
 
 const IN_FLIGHT = ["launching", "retrying", "booting"];
 const RECENT_FAILURE_WINDOW_MS = 15 * 60 * 1000;
@@ -42,6 +43,7 @@ export default function InstancesPage() {
   );
   // Spend is the backend's number, polled slowly (see SpendSummary).
   const { data: spend } = useSpendSummary();
+  const gpu = useGpuWords();
   const instances = data?.instances ?? [];
   const silentClouds = data?.clouds_not_answering ?? [];
   const launches = data?.launches ?? [];
@@ -243,12 +245,18 @@ export default function InstancesPage() {
             Pending launches
           </h2>
           {inFlight.map((l) => (
-            <PendingLaunchCard key={l.id} launch={l} onChanged={refresh} />
+            <PendingLaunchCard
+              key={l.id}
+              launch={l}
+              gpu={gpu(l.requested_type, l.provider)}
+              onChanged={refresh}
+            />
           ))}
           {failed.map((l) => (
             <FailedLaunchCard
               key={l.id}
               launch={l}
+              gpu={gpu(l.requested_type, l.provider)}
               onWatch={setWanted}
               onAgain={() =>
                 fillIn({
@@ -311,9 +319,11 @@ export default function InstancesPage() {
 
 function PendingLaunchCard({
   launch,
+  gpu,
   onChanged,
 }: {
   launch: Launch;
+  gpu: string;
   onChanged: () => void;
 }) {
   const [cancelling, setCancelling] = useState(false);
@@ -338,7 +348,7 @@ function PendingLaunchCard({
         <div className="flex items-center gap-2">
           <StatusBadge status={launch.status} />
           <span className="text-sm font-medium">
-            {launch.requested_gpu ?? launch.requested_type} in {launch.region}
+            {gpu} in {launch.region}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -364,11 +374,13 @@ function PendingLaunchCard({
 
 function FailedLaunchCard({
   launch,
+  gpu,
   onDismiss,
   onAgain,
   onWatch,
 }: {
   launch: Launch;
+  gpu: string;
   onDismiss: () => void;
   onAgain: () => void;
   onWatch: (wanted: Wanted) => void;
@@ -379,7 +391,7 @@ function FailedLaunchCard({
         <div className="flex items-center gap-2">
           <StatusBadge status="failed" />
           <span className="text-sm font-medium">
-            {launch.requested_gpu ?? launch.requested_type} in {launch.region}
+            {gpu} in {launch.region}
           </span>
           <span className="text-xs text-zinc-500">
             after {launch.attempts} attempt{launch.attempts === 1 ? "" : "s"}

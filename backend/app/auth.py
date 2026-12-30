@@ -145,6 +145,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/notifications"): "viewer",
     ("GET", "/agent/context/{session_id}"): "viewer",
     ("GET", "/instance-types"): "viewer",
+    ("GET", "/machine-types"): "viewer",
     ("GET", "/launch-options"): "viewer",
     ("GET", "/regions"): "viewer",
     ("GET", "/ssh-keys"): "viewer",

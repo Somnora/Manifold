@@ -19,7 +19,7 @@ import { modelName, nameFromLink } from "@/lib/modelName";
 import { ask } from "@/components/Ask";
 import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
-import { useLambda } from "@/lib/useClouds";
+import { useGpuWords, useLambda } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { motion, AnimatePresence } from "framer-motion";
 import { Terminal, Server, Cpu, Database, Network, Power, RefreshCw, Layers, Sparkles } from "lucide-react";
@@ -42,6 +42,7 @@ const NETWORK: Record<string, string> = {
 
 export function ClusterPanel() {
   const { data: clusters, error, refresh } = usePolling(api.clusters, 5000);
+  const gpu = useGpuWords();
   const [showLaunchModal, setShowLaunchModal] = useState(false);
   const [selectedCluster, setSelectedCluster] = useState<Cluster | null>(null);
 
@@ -336,7 +337,7 @@ export function ClusterPanel() {
                     <Cpu className="w-3.5 h-3.5 text-zinc-400" />
                     <span>
                       {c.node_count === 1 ? "1 machine" : `${c.node_count} machines`}
-                      {" · "}<strong className="text-zinc-700">{c.gpu_type}</strong>
+                      {" · "}<strong className="text-zinc-700">{gpu(c.gpu_type, "lambda")}</strong>
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -758,6 +759,7 @@ export function ClusterPanel() {
 
 // One line each. Every one kept its whole card for good, and the list only grew.
 function EndedWorkspaces({ clusters }: { clusters: Cluster[] }) {
+  const gpu = useGpuWords();
   if (clusters.length === 0) return null;
   return (
     <details className="mt-2 text-xs text-zinc-500">
@@ -768,7 +770,7 @@ function EndedWorkspaces({ clusters }: { clusters: Cluster[] }) {
         {clusters.map((c) => (
           <li key={c.id}>
             <span className="font-medium text-zinc-700">{c.name || c.id}</span>
-            {` · ${c.node_count === 1 ? "1 machine" : `${c.node_count} machines`} ${c.gpu_type} in ${c.region}`}
+            {` · ${c.node_count === 1 ? "1 machine" : `${c.node_count} machines`} ${gpu(c.gpu_type, "lambda")} in ${c.region}`}
             {c.terminated_at && ` · ended ${new Date(c.terminated_at).toLocaleString()}`}
           </li>
         ))}
@@ -962,6 +964,7 @@ function ServeOnClusterModal({
   onClose: () => void;
   onQueued: (message: string) => void;
 }) {
+  const gpu = useGpuWords();
   const [modelId, setModelId] = useState("Qwen/Qwen2.5-72B-Instruct");
   const [purpose, setPurpose] = useState("A model for agents");
   const [engine, setEngine] = useState<"auto" | "vllm" | "sglang">("auto");
@@ -1002,7 +1005,7 @@ function ServeOnClusterModal({
               Serve a model on this workspace
             </h3>
             <p className="mt-0.5 text-xs text-zinc-500">
-              {cluster.name || cluster.id} · {cluster.node_count} machines ({cluster.gpu_type})
+              {cluster.name || cluster.id} · {cluster.node_count} machines ({gpu(cluster.gpu_type, "lambda")})
             </p>
           </div>
           <button
