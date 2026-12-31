@@ -325,7 +325,7 @@ def test_an_unnamed_auto_managed_job_follows_the_default_at_submission(
         set_default_provider(client, "gcp")
         r = _queue_auto(client)
         assert r.status_code == 400, r.text
-        assert "gcp" in r.json()["detail"]
+        assert "at Google Cloud" in r.json()["detail"]
         assert "gpu_1x_a10" in r.json()["detail"]
         assert mock.launch_calls == []
 

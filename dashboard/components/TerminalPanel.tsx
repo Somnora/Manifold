@@ -549,21 +549,18 @@ export function TerminalPanel({
           {fill ? "" : " · drag the bottom-right corner to resize"}
         </span>
         <span className="flex items-center gap-1.5 text-xs">
-          {/* amber `dom` = the GPU renderer did not take, so heavy output
-              will be slow; see the console for why. */}
-          <span
-            title={
-              renderer === "webgl"
-                ? "GPU (WebGL) renderer active"
-                : "DOM renderer (slow under heavy output); WebGL unavailable, see console"
-            }
-            className={`font-mono ${
-              renderer === "webgl" ? "text-zinc-500" : "text-amber-500"
-            }`}
-          >
-            {renderer}
-          </span>
-          <span className="text-zinc-600">·</span>
+          {/* The WebGL renderer did not take; the console says why. */}
+          {status === "open" && renderer === "dom" && (
+            <>
+              <span
+                title="This window cannot use the graphics card for the text, so a lot of output at once is drawn slowly. Nothing is lost."
+                className="text-amber-500"
+              >
+                slow drawing
+              </span>
+              <span className="text-zinc-600">·</span>
+            </>
+          )}
           <span
             title={
               status === "reconnecting" && !why

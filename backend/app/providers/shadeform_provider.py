@@ -544,8 +544,8 @@ def plan_launch(row: Optional[dict], *, region: str, instance_type: str,
     """
     if filesystem_names:
         raise ProviderError(
-            f"Shadeform launches are scratch-only: Manifold does not attach "
-            f"persistent storage there, and this launch names "
+            f"A Shadeform machine cannot have a filesystem: Manifold does not "
+            f"attach persistent storage there, and this launch names "
             f"{', '.join(filesystem_names)}. Launch without a filesystem.")
     cloud, shade_type = split_type_name(instance_type)
     region_cloud, shade_region = split_region_name(region)

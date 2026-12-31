@@ -71,9 +71,9 @@ def storage_note(provider: str, beside: dict, *,
     """One sentence on what this cloud's storage labels mean, or "" when
     the labels need no explaining. `beside` is storage_beside's answer."""
     if not filesystem_supported:
-        return (f"{provider} has no persistent storage in Manifold: every "
-                f"launch there is scratch-only, and files on the instance "
-                f"are gone at termination unless they are synced first.")
+        return (f"{provider} has no persistent storage in Manifold: files "
+                f"there are on the instance's own disk, and are gone at "
+                f"termination unless they are synced first.")
     if "filesystems_unknown" in beside:
         return (f"the {provider} filesystems could not be listed "
                 f"({beside['filesystems_unknown']}), so its machines say storage "

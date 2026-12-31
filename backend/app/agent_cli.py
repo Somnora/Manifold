@@ -1434,7 +1434,7 @@ class AgentCLI:
         for cloud in fleet.get("clouds_not_answering") or []:
             on_record = len(cloud.get("on_record") or [])
             self.ui.warn(
-                f"{cloud.get('provider')} did not say what is running there "
+                f"{cloud.get('name') or cloud.get('provider')} did not say what is running there "
                 f"({cloud.get('problem')})."
                 + (f" {on_record} launch(es) there may be running and billing."
                    if on_record else ""))

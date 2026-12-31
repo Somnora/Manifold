@@ -77,6 +77,7 @@ from .connections import (
 from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
 from .config import env_value_problem, update_env_file
+from .diagnostics import ASKED_TO_WAIT
 from .disk import DISK_FULL, disk_is_full, replace_file
 from .lambda_api import (
     FilesystemInfo,
@@ -188,7 +189,7 @@ from .terminal_sessions import (
 from .providers import ProviderRegistry, LambdaProvider, GCPProvider, MockGCPProvider, RealGCPProvider
 from .providers import MockShadeformProvider, RealShadeformProvider
 from .providers.base import (ProviderAuthRefused, ProviderError,
-                             ProviderUnavailable, ProviderUnreachable)
+                             ProviderUnavailable, ProviderUnreachable, cloud_name)
 from .subagent_engine import engine, NoHealthyEndpoint, SubagentDispatchError
 
 logger = logging.getLogger("manifold.main")
@@ -3726,7 +3727,8 @@ def create_app(
     asked_again = AskedAgain()
 
     @app.post("/instances/{instance_id}/run")
-    async def run_instance_command(instance_id: str, req: RunCommandRequest):
+    async def run_instance_command(instance_id: str, req: RunCommandRequest,
+                                   request: Request):
         """Run one command on the instance over the managed SSH connection.
 
         This is the SSH-parity endpoint for agents: everything a shell could
@@ -3749,6 +3751,7 @@ def create_app(
         handle = det.new_handle()
         # The box answers in time whether or not the command has ended.
         patience = math.ceil(req.timeout) + det.RUN_LINK_SECONDS
+        request.scope[ASKED_TO_WAIT] = req.timeout
         try:
             got = det.parse_run(handle, *await conn.run(
                 det.run_line(handle, req.command, req.timeout), timeout=patience))
@@ -6901,7 +6904,7 @@ def create_app(
         if req.instance_type not in types:
             raise HTTPException(
                 400,
-                f"Unknown {provider} instance type '{req.instance_type}'. "
+                f"Unknown instance type '{req.instance_type}' at {cloud_name(provider)}. "
                 f"Valid types: {', '.join(sorted(types))}",
             )
         if not types[req.instance_type].reports_capacity:
@@ -6926,9 +6929,9 @@ def create_app(
             # launch that names one, so the watch would announce
             # "Auto-launching" and then always be turned away.
             raise HTTPException(
-                400, f"auto_launch attaches a filesystem, and {provider} "
-                     f"launches are scratch-only, so an auto-launch there "
-                     f"could never be admitted. Create the watch without "
+                400, f"auto_launch attaches a filesystem, and a "
+                     f"{cloud_name(provider)} machine cannot have one, so it "
+                     f"could never launch there. Create the watch without "
                      f"auto_launch to be notified when {req.instance_type} "
                      f"has capacity, then launch it yourself.")
         if req.region is not None and not req.region.strip():

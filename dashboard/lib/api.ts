@@ -315,7 +315,7 @@ export type Region = {
 // Lambda; POST /tasks (auto-manage), /watches and /clusters/launch fall
 // back to the account's default cloud (Phase 114). A form that omitted it
 // on both sides offered a GCP-default account Lambda's list and then had
-// every option on it refused as "Unknown gcp instance type". That is why
+// every option on it refused as an unknown type at Google. That is why
 // `provider` is a required argument on every call below that takes one:
 // leaving it out is a build error, not a refusal found by the user.
 export const LAMBDA_PROVIDER = "lambda";

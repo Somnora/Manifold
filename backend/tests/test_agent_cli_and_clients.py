@@ -332,7 +332,8 @@ def test_doctor_reports_gateway_local_engines_and_harness(tmp_path, monkeypatch)
         if path == "/instances":
             return httpx.Response(200, json={
                 "instances": [], "mock": True, "clouds_not_answering": [
-                    {"provider": "gcp", "problem": "timed out", "on_record": []}]})
+                    {"provider": "gcp", "name": "Google Cloud",
+                     "problem": "timed out", "on_record": []}]})
         if path == "/v1/models":
             return httpx.Response(200, json={
                 "object": "list",
@@ -367,7 +368,7 @@ def test_doctor_reports_gateway_local_engines_and_harness(tmp_path, monkeypatch)
     report = "\n".join(lines)
     assert ok is True
     # "0 known" alone would read as "nothing runs" (Phase 255).
-    assert "gcp did not say what is running there (timed out)" in report
+    assert "Google Cloud did not say what is running there (timed out)" in report
     assert "gateway /v1 ready" in report
     assert "Qwen/Qwen3-32B" in report
     assert "local engines: mlx, llamacpp (1 managed runner(s) active)" in report
@@ -682,12 +683,12 @@ def test_agent_cli_names_a_cloud_that_did_not_answer():
 
     assert "none running" in asyncio.run(said("/gpu"))
     fleet["clouds_not_answering"] = [{
-        "provider": "gcp", "problem": "Your Google login has expired",
+        "provider": "gcp", "name": "Google Cloud", "problem": "Your Google login has expired",
         "last_answer_at": None, "on_record": [{"id": "box"}]}]
     for command in ("/gpu", "/teardown"):
         text = asyncio.run(said(command))
         assert "none running" not in text
-        assert "gcp did not say what is running there" in text
+        assert "Google Cloud did not say what is running there" in text
         assert "Your Google login has expired" in text
         assert "1 launch(es) there may be running and billing" in text
 

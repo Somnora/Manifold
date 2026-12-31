@@ -421,7 +421,7 @@ def test_persistent_puts_colocated_targets_ahead_of_cheaper_scratch(
         assert cheapest["filesystem_bytes_used"] is None
         # A scratch-only cloud says why. Google's volumes were read, and
         # Manifold made none of them (test_volumes.py has the others).
-        assert "scratch-only" in body["storage_notes"]["shadeform"]
+        assert "own disk" in body["storage_notes"]["shadeform"]
         assert "lambda" not in body["storage_notes"]
         assert "gcp" not in body["storage_notes"]
         gcp_row = next(t for t in body["targets"] if t["provider"] == "gcp")
@@ -805,7 +805,7 @@ def test_plan_all_picks_the_cheapest_machine_that_fits_on_any_cloud(
         for c in plan["candidates"]:
             if c["kind"] == "launch":
                 assert c["storage"] in ("persistent", "scratch", "unknown")
-        assert "scratch-only" in plan["storage_notes"]["shadeform"]
+        assert "own disk" in plan["storage_notes"]["shadeform"]
 
 
 def test_plan_all_persistent_prefers_a_machine_near_a_filesystem(tmp_path):

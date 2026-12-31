@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .estimates import too_small
 from .orchestrator import LaunchRejected
+from .providers.base import cloud_name
 from .run_capsules import as_artifacts, build_capsule_snapshot
 from .templates import model_port
 
@@ -66,7 +67,7 @@ async def check(orchestrator, template, parameters: dict, *, provider: str | Non
     types = {spec.name: spec for spec in
              await orchestrator.machine_types(provider, named=bool(named))}
     if gpu_type not in types:
-        raise LaunchRejected(400, f"Unknown {provider} instance type '{gpu_type}'")
+        raise LaunchRejected(400, f"Unknown instance type '{gpu_type}' at {cloud_name(provider)}")
     why = too_small(template, types[gpu_type])
     if why:
         raise LaunchRejected(

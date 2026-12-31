@@ -97,20 +97,27 @@ def setup_file_logging(data_root: Path) -> Path | None:
         return None
 
 
-def _asked_to_wait(query: bytes) -> float:
-    """The seconds a long poll's caller asked the backend to hold it
-    (`wait_seconds`, or `timeout` when waiting for a launch). Holding it that
-    long is what was asked for, not slowness, and a log full of such lines
-    hides the ones that explain a freeze."""
+# A route whose time is its caller's (a command that runs) puts the seconds here.
+ASKED_TO_WAIT = "manifold.asked_to_wait"
+
+
+def _asked_to_wait(scope) -> float:
+    """The seconds the caller asked the backend to hold this request
+    (`wait_seconds`, or `timeout` when waiting for a launch; a command brings
+    its own in the body). Holding it that long is what was asked for, not
+    slowness, and a log full of such lines hides the ones that explain a freeze."""
     try:
-        asked = dict(parse_qsl(query.decode("latin-1")))
-        return max(0.0, float(asked.get("wait_seconds") or asked.get("timeout") or 0))
+        asked = dict(parse_qsl(scope["query_string"].decode("latin-1")))
+        return max(0.0, float(scope.get(ASKED_TO_WAIT) or asked.get("wait_seconds")
+                              or asked.get("timeout") or 0))
     except ValueError:
         return 0.0          # not a number: the route refuses it
 
 
 class RequestTimer:
-    """Logs each request whose answer took longer than the threshold to begin.
+    """Logs each request whose answer took longer than the threshold to begin,
+    counted from the moment all of the request was here: a file that is being
+    uploaded takes as long as its line (Phase 577).
 
     Pure ASGI, not `@app.middleware("http")`: that one ends a streamed answer
     properly when it fails in the middle, so half a file looked like all of it
@@ -133,12 +140,19 @@ class RequestTimer:
                 return
             elapsed, started = time.monotonic() - started, None
             try:
-                if elapsed - _asked_to_wait(scope["query_string"]) >= self.threshold:
+                if elapsed - _asked_to_wait(scope) >= self.threshold:
                     logger.warning(
                         "slow_request %s %s took %.1fs (threshold %.1fs)",
                         scope["method"], scope["path"], elapsed, self.threshold)
             except Exception:   # noqa: BLE001 - never break a served request
                 pass
+
+        async def arrive():
+            nonlocal started
+            message = await receive()
+            if started is not None and message["type"] == "http.request" and message.get("body"):
+                started = time.monotonic()
+            return message
 
         async def begin(message):
             if message["type"] == "http.response.start":
@@ -146,7 +160,7 @@ class RequestTimer:
             await send(message)
 
         try:
-            await self.app(scope, receive, begin)
+            await self.app(scope, arrive, begin)
         finally:
             note()
 

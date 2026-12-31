@@ -1316,7 +1316,7 @@ async def test_a_job_gets_a_machine_of_its_own(ops):
 
 @pytest.mark.parametrize("change,why", [
     ({"template": "vllm-serve", "parameters": {"model_id": "a/b"}}, "never ends by itself"),
-    ({"instance_type": "gpu_9x_none"}, "Unknown lambda instance type"),
+    ({"instance_type": "gpu_9x_none"}, "Unknown instance type 'gpu_9x_none' at Lambda AI"),
     ({"region": "us-west-1"}, "Region mismatch"),
     ({"filesystem": "nope"}, "Unknown filesystem"),
     ({"provider": "nope"}, "nope"),

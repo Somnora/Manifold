@@ -26,6 +26,7 @@ import pytest
 
 from app.connections import ManagedConnection
 from app.diagnostics import (
+    ASKED_TO_WAIT,
     CHATTY_LIBRARIES,
     OWN_CODE,
     LoopWatch,
@@ -197,6 +198,41 @@ async def test_a_wait_the_caller_asked_for_is_not_slowness(caplog):
         for query in ({"wait_seconds": "0.01"}, {"wait_seconds": "nonsense"}, {}):
             await ask(held, 0.01, "/launches/x/wait", **query)
         assert len(lines()) == 3
+
+
+async def test_an_upload_and_a_command_take_their_own_time(caplog):
+    """Phase 577: 311 of 630 such lines in a real log were files being sent
+    and commands that ran."""
+    chunks = [{"type": "http.request", "body": b"x", "more_body": True}] * 3 + [
+        {"type": "http.request", "body": b"x", "more_body": False}]
+
+    async def request(work_after: float, scope_extra: dict):
+        left = list(chunks)
+
+        async def receive():
+            await asyncio.sleep(0.03)
+            return left.pop(0)
+
+        async def app(scope, receive, send):
+            while (await receive())["more_body"]:
+                pass
+            scope.update(scope_extra)
+            await asyncio.sleep(work_after)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        async def send(_message):
+            pass
+        await RequestTimer(app, 0.08)(
+            {"type": "http", "method": "PUT", "path": "/x", "query_string": b""}, receive, send)
+
+    def lines():
+        return [r.message for r in caplog.records if "slow_request" in r.message]
+    with caplog.at_level(logging.WARNING):
+        await request(0, {})                        # 0.12 s on the line
+        await request(0.1, {ASKED_TO_WAIT: 5})      # a command with a limit of 5 s
+        assert lines() == []
+        await request(0.1, {})                      # all is here, and it takes its time
+        assert len(lines()) == 1
 
 
 async def test_a_failing_request_still_raises_its_own_error(caplog):

@@ -241,6 +241,7 @@ def test_a_running_box_stays_on_the_list_when_its_cloud_is_silent(client, monkey
     assert box["connection_state"] == "connected"        # SSH does not need Lambda
     assert box["as_of"] == cloud["last_answer_at"]
     assert cloud["provider"] == "lambda" and "try later" in cloud["problem"]
+    assert cloud["name"] == "Lambda AI"
     assert cloud["on_record"] == []                      # it is shown
     # Nothing was concluded from the silence.
     orch = client.app.state.orchestrator

@@ -478,7 +478,7 @@ def test_a_watch_on_a_cloud_that_does_not_report_capacity_is_refused(client):
         "instance_type": "no-such-type", "region": "us-central1-a",
         "provider": "gcp"})
     assert unknown.status_code == 400
-    assert "Unknown gcp instance type" in unknown.json()["detail"]
+    assert "at Google Cloud" in unknown.json()["detail"]
     # A cloud that does report capacity is watched as before.
     lambda_watch = client.post("/watches", json={
         "instance_type": "gpu_1x_a10", "region": "us-east-1",

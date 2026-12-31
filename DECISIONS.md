@@ -26548,3 +26548,23 @@ when the default one is out: the price and the storage are other ones, and the q
 
 **Why:** Since Phase 575 the refusal names the clouds that are set up. In the terminal there
 was no way to choose one of them, except changing the account's default.
+
+## 2026-12-30 - Phase 577: small leftovers
+
+**Decided:**
+- The log's `slow_request` counts from the moment all of a request is here, and leaves out
+  the time that a caller gave a command (`ASKED_TO_WAIT`). In a real log of 630 such lines,
+  116 were uploads and 195 commands that ran as long as they were meant to.
+- A refusal calls a cloud by its name, also in `manifold-agent` and the doctor
+  (`clouds_not_answering` has `name` beside `provider`).
+- "scratch only" is gone from refusals: they say that the files are then on the machine's
+  own disk only.
+- A terminal says "slow drawing" when it cannot use the graphics card, and nothing when it
+  can. It always showed `webgl` or `dom`.
+
+**Alternatives:** Leaving `/files/upload` and `/run` out of the timer by their address: a
+slow answer of theirs would then never be in the log, and the next such route would be
+forgotten. Leaving the terminal's state out altogether: it explains why much output is slow.
+
+**Why:** The log is read when something froze, and half of its lines were about nothing.
+The words were ours, not the reader's.

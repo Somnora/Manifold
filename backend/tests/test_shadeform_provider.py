@@ -369,8 +369,8 @@ async def test_mock_launch_where_there_is_no_capacity_is_a_capacity_error():
 @pytest.mark.asyncio
 async def test_mock_refusals_that_need_no_api():
     mock = MockShadeformProvider()
-    # Persistent storage: scratch-only, said plainly.
-    with pytest.raises(ProviderError, match="scratch-only"):
+    # Persistent storage: there is none, said plainly.
+    with pytest.raises(ProviderError, match="cannot have a filesystem"):
         await mock.launch_instance(OSLO, A4000, ["k"], ["my-data"])
     # A region of another cloud.
     with pytest.raises(ProviderError, match="belongs to massedcompute"):
@@ -848,7 +848,7 @@ async def test_launch_refusals_happen_before_the_create_call():
     with pytest.raises(ProviderError, match="40000"):
         await p.launch_instance(OSLO, A4000, ["k"], [],
                                 user_data="x" * MAX_SCRIPT_CHARS)
-    with pytest.raises(ProviderError, match="scratch-only"):
+    with pytest.raises(ProviderError, match="cannot have a filesystem"):
         await p.launch_instance(OSLO, A4000, ["k"], ["data"])
     # No capacity in the freshly read row: a capacity error, nothing sent.
     with pytest.raises(ProviderCapacityError):
@@ -1366,7 +1366,7 @@ def test_shadeform_launches_are_scratch_only(client):
     resp = client.post("/instances", json={**SHADEFORM_TARGET,
                                            "filesystem": "manifold-data"})
     assert resp.status_code == 400
-    assert "scratch-only" in resp.json()["detail"]
+    assert "Shadeform machine cannot have a filesystem" in resp.json()["detail"]
 
 
 def test_no_capacity_on_shadeform_fails_the_launch_as_capacity(client):
@@ -1612,7 +1612,7 @@ def test_auto_manage_and_auto_launch_watches_are_refused_on_shadeform(
         "instance_type": A4000, "region": OSLO, "filesystem": "anything",
         "auto_launch": True, "provider": "shadeform"})
     assert resp.status_code == 400, resp.text
-    assert "scratch-only" in resp.json()["detail"]
+    assert "Shadeform machine cannot have one" in resp.json()["detail"]
     # A watch that only tells you still works.
     resp = client.post("/watches", json={
         "instance_type": A4000, "region": OSLO, "provider": "shadeform"})

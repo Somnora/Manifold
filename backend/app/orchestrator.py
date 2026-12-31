@@ -1629,10 +1629,10 @@ class Orchestrator:
                 'lambda', 'gcp'):
             raise LaunchRejected(
                 400,
-                f"{provider} launches are scratch-only: persistent storage "
-                f"is wired up for Lambda filesystems and GCP data volumes "
-                f"only. Launch without a filesystem "
-                f"(extra_filesystems included).")
+                f"A {cloud_name(provider)} machine cannot have a filesystem: "
+                f"Manifold attaches storage only at Lambda and Google Cloud. "
+                f"Launch without one (extra_filesystems included); its files "
+                f"are then on the machine's own disk and go with the machine.")
         if extra_filesystems and provider == 'gcp':
             raise LaunchRejected(
                 400,
@@ -1690,7 +1690,7 @@ class Orchestrator:
         if instance_type not in types:
             raise LaunchRejected(
                 400,
-                f"Unknown instance type '{instance_type}'. "
+                f"Unknown instance type '{instance_type}' at {cloud_name(provider)}. "
                 f"Valid types: {', '.join(sorted(types))}",
             )
 
@@ -1728,7 +1728,7 @@ class Orchestrator:
                     400,
                     f"Unknown filesystem '{filesystem}'. "
                     f"Available: {', '.join(sorted(filesystems)) or '(none)'}"
-                    f" - or launch without one (scratch only).",
+                    f" - or launch without one, on the machine's own disk only.",
                 )
             fs = filesystems[filesystem]
             if fs.region != region:
@@ -1738,7 +1738,7 @@ class Orchestrator:
                     f"{fs.region} but the launch requests {region}. Lambda "
                     f"filesystems are region-locked and can only be attached "
                     f"at launch. Launch in {fs.region} instead, or launch "
-                    f"without a filesystem (scratch only).",
+                    f"without a filesystem, on the machine's own disk only.",
                 )
             # Every extra passes the SAME two checks as the primary, one
             # name at a time, and the refusal names WHICH one failed: with
@@ -2569,8 +2569,8 @@ class Orchestrator:
             raise LaunchRejected(
                 400,
                 f"This Google Cloud provider cannot read data volumes, so "
-                f"Manifold cannot attach '{name}'. Launch without a volume "
-                f"(scratch only).",
+                f"Manifold cannot attach '{name}'. Launch without a volume, "
+                f"on the machine's own disk only.",
                 reason_code="provider")
         disk = await self._ask_for_volume(provider, name)
         if disk is None:
@@ -2579,7 +2579,7 @@ class Orchestrator:
                 400,
                 f"No data volume named '{name}' in this Google Cloud "
                 f"project. Volumes Manifold has created: {known or '(none)'}"
-                f" - or launch without one (scratch only).")
+                f" - or launch without one, on the machine's own disk only.")
         if self.db.get_volume(name) is None:
             # Said by the machine's own check as well (volumes.plan_prepare),
             # but by then it had started and cost money for nothing.
@@ -2588,15 +2588,16 @@ class Orchestrator:
                 f"Manifold has no record of volume '{name}', so it would "
                 f"neither format nor mount it: it could be somebody's data. "
                 f"No machine was started. Choose a volume that was created "
-                f"through this Manifold, or launch without one (scratch only).")
+                f"through this Manifold, or launch without one, on the "
+                f"machine's own disk only.")
         if disk["zone"] != zone:
             raise LaunchRejected(
                 400,
                 f"Zone mismatch: volume '{name}' lives in {disk['zone']} but "
                 f"the launch requests {zone}. A Persistent Disk is ZONAL and "
                 f"can only attach to an instance in its own zone. Launch in "
-                f"{disk['zone']} instead, or launch without a volume "
-                f"(scratch only).")
+                f"{disk['zone']} instead, or launch without a volume, on the "
+                f"machine's own disk only.")
         users = disk.get("users") or []
         if users:
             raise LaunchRejected(
@@ -3106,7 +3107,7 @@ class Orchestrator:
                 f"A GCP data volume cannot be shared by a {node_count}-node "
                 f"cluster: a Persistent Disk attaches read-write to one "
                 f"instance at a time. Launch the cluster without a "
-                f"filesystem (scratch only), or launch one node with "
+                f"filesystem, or launch one node with "
                 f"'{filesystem}'.",
                 reason_code="multi_node_unsupported")
         if mesh == "wireguard" and provider == "shadeform":
@@ -5722,6 +5723,7 @@ class Orchestrator:
         shown = {row["id"] for row in result}
         return {"instances": result, "clouds_not_answering": [{
             "provider": cloud.provider,
+            "name": cloud_name(cloud.provider),
             "problem": cloud.problem,
             "last_answer_at": cloud.listed_at,
             "on_record": [{
