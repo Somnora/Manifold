@@ -3595,9 +3595,7 @@ class Dispatcher:
             # Refused when it is queued, where that was known by then: how many
             # GPUs a machine of Google's has, only the machine says (Phase 609).
             for member in () if lost else members:
-                why = self.orchestrator.never_there(
-                    self._template_for_task(member), member.get("parameters") or {},
-                    member.get("target_instance_id") or "")
+                why = self._never_there(member, member.get("target_instance_id") or "")
                 if why:
                     return why
         except Exception:   # noqa: BLE001 - "cannot tell" means wait
@@ -3667,10 +3665,18 @@ class Dispatcher:
                              f"{cause}; stopping {', '.join(touched)}")
         return True
 
+    def _never_there(self, task: dict, instance_id: str) -> str | None:
+        """Why this machine will never run a job that runs on no other one. It asks
+        what `held` asks at every look: a job that is only held there would wait for
+        ever, and one that a machine was rented for keeps that machine (Phase 610)."""
+        return self.orchestrator.never_there(
+            self.templates.get(task["template"]), task.get("parameters") or {}, instance_id)
+
     def _settle_without_machine(self) -> None:
         """Fail every queued task whose machine is gone: its launch ended,
         or the instance it names was terminated while it waited (Phase 191;
-        that one stayed queued for ever). A group is settled whole, by
+        that one stayed queued for ever). And every one whose machine is there
+        and can never run it. A group is settled whole, by
         _settle_unstartable_groups."""
         gone: dict[str, str | None] = {}
         unlisted, self._unlisted = self._unlisted, {}
@@ -3691,8 +3697,16 @@ class Dispatcher:
                 target = (launch.get("lambda_instance_id")
                           if launch.get("status") != "failed" else None)
             if task.get("target_launch_id"):
-                self._launch_bound_target(task)
-            elif target and target not in self.orchestrator.connections:
+                target = self._launch_bound_target(task)
+            if target in self.orchestrator.connections:
+                # Until it is "ready", a job's own machine is the lifecycle's.
+                why = (None if task.get("auto_manage") and task["lifecycle"] != "ready"
+                       else self._never_there(task, target))
+                if why:
+                    self._finish_task(task["id"], exit_code=-1, output_paths=[],
+                                      error=f"not started: {why}")
+                    self.db.record_audit("backend", "task_never_there", f"{_job(task)}: {why}")
+            elif target and not task.get("target_launch_id"):
                 if target not in gone:
                     gone[target] = self._gone_for_good(target, unlisted)
                 reason = gone[target]
@@ -6563,7 +6577,7 @@ class Dispatcher:
                 + f"only for {_job(job)}",
                 allow_fallback_types=not job.get("exact_type"),
                 suits=lambda spec: own_machine.suits(
-                    self.orchestrator, template, spec, provider),
+                    self.orchestrator, template, job["parameters"] or {}, spec, provider),
                 # Chain attribution (Phase 79): the loop launches, but the
                 # PERSON is whoever enqueued the job.
                 created_by=job.get("created_by"))

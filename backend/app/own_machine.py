@@ -18,12 +18,13 @@ MACHINE_ARGS = ("instance_type", "region", "filesystem", "provider")
 ON_THE_CARD = "launched only for this job, and terminated when the job ends"
 
 
-def suits(orchestrator, template, spec, provider: str) -> bool:
+def suits(orchestrator, template, parameters: dict, spec, provider: str) -> bool:
     """Whether another type of config.yaml's `fallback_instance_types` may stand in
     for the one that a job was queued with. Until Phase 605 any did: the job waited
     for ever on a machine that was rented for it alone."""
     return template is None or not (
         orchestrator.wrong_processor(template, instance_type=spec.name, provider=provider)
+        or orchestrator.too_few_gpus(template, parameters, spec=spec)
         or too_small(template, spec))
 
 
@@ -78,6 +79,9 @@ async def check(orchestrator, template, parameters: dict, *, provider: str | Non
              await orchestrator.machine_types(provider, named=bool(named))}
     if gpu_type not in types:
         raise LaunchRejected(400, f"Unknown instance type '{gpu_type}' at {cloud_name(provider)}")
+    why = orchestrator.too_few_gpus(template, parameters, spec=types[gpu_type])
+    if why:
+        raise LaunchRejected(422, f"Nothing was queued: {why}.")
     why = too_small(template, types[gpu_type])
     if why:
         raise LaunchRejected(

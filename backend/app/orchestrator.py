@@ -2145,18 +2145,22 @@ class Orchestrator:
         return (int(named[1]) if named
                 else self.db.telemetry_summary(instance_id)["gpu_count"])
 
-    def too_few_gpus(self, template, parameters: dict,
-                     instance_id: str) -> str | None:
+    def too_few_gpus(self, template, parameters: dict, instance_id: str = "",
+                     spec=None) -> str | None:
         """Why a job would end at its start on this machine: it is to use more
-        GPUs than there are (Phase 312, across a cluster since 609)."""
+        GPUs than there are (Phase 312, across a cluster since 609). `spec`: a
+        type, for a machine that is not there yet."""
         if template is None:
             return None
         needed = engine_options.gpus(
             template.name, templates_mod.effective_parameters(template, parameters))
-        has = self.gpus_of(instance_id) if needed > 1 else None
+        if needed == 1:
+            return None
+        has = spec.gpus if spec else self.gpus_of(instance_id)
         if has is None or has >= needed:
             return None
-        return (f"{self.db.machine_name(instance_id)} has {has} GPU{'s' * (has != 1)}, "
+        machine = spec.name if spec else self.db.machine_name(instance_id)
+        return (f"{machine} has {has} GPU{'s' * (has != 1)}, "
                 f"and {template.name} is to use {needed} "
                 f"({engine_options.GPUS_COME_FROM[template.name]})")
 

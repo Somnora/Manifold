@@ -27261,3 +27261,19 @@ only later how many GPUs they have (Google's names do not say it) ends with the 
 was planned for eight GPUs is another run on two. Letting the group wait for other machines: it can run on this cluster only.
 
 **Not measured:** no multi-machine run on real GPUs.
+
+## 2026-12-31 - Phase 610: no machine is rented, and none is kept, for a job that it can never run
+
+Found while the changes of the last phases were read again. Since Phase 609 it is known how many GPUs `deepspeed-cluster` uses, and the
+dispatcher holds a job back from a machine with fewer. Such a job can also get a machine of its own (`auto_manage`), and nothing asked for the
+number before that machine was launched. The machine came up, the job was held back from it for ever, and a machine that belongs to one job has
+no idle timeout. The same way a job for one named machine waited for ever when that machine said only later how many GPUs it has (Google's
+names do not say it).
+
+**Decided:** `own_machine.check` compares the number with the type before anything is queued, and `suits` with each type that may stand in for
+it. In the dispatcher `_never_there` asks what `held` asks at every look, and a job that runs on one machine only ends with the reason instead of
+being held. A machine that was rented for it is then given back in the usual way, after its files were saved. While that machine is still
+starting nothing is decided: its launch has its own ending. A job that may run on any machine still waits for a larger one.
+
+**Alternatives:** an idle timeout for such a machine: it would end one that waits for a long download as well. Holding only jobs that can go
+elsewhere, and sending the others so that they fail there: they fail after an image of many gigabytes.
