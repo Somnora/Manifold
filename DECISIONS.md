@@ -26535,3 +26535,16 @@ one that is served by a machine that runs already does not need the default clou
 
 **Why:** The refusal said "no machines to plan against (no connected instance and no
 readable catalog)". The reason was in `catalog_errors`, which a refusal does not carry.
+
+## 2026-12-30 - Phase 576: `manifold-agent --auto-gpu` takes a cloud
+
+**Decided:** `--cloud <name>` says where `--auto-gpu` looks for a machine, and `--cloud all`
+compares every cloud that is set up. Without it, the default cloud counts as before. A plan
+without any machine names the option. `--cloud` without `--auto-gpu` is refused.
+
+**Alternatives:** `--provider`, the API's word: the pages say cloud. Trying the other clouds
+when the default one is out: the price and the storage are other ones, and the question
+"Deploy?" would be about a cloud that nobody named.
+
+**Why:** Since Phase 575 the refusal names the clouds that are set up. In the terminal there
+was no way to choose one of them, except changing the account's default.

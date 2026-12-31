@@ -133,3 +133,34 @@ def test_whoever_stops_waiting_hears_what_goes_on_and_what_it_costs(tmp_path):
         [launch] = client.app.state.orchestrator.db._execute("SELECT id FROM launches").fetchall()
         assert "No longer waiting. It goes on loading, on a machine at $" in said
         assert f"(launch {launch['id']})" in said and "Machines page" in said
+
+
+def test_a_cloud_can_be_named(tmp_path, monkeypatch):
+    """Phase 576: the default cloud was signed out, and the refusal named
+    another one that nobody could choose here."""
+    from app.providers.base import ProviderUnavailable
+    from app.providers.gcp_provider import MockGCPProvider
+
+    async def signed_out():
+        raise ProviderUnavailable("Your Google login has expired.")
+    with deploy_client(tmp_path) as client:
+        gcp = MockGCPProvider()
+        client.app.state.orchestrator.providers.register("gcp", gcp)
+        client.put("/preferences", json={"providers": {"default_provider": "gcp"}})
+        monkeypatch.setattr(gcp, "list_instance_types", signed_out)
+        said, refused = deploy(client)
+        assert "login has expired" in refused.detail and "Lambda AI" in refused.detail
+        assert "--cloud all" in refused.detail and counts(client) == (0, 0)
+        for cloud in ("lambda", "all"):
+            said, stopped = deploy(client, answer="n", cloud=cloud)
+            assert "aborted" in stopped.detail and "(lambda)" in said, said
+        _, unknown = deploy(client, cloud="nope")
+        assert "unknown provider 'nope'" in unknown.detail
+        said, body = deploy(client, cloud="lambda")
+        assert body["launch"]["provider"] == "lambda" and f"ready: {MODEL}" in said
+
+
+def test_a_cloud_without_a_machine_to_look_for_is_refused(capsys):
+    args = agent_cli.build_parser().parse_args(["--cloud", "lambda", "-p", "hi"])
+    assert asyncio.run(agent_cli._async_main(args)) == 2
+    assert "--cloud only counts with --auto-gpu" in "".join(capsys.readouterr())

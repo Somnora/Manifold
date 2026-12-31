@@ -9,6 +9,7 @@ passes through the backend's single guarded surface.
 Usage:
   manifold-agent                                # interactive REPL in cwd
   manifold-agent --model <id> --auto-gpu        # plan -> confirm -> deploy -> code
+  manifold-agent --model <id> --auto-gpu --cloud all   # the same, on any cloud
   manifold-agent --remote <instance_id>         # bind workspace to remote GPU
   manifold-agent --resume <session_id>          # resume a persisted harness session
   manifold-agent -p "fix the bug" --json        # headless CI/scriptable one-shot
@@ -968,16 +969,19 @@ class AgentCLI:
         self,
         model_id: str,
         *,
+        cloud: str | None = None,
         assume_yes: bool = False,
         poll_interval: float = 1.5,
         max_wait_seconds: float = 1800.0,
     ) -> dict:
         """Plan via POST /models/plan -> show the machine & $/hr -> confirm ->
         POST /models/deploy -> wait until the model answers. A machine that
-        runs already and has room is used, not a second one paid for."""
+        runs already and has room is used, not a second one paid for. `cloud`:
+        where to look, "all" for each one; None is the account's default."""
         plan = await self._req("POST", "/models/plan", json_body={
             "model_id": model_id,
             "workload": "agent",
+            **({"provider": cloud} if cloud else {}),
         })
         hw = plan.get("hardware") or {}
         mem = plan.get("memory") or {}
@@ -999,7 +1003,10 @@ class AgentCLI:
                          f"{mem['capacity_gb']:.0f} GB usable ({mem.get('verdict')})")
         notes = [str(note) for note in plan.get("warnings") or []]
         if not plan.get("deployable"):
-            raise CliHttpError(409, "not deployable: " + ("; ".join(notes) or "no machine fits"))
+            raise CliHttpError(409, "not deployable: " + ("; ".join(notes) or "no machine fits")
+                               + ("" if cloud or plan.get("candidates") else
+                                  ". --cloud <name> looks at another cloud, "
+                                  "--cloud all at each one"))
         for note in notes:
             self.ui.warn(note)
 
@@ -1854,6 +1861,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--auto-gpu", action="store_true",
         help="Plan, confirm, deploy, and wait for a GPU serving --model before opening the session",
     )
+    p.add_argument("--cloud", metavar="NAME",
+                   help="Where --auto-gpu looks for a machine: lambda, gcp, shadeform, or all "
+                        "(default: the default cloud under Settings)")
     p.add_argument("-y", "--yes", action="store_true", help="Skip --auto-gpu confirmation prompt")
     p.add_argument("--remote", metavar="INSTANCE_ID", help="Bind workspace to a remote GPU instance")
     p.add_argument("--workspace-root", help="Workspace directory path (default: cwd for local, /workspace/ephemeral for remote)")
@@ -1898,7 +1908,10 @@ async def _async_main(args: argparse.Namespace) -> int:
             if not args.model:
                 cli.ui.error("--auto-gpu requires --model <model_id>")
                 return 2
-            await cli.auto_gpu_deploy(args.model, assume_yes=bool(args.yes))
+            await cli.auto_gpu_deploy(args.model, cloud=args.cloud, assume_yes=bool(args.yes))
+        elif args.cloud:
+            cli.ui.error("--cloud only counts with --auto-gpu")
+            return 2
         if args.prompt is not None:
             return await cli.run_one_shot(
                 args.prompt,

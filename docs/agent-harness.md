@@ -30,7 +30,10 @@ with `manifold-agent`, over HTTP, or from an agent through the MCP bridge
 ("From an agent", below). The command that starts `manifold-agent` with your
 install is on the Models page, under **Connect Any Agent**; with the Mac app
 it is `/Applications/Manifold.app/Contents/MacOS/manifold-backend --agent`.
-Approvals they ask for appear in the Workbench
+With `--model <model> --auto-gpu` it first finds a machine for that model, says
+what it costs, and serves it there after your yes. It looks at your default
+cloud; `--cloud lambda` (or `gcp`, `shadeform`) names another one and
+`--cloud all` compares them. Approvals that sessions ask for appear in the Workbench
 and behind the **Approvals** button at the top of every page. See "What is not done" at the
 end before relying on it.
 
