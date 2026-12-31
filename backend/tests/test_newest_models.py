@@ -18,6 +18,8 @@ from app.model_compiler import (
 from tests.conftest import make_settings
 from tests.test_provider_toggle import use_mock_gcp
 
+REPO = Path(__file__).parents[2]
+
 
 def test_every_group_has_a_model_to_begin_with():
     assert {p["tier"] for p in MODEL_PRESETS} == {s["tier"] for s in SIZES}
@@ -188,3 +190,20 @@ def test_the_shelf_says_which_group_is_above_the_limit(client):
         assert (said is None) == (machine["price_usd_per_hour"] <= 4.0), tier
         if said:
             assert f"${machine['price_usd_per_hour']:.2f}/hr" in said
+
+
+def test_an_example_names_a_model_that_is_on_a_shelf():
+    """The pages and guides went on with models from spring 2025 after the shelf had
+    this year's (Phase 592). An example is what gets copied."""
+    shelves = ({p["model_id"] for p in MODEL_PRESETS + STUDENT_PRESETS}
+               | {p["model"].partition(":")[0] for p in LOCAL_PRESETS})
+    texts = [*(REPO / "dashboard/app").rglob("*.tsx"), *(REPO / "dashboard/components").glob("*.tsx"),
+             *(REPO / "docs").glob("*.md"), REPO / "config.yaml",
+             REPO / "templates/llamacpp-serve.yaml", REPO / "backend/app/mcp_server.py"]
+    example = re.compile(r'''(?:placeholder=|model_(?:id|ref)"?: |"model": |e\.g\. |quant \()"?'''
+                         r"([A-Za-z][\w.-]+/[\w.-]*\w)")
+    named = {(path.name, name) for path in texts
+             for name in example.findall(path.read_text(encoding="utf-8"))
+             if not name.startswith(("manifold/", "local/", "org/", "owner/", "outputs/"))}
+    assert len(named) > 5
+    assert {(where, name) for where, name in named if name not in shelves} == set()

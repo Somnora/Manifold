@@ -635,7 +635,7 @@ function GatewayAliasesCard() {
               value={targetsRaw}
               readOnly={busy}
               onChange={(e) => setTargetsRaw(e.target.value)}
-              placeholder="Qwen/Qwen3-8B"
+              placeholder="Qwen/Qwen3.5-4B"
               className="mt-1 block w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs font-normal"
             />
           </label>

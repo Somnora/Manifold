@@ -275,7 +275,7 @@ def default_gateway_config() -> dict:
 def validate_gateway_config(raw, *, api_names: Sequence[str] = ()) -> dict:
     """The alias configuration, checked and normalised.
 
-        {"aliases": {"manifold/coder": {"targets": ["Qwen/Qwen3-8B",
+        {"aliases": {"manifold/coder": {"targets": ["Qwen/Qwen3.5-4B",
                                                     "local:ollama/qwen3:8b"],
                                         "allow_paid": false}},
          "include_local_engines": false}

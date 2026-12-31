@@ -45,7 +45,7 @@ Every call needs your API token (`Authorization: Bearer ...`, see
 ```bash
 curl -s -X POST http://localhost:8000/harness/sessions \
   -H "Authorization: Bearer $MANIFOLD_API_TOKEN" -H "Content-Type: application/json" \
-  -d '{"model": "Qwen/Qwen3-32B", "workspace_kind": "remote_gpu",
+  -d '{"model": "Qwen/Qwen3.8-27B", "workspace_kind": "remote_gpu",
        "instance_id": "<instance id>", "message": "Run the tests and fix the failure"}'
 ```
 

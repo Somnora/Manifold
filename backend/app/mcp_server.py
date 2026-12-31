@@ -1495,8 +1495,8 @@ async def plan_model_deployment(model_id: str, workload: str = "agent",
                                 note: str = "") -> dict:
     """Plan serving ANY open-weight model - nothing is launched or queued.
 
-    model_id: a HuggingFace repo ("Qwen/Qwen3-8B"), a GGUF repo with a
-    quant ("bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M"), or a local path under
+    model_id: a HuggingFace repo ("Qwen/Qwen3.5-4B"), a GGUF repo with a
+    quant ("ggml-org/Qwen3.5-4B-GGUF:Q4_K_M"), or a local path under
     /data/models. workload: agent (tool calling, 32K context), chat, or
     swarm (many concurrent agents; prefers SGLang). Returns the engine
     (vllm/sglang/llamacpp), the agent parsers for the model family, the

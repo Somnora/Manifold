@@ -26909,3 +26909,14 @@ machine that it had launched still on.
 - Two kinds, for done and for stopped: one more switch, for a difference that the title already says.
 
 **Why:** an agent is worth having because one can go away meanwhile.
+
+## 2026-12-31 - Phase 592: the examples name models of this year
+
+**Decided:** an example of a model, in a field of a page, a guide, `config.yaml` or the description of an MCP tool,
+is one that stands on a shelf (`model_catalog.py`). They were Qwen3-8B, Qwen3-32B and Qwen2.5-VL, from spring 2025,
+beside a shelf that had moved on. `test_newest_models.py` compares them, so whoever changes a shelf changes them too.
+
+**Alternatives:** an invented name such as `org/model`: true for ever, and nobody can copy it.
+
+**Not changed:** Ollama's names (`qwen3:8b`), whose list Manifold does not check, and the models of the made-up
+history in the demo.

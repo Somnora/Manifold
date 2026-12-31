@@ -433,7 +433,7 @@ async function deployWizard() {
   await page.setViewportSize({ width: 1400, height: 600 });
   await visit(page, `${BASE}/models`, "/local-runners");
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
-  const model = page.getByPlaceholder("Qwen/Qwen3-32B");
+  const model = page.locator("#deploy-model");
   const preview = page.getByTestId("compile-plan-btn");
   const plan = page.getByTestId("serving-plan-preview");
   const launch = page.getByRole("button", { name: "Launch and run it" });
@@ -504,7 +504,7 @@ async function modelOnAVolume() {
   });
   await visit(page, `${BASE}/models`, "/local-runners");
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
-  await page.getByPlaceholder("Qwen/Qwen3-32B").fill("org/large-70b");
+  await page.locator("#deploy-model").fill("org/large-70b");
   ok(asked === 0, "Google is not asked for volumes before one of its machines is chosen");
   await page.getByTestId("compile-plan-btn").click();
   const zone = page.getByRole("dialog").getByLabel(/^Region/);
@@ -555,7 +555,7 @@ async function codeFromTheRepo() {
   });
   await visit(page, `${BASE}/models`, "/local-runners");
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
-  const model = page.getByPlaceholder("Qwen/Qwen3-32B");
+  const model = page.locator("#deploy-model");
   const preview = page.getByTestId("compile-plan-btn");
   const plan = page.getByTestId("serving-plan-preview");
   const notice = page.getByTestId("repo-code");
@@ -620,7 +620,7 @@ async function deployedModel() {
   const none = page.getByText("No models serving yet.");
   ok(await none.waitFor().then(() => true, () => false), "without a model the page says how to get one");
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
-  await page.getByPlaceholder("Qwen/Qwen3-32B").fill(MODEL);
+  await page.locator("#deploy-model").fill(MODEL);
   await page.getByTestId("compile-plan-btn").click();
   const add = page.getByRole("button", { name: /^Add this computer/ });
   await add.click();

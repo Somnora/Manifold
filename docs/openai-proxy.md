@@ -136,9 +136,9 @@ curl -X PATCH http://localhost:8000/gateway/aliases \
   -H "Authorization: Bearer $MANIFOLD_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"aliases": {
-        "manifold/coder": {"targets": ["coder", "Qwen/Qwen3-8B",
+        "manifold/coder": {"targets": ["coder", "Qwen/Qwen3.5-4B",
                                        "local:ollama/qwen3:8b"]},
-        "claude-sonnet-5-6": {"targets": ["Qwen/Qwen3-8B"]}
+        "claude-sonnet-5-6": {"targets": ["Qwen/Qwen3.5-4B"]}
       }}'
 ```
 
@@ -199,7 +199,7 @@ this is **off by default** and stays inside every guard:
      -H "Authorization: Bearer $MANIFOLD_API_TOKEN" \
      -H "Content-Type: application/json" \
      -d '{"name": "manifold/coder",
-          "model_id": "Qwen/Qwen3-8B",
+          "model_id": "Qwen/Qwen3.5-4B",
           "provider": "lambda",
           "instance_type": "gpu_1x_a10",
           "region": "us-west-1",
@@ -300,7 +300,7 @@ Good to know:
 ```bash
 export ANTHROPIC_BASE_URL=http://localhost:8000
 export ANTHROPIC_AUTH_TOKEN=<MANIFOLD_PROXY_KEY or MANIFOLD_API_TOKEN>
-export ANTHROPIC_MODEL=Qwen/Qwen3-8B
+export ANTHROPIC_MODEL=Qwen/Qwen3.5-4B
 export ANTHROPIC_DEFAULT_HAIKU_MODEL=$ANTHROPIC_MODEL   # its side jobs
 export ANTHROPIC_DEFAULT_SONNET_MODEL=$ANTHROPIC_MODEL  # and its helpers
 export ANTHROPIC_DEFAULT_OPUS_MODEL=$ANTHROPIC_MODEL
@@ -348,7 +348,7 @@ thinking budget.
 In `~/.codex/config.toml`:
 
 ```toml
-model = "Qwen/Qwen3-8B"
+model = "Qwen/Qwen3.5-4B"
 model_provider = "manifold"
 
 [model_providers.manifold]
@@ -362,7 +362,7 @@ These lines have to stand above everything else in the file. For one session
 without changing it, give the same as options, as **Connect Any Agent** does:
 
 ```bash
-codex -c model_provider=manifold -c 'model_providers.manifold={name="Manifold", base_url="http://localhost:8000/v1", env_key="MANIFOLD_API_TOKEN", wire_api="responses"}' -m Qwen/Qwen3-8B
+codex -c model_provider=manifold -c 'model_providers.manifold={name="Manifold", base_url="http://localhost:8000/v1", env_key="MANIFOLD_API_TOKEN", wire_api="responses"}' -m Qwen/Qwen3.5-4B
 ```
 
 `OPENAI_BASE_URL` alone does nothing: Codex 0.180 does not read it and sends
@@ -390,7 +390,7 @@ project or in `~/.config/opencode/`:
 
 ```json
 {
-  "model": "manifold/Qwen/Qwen3-8B",
+  "model": "manifold/Qwen/Qwen3.5-4B",
   "provider": {
     "manifold": {
       "npm": "@ai-sdk/openai-compatible",
@@ -400,7 +400,7 @@ project or in `~/.config/opencode/`:
         "apiKey": "{env:MANIFOLD_API_TOKEN}"
       },
       "models": {
-        "Qwen/Qwen3-8B": { "name": "Qwen/Qwen3-8B" }
+        "Qwen/Qwen3.5-4B": { "name": "Qwen/Qwen3.5-4B" }
       }
     }
   }
@@ -425,7 +425,7 @@ client = OpenAI(base_url="http://localhost:8000/v1", api_key="<from .env>")
 print([m.id for m in client.models.list().data])
 
 reply = client.chat.completions.create(
-    model="Qwen/Qwen3-8B",
+    model="Qwen/Qwen3.5-4B",
     messages=[{"role": "user", "content": "Explain LoRA in one sentence."}],
 )
 print(reply.choices[0].message.content)

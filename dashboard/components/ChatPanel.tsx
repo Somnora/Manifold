@@ -407,8 +407,8 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
             Clear
           </button>
           <span className="text-[11px] text-zinc-400">
-            Only a model that sees pictures can answer this, for example
-            Qwen2.5-VL.
+            Only a model that reads pictures can answer this, for example Qwen3.5
+            or Gemma 4.
           </span>
         </div>
       )}

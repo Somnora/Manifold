@@ -591,6 +591,6 @@ swarm:
   #   explorer:
   #     model_ref: "local:ollama/qwen3:8b"
   #   coder:
-  #     model_ref: "Qwen/Qwen3-32B"
+  #     model_ref: "Qwen/Qwen3.8-27B"
   #     lora_name: "coder"
   #     lora_path: "/data/outputs/coder-lora"

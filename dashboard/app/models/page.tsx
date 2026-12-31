@@ -891,7 +891,7 @@ function DeployModelWizard({
               id="deploy-model"
               value={modelId}
               onChange={(e) => setModelId(nameFromLink(e.target.value))}
-              placeholder="Qwen/Qwen3-32B"
+              placeholder="Qwen/Qwen3.8-27B"
               className="w-full rounded border border-zinc-300 px-3 py-2 font-mono text-sm"
             />
             {presets.length > 0 && (
