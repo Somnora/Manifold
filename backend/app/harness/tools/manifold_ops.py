@@ -523,12 +523,12 @@ async def _where_and_how_much(ctx, op: str, args: dict, template,
         args.get("provider") or None, args.get("instance_type"))
     if op == "run_job":
         return provider, await own_machine.check(
-            orchestrator, template, coerced, provider=provider,
+            orchestrator, template, coerced, provider=args.get("provider"),
             gpu_type=args.get("instance_type"), region=args.get("region"),
             filesystem=args.get("filesystem"), created_by=principal)
     launch = await orchestrator.check_launch(
         instance_type=args["instance_type"], region=args["region"],
-        filesystem=args.get("filesystem") or "", provider=provider,
+        filesystem=args.get("filesystem") or "", provider=args.get("provider") or None,
         created_by=principal, allow_fallback_types=False)
     return provider, launch.price_cents / 100
 
@@ -557,9 +557,9 @@ async def _list_instances(ctx, args, principal):
 
 async def _list_instance_types(ctx, args, principal):
     orchestrator = ctx.services.orchestrator
-    provider = orchestrator.resolve_provider(args.get("provider") or None)
-    specs = await orchestrator.providers.get_provider(provider).list_instance_types()
-    orchestrator.db.note_machine_types(provider, {t.name: t.description for t in specs})
+    named = args.get("provider") or None
+    provider = orchestrator.resolve_provider(named)
+    specs = await orchestrator.machine_types(provider, named=bool(named))
 
     def where(spec) -> dict:
         # Only a cloud that reports live capacity gets "regions_with_capacity";

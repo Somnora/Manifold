@@ -1451,6 +1451,34 @@ class Orchestrator:
                     reason_code="provider")
         return provider
 
+    def other_clouds(self, provider: str) -> str:
+        """Behind the reason why the default cloud cannot be used, for whoever
+        named none: which others are set up (Phase 573). "" when none is."""
+        able = [name for name, cloud in self.providers.items()
+                if name != provider and not cloud.unconfigured_reason()]
+        if not able:
+            return ""
+        return (f" No cloud was named, so this went to {cloud_name(provider)}, the "
+                f"default. Also set up: {', '.join(map(cloud_name, able))} "
+                f"(provider {' or '.join(repr(name) for name in able)}).")
+
+    async def machine_types(self, provider: str, *, named: bool) -> list:
+        """What that cloud rents. LaunchRejected with the reason when it cannot
+        be read or is not set up (its list is empty then, which says nothing).
+        `named`: whoever asked chose this cloud, so the others are not offered."""
+        cloud = self.providers.get_provider(provider)
+        others = "" if named else self.other_clouds(provider)
+        reason = cloud.unconfigured_reason()
+        if reason:
+            raise LaunchRejected(400, reason + others, reason_code="provider")
+        try:
+            specs = await self._catalog_of(cloud)
+        except LaunchRejected as exc:
+            raise LaunchRejected(exc.status_code, exc.detail + others,
+                                 reason_code=exc.reason_code) from exc
+        self.db.note_machine_types(provider, {t.name: t.description for t in specs})
+        return specs
+
     async def request_launch(
         self,
         *,
@@ -1581,7 +1609,7 @@ class Orchestrator:
 
         # Resolved before anything else reads it: every check below, and the
         # row itself, must be about the cloud this launch will really use.
-        provider = self.resolve_provider(provider, instance_type)
+        named, provider = provider, self.resolve_provider(provider, instance_type)
 
         # THE PERSISTENT-STORAGE FORK (Phase 112). `filesystem` has never
         # meant "a Lambda filesystem" - it means the name under /lambda/nfs/
@@ -1658,15 +1686,7 @@ class Orchestrator:
             seen.append(extra)
 
         cloud_provider = self.providers.get_provider(provider)
-        # A provider nobody has set up yet has an EMPTY catalog, and an empty
-        # catalog would refuse this launch with "Valid types: " - a dead end
-        # that reads like a bad instance type. Ask the provider why first.
-        unconfigured = cloud_provider.unconfigured_reason()
-        if unconfigured:
-            raise LaunchRejected(400, unconfigured, reason_code="provider")
-        types = {t.name: t for t in await self._catalog_of(cloud_provider)}
-        self.db.note_machine_types(
-            provider, {t.name: t.description for t in types.values()})
+        types = {t.name: t for t in await self.machine_types(provider, named=bool(named))}
         if instance_type not in types:
             raise LaunchRejected(
                 400,

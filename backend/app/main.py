@@ -3420,18 +3420,19 @@ def create_app(
             # Same shape /instance-types uses for an unknown provider.
             raise HTTPException(422, exc.detail)
         cloud = orchestrator.providers.get_provider(resolved)
+        others = "" if provider else orchestrator.other_clouds(resolved)
         try:
             options, _specs = await _provider_targets(resolved)
         except ProviderUnavailable as exc:
-            raise HTTPException(503, str(exc))
+            raise HTTPException(503, f"{exc}{others}")
         except ProviderError as exc:
-            raise HTTPException(502, str(exc))
+            raise HTTPException(502, f"{exc}{others}")
         # An empty target list from a cloud nobody has set up yet would read
         # as "no capacity anywhere". Present ONLY when there is a reason, so
         # its absence still means what it always meant.
         reason = cloud.unconfigured_reason()
         if reason:
-            options["unavailable_reason"] = reason
+            options["unavailable_reason"] = reason + others
         # Agents act on this data: fixture state must be self-identifying
         # (an agent once had to spot a TEST-NET IP to detect mock mode).
         options["mock"] = mock
@@ -5757,7 +5758,7 @@ def create_app(
                 raise HTTPException(exc.status_code, exc.detail)
             # Fail fast here; the guarded launch path validates again (and
             # enforces budget/concurrency) when the lifecycle actually fires.
-            await _check_own_machine(template, parameters, provider, req.model_dump())
+            await _check_own_machine(template, parameters, req.provider, req.model_dump())
         depends_on = _validate_dependencies(req.depends_on)
         for artifact in req.input_artifacts:
             if not isinstance(artifact, dict) or not artifact.get("path"):
@@ -6059,7 +6060,7 @@ def create_app(
             raise HTTPException(502, str(exc))
         return {spec.name: spec for spec in specs}
 
-    async def _check_own_machine(template, parameters: dict, provider: str,
+    async def _check_own_machine(template, parameters: dict, provider: str | None,
                                  where: dict) -> None:
         try:
             await own_machine.check(

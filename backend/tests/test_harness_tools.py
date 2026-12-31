@@ -1154,6 +1154,32 @@ async def test_a_session_is_told_the_cloud_it_forgot(ops, monkeypatch):
     assert named.error is None and named.preview["provider"] == "lambda"
 
 
+async def test_a_session_whose_default_cloud_is_out_reads_of_the_others(ops, monkeypatch):
+    """Phase 573: "your Google login has expired" was all it read."""
+    from app.preferences import PreferenceStore
+    from app.providers.base import ProviderUnavailable
+    from app.providers.gcp_provider import MockGCPProvider
+
+    class SignedOut(MockGCPProvider):
+        async def list_instance_types(self):
+            raise ProviderUnavailable("Your Google login has expired.")
+
+    prefs = PreferenceStore(ops.db)
+    prefs.update({"providers": {"default_provider": "gcp"}})
+    monkeypatch.setattr(ops.orchestrator, "prefs", prefs)
+    ops.orchestrator.providers.register("gcp", SignedOut())
+    _, out = await op(ops, "list_instance_types")
+    assert out.ok is False
+    launch, job = [await FULL.prepare(tool_call("manifold_ops", {
+        "op": what, "args": args}), ops.ctx) for what, args in (
+            ("launch_gpu", A10),
+            ("run_job", {**A10, "template": "whisper-batch", "auto_manage": True,
+                         "parameters": {"input_dir": "inbox", "model_size": "small"}}))]
+    for said in (out.text, launch.error, job.error):
+        assert "Your Google login has expired. No cloud was named" in said
+        assert "Lambda AI (provider 'lambda')" in said
+
+
 async def test_launch_guard_refusals_become_error_text(ops):
     ready = await FULL.prepare(tool_call("manifold_ops", {
         "op": "launch_gpu", "args": A10}), ops.ctx)

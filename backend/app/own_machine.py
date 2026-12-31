@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from .estimates import too_small
 from .orchestrator import LaunchRejected
-from .providers.base import ProviderError, ProviderUnavailable
 from .run_capsules import as_artifacts, build_capsule_snapshot
 from .templates import model_port
 
@@ -18,11 +17,13 @@ MACHINE_ARGS = ("instance_type", "region", "filesystem", "provider")
 ON_THE_CARD = "launched only for this job, and terminated when the job ends"
 
 
-async def check(orchestrator, template, parameters: dict, *, provider: str,
+async def check(orchestrator, template, parameters: dict, *, provider: str | None,
                 gpu_type: str | None, region: str | None,
                 filesystem: str | None, created_by: str | None) -> float:
     """What the machine costs per hour. Raises LaunchRejected for a job that
-    would pay one in vain, or that could never get one."""
+    would pay one in vain, or that could never get one. `provider` as it was
+    asked for: None is the default cloud."""
+    named, provider = provider, orchestrator.resolve_provider(provider or None, gpu_type)
     if template.is_server:
         # The machine is given back when its job ends, and neither the
         # idle timeout nor the lifetime limit touches it before (Phase 245).
@@ -62,12 +63,8 @@ async def check(orchestrator, template, parameters: dict, *, provider: str,
     why = orchestrator.wrong_processor(template, instance_type=gpu_type)
     if why:
         raise LaunchRejected(422, f"Nothing was queued: {why}.")
-    try:
-        types = {spec.name: spec for spec in await cloud.list_instance_types()}
-    except ProviderUnavailable as exc:
-        raise LaunchRejected(503, str(exc), "provider") from exc
-    except ProviderError as exc:
-        raise LaunchRejected(502, str(exc), "provider") from exc
+    types = {spec.name: spec for spec in
+             await orchestrator.machine_types(provider, named=bool(named))}
     if gpu_type not in types:
         raise LaunchRejected(400, f"Unknown {provider} instance type '{gpu_type}'")
     why = too_small(template, types[gpu_type])
@@ -109,7 +106,7 @@ async def queue_for_an_agent(orchestrator, queue, template, parameters: dict,
         args.get("provider") or None, args.get("instance_type"))
     where = {"gpu_type": args.get("instance_type"), "region": args.get("region"),
              "filesystem": args.get("filesystem")}
-    await check(orchestrator, template, coerced, provider=provider,
+    await check(orchestrator, template, coerced, provider=args.get("provider"),
                 created_by=created_by, **where)
     snapshot = build_capsule_snapshot(
         template=template, parameters=coerced, auto_manage=True, provider=provider,

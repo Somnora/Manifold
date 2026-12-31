@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 import app.mcp_server as mcp_server
 from app.config import Guardrails
+from app.orchestrator import LaunchRejected
 from app.providers.base import ProviderError, ProviderUnavailable
 from app.providers.gcp_provider import MockGCPProvider
 from tests.conftest import launch_calls, wait_for_launch_status
@@ -158,6 +159,50 @@ def test_autopilot_is_told_the_cloud_it_forgot(tmp_path, mock_client, mock_stora
         _, refused, taken, _ = client.get(f"/autopilot/runs/{run_id}").json()["steps"]
         assert "is a machine type of Lambda AI" in json.dumps(refused["result"])
         assert "error" not in taken["result"], taken["result"]
+
+
+OTHERS = (" No cloud was named, so this went to Google Cloud, the default. "
+          "Also set up: Lambda AI (provider 'lambda').")
+
+
+@pytest.mark.parametrize("why", ["expired", "not set up"])
+def test_a_default_cloud_that_is_out_names_the_others(client, mock_client, monkeypatch, why):
+    """Phase 573: an agent read "your Google login has expired" and could not
+    know that Lambda was there."""
+    gcp = use_mock_gcp(client)
+    set_default_provider(client, "gcp")
+    said = f"Google Cloud: {why}."
+    if why == "expired":
+        async def silent():
+            raise ProviderUnavailable(said)
+        monkeypatch.setattr(gcp, "list_instance_types", silent)
+    else:
+        monkeypatch.setattr(gcp, "unconfigured_reason", lambda: said)
+
+    def told(answer):
+        body = answer.json()
+        return body.get("unavailable_reason") or body["detail"]
+    assert told(client.get("/launch-options")) == said + OTHERS
+    assert told(client.post("/instances", json=GCP_TARGET)) == said + OTHERS
+    job = {"template": "whisper-batch", "auto_manage": True, "gpu_type": "g2-standard-4",
+           "parameters": {"input_dir": "inbox", "model_size": "small"},
+           "region": "us-central1-a", "filesystem": "manifold-data"}
+    assert told(client.post("/tasks", json=job)) == said + OTHERS
+    assert told(client.post("/tasks", json={**job, "provider": "gcp"})) == said
+    # Whoever named it wants to know about that cloud only.
+    assert told(client.get("/launch-options?provider=gcp")) == said
+    assert told(client.post("/instances", json={**GCP_TARGET, "provider": "gcp"})) == said
+
+    act = client.app.state.autopilot._act_list_instance_types
+    with pytest.raises(LaunchRejected) as refused:
+        client.portal.call(act, {})
+    assert str(refused.value) == said + OTHERS
+    # With nothing else set up there is nothing to add.
+    monkeypatch.setattr(client.app.state.orchestrator.providers.get_provider("lambda"),
+                        "unconfigured_reason", lambda: "no key")
+    monkeypatch.setattr(client.app.state.orchestrator.providers.get_provider("shadeform"),
+                        "unconfigured_reason", lambda: "no key")
+    assert told(client.get("/launch-options")) == said
 
 
 def test_a_type_that_no_cloud_has_is_still_an_unknown_type(client):
@@ -561,7 +606,7 @@ def test_a_provider_that_cannot_be_read_is_a_503_carrying_its_own_fix(client):
     resp = client.post("/instances", json=GCP_TARGET)
     assert resp.status_code == 503, resp.text
     # The one command that fixes it survives the trip intact.
-    assert resp.json()["detail"] == _UnreadableCatalog.FIX
+    assert resp.json()["detail"].startswith(_UnreadableCatalog.FIX)
 
 
 def test_a_guard_that_cannot_see_the_fleet_refuses_rather_than_guessing_zero(

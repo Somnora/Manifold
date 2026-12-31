@@ -693,14 +693,15 @@ class Autopilot:
             args.get("provider") or None, args.get("instance_type"))
         if template is not None:
             rate = await own_machine.check(
-                self.orchestrator, template, coerced, provider=provider,
+                self.orchestrator, template, coerced, provider=args.get("provider"),
                 gpu_type=args.get("instance_type"), region=args.get("region"),
                 filesystem=args.get("filesystem"), created_by=current_principal())
             return {**args, "provider": provider, "hourly_rate_usd": rate,
                     "machine": own_machine.ON_THE_CARD}
         launch = await self.orchestrator.check_launch(
             instance_type=str(args["instance_type"]), region=str(args["region"]),
-            filesystem=str(args.get("filesystem") or ""), provider=provider,
+            filesystem=str(args.get("filesystem") or ""),
+            provider=args.get("provider") or None,
             created_by=current_principal(), allow_fallback_types=False)
         return {**args, "provider": provider, "hourly_rate_usd": launch.price_cents / 100}
 
@@ -793,12 +794,9 @@ class Autopilot:
         # the observation names the cloud it read, and launch_gpu is told
         # to pass that name back, so a choice made from one cloud's catalog
         # is never spent on another (the Phase 102 concern, kept).
-        provider = self.orchestrator.resolve_provider(
-            args.get("provider") or None)
-        specs = await self.orchestrator.providers.get_provider(
-            provider).list_instance_types()
-        self.orchestrator.db.note_machine_types(
-            provider, {t.name: t.description for t in specs})
+        named = args.get("provider") or None
+        provider = self.orchestrator.resolve_provider(named)
+        specs = await self.orchestrator.machine_types(provider, named=bool(named))
 
         def where(t) -> dict:
             # Capacity is only stated for a cloud whose catalog reports it

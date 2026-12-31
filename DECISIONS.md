@@ -26489,3 +26489,21 @@ that exist would not have it.
 **Why:** (3) and (4) take something away from under the hand: the button that was pressed
 vanished for as long as the answer took, and the answer to a switch put the old folder
 back into the field somebody was typing in. The ids were left over from phase 487.
+
+## 2026-12-30 - Phase 573: when the default cloud cannot be used, the others are named
+
+**Decided:** Whoever names no cloud and is told that the default one cannot be read or is
+not set up also reads which clouds are set up, with the name to pass
+(`orchestrator.other_clouds`). That holds for `/launch-options`, a launch, and the lists
+that Autopilot and the agent sessions read, and a job with a machine of its own. All but the
+first read a cloud's machines through `orchestrator.machine_types`, which also says that a
+cloud is not set up: its empty list became "Unknown instance type" or nothing at all.
+
+**Alternatives:** Asking the next cloud instead: a machine somewhere else costs another
+price and has other storage, and nobody chose it. Changing the default when a login
+expires: it would stay changed after the next sign-in. Naming the others also to somebody
+who did name the cloud: they asked about that one.
+
+**Why:** The owner's default cloud is Google and the login on that computer has expired,
+while all machines are at Lambda. An agent that names no cloud read "Your Google login on
+this computer has expired" and had no way to know that there is another cloud.
