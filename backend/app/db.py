@@ -5593,6 +5593,11 @@ class Database:
         ).fetchone()
         return self._eval_run_row(row)
 
+    def compares_models(self, session_id: str) -> bool:
+        """Whether this session is one run of a model comparison."""
+        return self._execute("SELECT 1 FROM harness_eval_runs WHERE session_id = ?",
+                             (session_id,)).fetchone() is not None
+
     def list_harness_eval_runs(self, eval_id: str) -> list[dict]:
         rows = self._execute(
             """SELECT * FROM harness_eval_runs

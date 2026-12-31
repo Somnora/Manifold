@@ -118,6 +118,11 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
     label: "A terminal shell is closed after being left detached",
     hint: "Nobody came back to it in time, so Manifold ended it, with whatever ran inside, also an agent session.",
   },
+  session_stopped: {
+    about: "Jobs and agents",
+    label: "An agent session is done, or stops by itself",
+    hint: "Done after two minutes of work or more. Also when it reached a limit, its model is gone, or Manifold was closed.",
+  },
   undo_cut_short: {
     about: "Jobs and agents",
     label: "Undoing an agent's changes is cut short",

@@ -108,6 +108,7 @@ npm run dev     # then open http://localhost:3000
     - `tool_mode` of a session (`_hides_tools` in runtime.py, Phase 390): a model whose chat template leaves the tools out (its server counts the same tokens with a tool as without one) writes its calls as text from the start; a helper on another model than its parent's is asked by itself
     - `persistence.py` - `HarnessStore`: domain layer over db.py's harness_* tables; restart recovery with honest synthetic tool results; fork at a coherent step
     - `events.py` - `EventHub`: the durable per-session event feed (SSE and long-poll read it), in-process wakeups, delta coalescing and pruning
+    - `stops.py` - pure: what the bell says when a session is done or stopped by itself (Phase 591), in words that every role may read; `_came_to_rest` in runtime.py is the one way for a run to end
     - `loop_guard.py` - pure: counts how often one call failed with nothing changed in between; the runtime hints from the third and pauses at `max_repeated_failures` (Phase 127)
     - `run_record.py` - pure: what a run did, read from its tool results (files written, edits that failed, commands), said as `did` beside the model's own answer (Phase 185)
     - `stray_calls.py` - pure: finds tool calls a model wrote as plain text, in the forms open models use; the runtime tells the model that nothing ran, then runs a call it sends again (Phase 130); also as the chat template of each family writes one, which is what arrives from a server without the parser for its model (Phase 392)

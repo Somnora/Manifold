@@ -29,7 +29,6 @@ import asyncio
 import itertools
 import json
 import logging
-from typing import Any
 
 from . import own_machine, serving
 from .auth import bind_principal, current_principal
@@ -200,11 +199,15 @@ def still_on(db, steps: list[dict]) -> list[dict]:
     """The machines that a run launched and that have not ended. From the
     launches and not from what the run did: a launch can fail after it was asked
     for, and somebody else, or the idle timer, can end a machine (Phase 352)."""
+    return on_now(db.get_launch(str((step["result"].get("launch") or {}).get("id")))
+                  for step in steps or []
+                  if step.get("action") == "launch_gpu" and _succeeded(step))
+
+
+def on_now(launches) -> list[dict]:
+    """The ones of these launches whose machines have not ended."""
     on = []
-    for step in steps or []:
-        if step.get("action") != "launch_gpu" or not _succeeded(step):
-            continue
-        launch = db.get_launch(str((step["result"].get("launch") or {}).get("id")))
+    for launch in launches:
         if (launch is None or launch["status"] not in LIVE_LAUNCH_STATUSES
                 or launch["resolved_at"]):
             continue
@@ -221,6 +224,12 @@ def named(machines: list[dict]) -> str:
         m["instance_type"] + ("" if m["hourly_rate_usd"] is None
                               else f", ${m['hourly_rate_usd']:.2f} an hour")
         for m in machines)
+
+
+def machines_on(on: list[dict]) -> str:
+    """For the title of a notification about whoever launched them."""
+    return ("" if not on else ", its machine is still on" if len(on) == 1
+            else f", {len(on)} of its machines are still on")
 
 
 def parse_action(text: str) -> tuple[dict | None, str | None]:
@@ -672,15 +681,10 @@ class Autopilot:
         if why == CLOSED:       # who cancels a run is looking at it
             on = still_on(self.db, steps)
             self._notify(
-                "run_finished", "Autopilot run cut short" + self._machines_on(on),
+                "run_finished", "Autopilot run cut short" + machines_on(on),
                 (f"{named(on)}. " if on else "") + f"{why}. Resume on the "
                 f"Autopilot page lets it go on where it stopped.", ref=run_id)
         self._worklog_run(run_id, status, error=why)
-
-    @staticmethod
-    def _machines_on(on: list[dict]) -> str:
-        return ("" if not on else ", its machine is still on" if len(on) == 1
-                else f", {len(on)} of its machines are still on")
 
     def _finish(self, run_id: str, steps: int, status: str, *,
                 summary: str = "", error: str = "") -> None:
@@ -698,7 +702,7 @@ class Autopilot:
         said = (summary or error or f"{steps} step(s)")[:200]
         self._notify(
             "run_finished",
-            f"Autopilot run {status}" + self._machines_on(on),
+            f"Autopilot run {status}" + machines_on(on),
             f"{named(on)}. {said}" if on else said,
             ref=run_id,
         )

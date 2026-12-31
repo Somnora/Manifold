@@ -48,6 +48,7 @@ NOTIFICATION_KINDS = (
     "instance_ceiling",     # an instance is near, or past, its max lifetime
     "budget_threshold",     # month-to-date spend crossed a share of the budget
     "terminal_reaped",      # a detached shell was killed after its grace period
+    "session_stopped",      # an agent session is done after a while, or stopped by itself
     "undo_cut_short",       # Manifold ended while an agent's changes were undone or merged
     "setup_incomplete",     # a new machine bills, and its setup did not finish
     "bootstrap_failed",     # a launch's bootstrap script exited nonzero
@@ -129,6 +130,9 @@ class NotificationPrefs:
     # On by default: a silent kill is how "my chat history disappeared"
     # becomes a mystery instead of a fact with a timestamp.
     terminal_reaped: bool = True
+    # An agent session that worked for two minutes or more is done, or one stopped
+    # without being asked to: a limit, a model that is gone, a restart (Phase 591).
+    session_stopped: bool = True
     # Manifold ended in the middle of undoing an agent's changes, or of merging
     # a helper's work: the folder may be half as before (Phase 580).
     undo_cut_short: bool = True

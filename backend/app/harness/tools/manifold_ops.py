@@ -227,6 +227,12 @@ def _is_session_launch(row: dict, sid: str) -> bool:
     return purpose == prefix or purpose.startswith(prefix + " ")
 
 
+def launches_of(db, sessions: list[str]) -> list[dict]:
+    """What these sessions launched."""
+    return [row for row in db.list_launches()
+            if any(_is_session_launch(row, sid) for sid in sessions)]
+
+
 def spend_for_session(db, orchestrator, sid: str, *, now_iso: str | None = None) -> dict:
     """What the instances this session launched have cost, from the launch
     rows tagged with its purpose prefix, priced by spend.launch_cost with
@@ -236,7 +242,7 @@ def spend_for_session(db, orchestrator, sid: str, *, now_iso: str | None = None)
      "spend_usd_upper": sum of upper bounds, or None if any is unknown,
      "complete": every upper bound known, "launches": count}
     """
-    rows = [r for r in db.list_launches() if _is_session_launch(r, sid)]
+    rows = launches_of(db, [sid])
     live_ids, listed_providers = orchestrator.last_cloud_snapshot()
     boot_timeout = orchestrator.settings.launch.boot_timeout_seconds
     now = now_iso or utcnow()

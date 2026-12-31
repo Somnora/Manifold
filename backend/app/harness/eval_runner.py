@@ -547,6 +547,10 @@ class EvalRunner:
                 self.db.update_harness_eval_run(
                     run["id"], status="cancelled", error=error, finished_at=_utcnow())
         self.db.update_harness_eval(eval_id, status=status, error=error, finished_at=_utcnow())
+        if status != "cancelled":       # who cancels it is looking at it
+            self.runtime.say(
+                f"A model comparison {'is done' if status == 'completed' else 'was cut short'}",
+                f"Comparison {eval_id}. Its results are on the Workbench.", ref=eval_id)
 
     async def _run_one(self, ev: dict, run: dict, folder: WorkspaceAdapter, *,
                        left: float | None, principal: str | None, role: str) -> float:

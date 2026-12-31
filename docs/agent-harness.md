@@ -114,6 +114,12 @@ keeps the prompt it was created with.
 | `failed` | `status_reason` and `last_error` say why; `resume` retries |
 | `cancelled` | ended for good |
 
+The bell rings when a session that worked for two minutes or more is done, and
+whenever one fails or pauses without a person having stopped it. It names the
+session and the kind of stop, and the machines that are still on and cost money.
+It never says more, because every role reads it. A helper does not ring: its
+session does. Switch it off under **Settings**, notifications.
+
 `status_reason` for a paused session is one of:
 
 - `interrupted_by_user`, `interrupted_by_restart` (the backend stopped or

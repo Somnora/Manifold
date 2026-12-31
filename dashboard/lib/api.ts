@@ -1283,6 +1283,7 @@ export type NotificationKind =
   | "instance_ceiling"
   | "budget_threshold"
   | "terminal_reaped"
+  | "session_stopped"
   | "undo_cut_short"
   | "setup_incomplete"
   | "bootstrap_failed"

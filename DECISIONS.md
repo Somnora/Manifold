@@ -26886,3 +26886,26 @@ was cut off, without a word that anything was.
 - Leaving out models above the limit: the owner asked for Ergo by name, and would look for it in vain.
 
 **Why:** a limit is there to be met now and then. Whoever meets it has to see that it was the limit.
+
+## 2026-12-31 - Phase 591: an agent session rings the bell
+
+A job rings when it ends, and so does a run of Autopilot. An agent session did not. One that reached its limit,
+lost its model or was cut short by a restart stood there paused until somebody opened the Workbench, with the
+machine that it had launched still on.
+
+**Decided:**
+- One kind, `session_stopped`: done after two minutes of work or more, or failed or paused without a person having
+  asked for it. A shorter answer is still being waited for by whoever asked, and a bell for each message of a
+  conversation would be switched off within an hour.
+- The title says when machines are still on, and the text names them with their price: what the session and its
+  helpers launched, and the machine that it works on.
+- Helpers do not ring, their session does. A run of a model comparison does not either, but the comparison does.
+- It holds the session's id and the kind of stop, from a list (`harness/stops.py`), never the session's title, its
+  folder or `last_error`: viewers read the bell, and a local session is the admin's.
+- A quit and a crash both ring, once: whichever of the two writes the pause.
+
+**Alternatives:**
+- Ringing only while nobody has the session open: an open window behind three others looks the same.
+- Two kinds, for done and for stopped: one more switch, for a difference that the title already says.
+
+**Why:** an agent is worth having because one can go away meanwhile.

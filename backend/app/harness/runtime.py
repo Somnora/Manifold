@@ -80,6 +80,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from app import volumes
+from app.agent import machines_on, named, on_now
 from app.auth import bind_principal
 from app.brains import which_with_fallback
 from app.circles import IN_ANSWER, IN_THOUGHT, Circles
@@ -105,6 +106,7 @@ from app.agent_capsules import command_ran
 from app.harness import budgets
 from app.harness import context_engine as ce
 from app.harness import prompts
+from app.harness import stops
 from app.harness import workspace as workspace_module
 from app.harness.approvals import (
     ApprovalGate,
@@ -174,7 +176,7 @@ from app.harness.tools import (
     describe_exception,
     error_output,
 )
-from app.harness.tools.manifold_ops import over_spend_limit, spend_for_session
+from app.harness.tools.manifold_ops import launches_of, over_spend_limit, spend_for_session
 from app.harness.workspace import (
     DEFAULT_REMOTE_ALLOWED_ROOTS,
     LocalWorkspaceAdapter,
@@ -945,6 +947,7 @@ class _Run:
     revoked: str | None = None
     revoked_check: str | None = None
     gate: ApprovalGate | None = None
+    began: float | None = None      # by the runtime's clock
     # The model call in flight: text streamed so far (persisted as an
     # interrupted turn if the run is cancelled mid-reply).
     streaming: bool = False
@@ -1163,6 +1166,8 @@ class HarnessRuntime:
         recovered = self.store.recover_after_restart(
             publish=self.events.publish, alive={*self._tasks, *self._deferred_starts})
         self._say_what_was_cut()
+        for sid in recovered:
+            self._ring(sid, "paused", RESTART_CAUSE)
         return recovered
 
     async def stop(self, timeout: float = STOP_WAIT_SECONDS) -> None:
@@ -3012,6 +3017,8 @@ class HarnessRuntime:
         if self.db.set_harness_status(sid, new_status, reason, only_if=(row["status"],)):
             self.events.publish(sid, "session_status", {"status": new_status,
                                                         "reason": reason})
+            if status is not None:
+                self._ring(sid, status, reason)
 
     def _mark_deferred(self, session: dict) -> None:
         """Show on the row that a run is waiting for a rollback (conf1).
@@ -3852,8 +3859,7 @@ class HarnessRuntime:
             self.events.flush(sid)
             reason = "internal error: the run ended without an outcome"
             if self.db.fail_harness_run_if_current(sid, run_seq, reason):
-                self.events.publish(sid, "session_status",
-                                    {"status": "failed", "reason": reason})
+                self._came_to_rest(sid, "failed", reason)
         except Exception:
             log.exception("harness session %s: settling a run that never started failed",
                           sid)
@@ -3903,11 +3909,9 @@ class HarnessRuntime:
             if self._runs.get(sid) is run:
                 self._runs.pop(sid, None)
             self.events.flush(sid)
-            if self.db.fail_harness_run_if_current(
-                    sid, run_seq, "internal error: the run ended without an outcome"):
-                self.events.publish(sid, "session_status", {
-                    "status": "failed",
-                    "reason": "internal error: the run ended without an outcome"})
+            unsaid = "internal error: the run ended without an outcome"
+            if self.db.fail_harness_run_if_current(sid, run_seq, unsaid):
+                self._came_to_rest(sid, "failed", unsaid)
             if self._tasks.get(sid) is asyncio.current_task():
                 self._tasks.pop(sid, None)
                 # A stop mark ends with the run it was set for. The cancel
@@ -3935,8 +3939,7 @@ class HarnessRuntime:
         self.events.publish(sid, "access_revoked", {"message": reason[:2000]})
         if self.db.set_harness_status(sid, "paused", ACCESS_REVOKED_REASON,
                                       only_if=BUSY_STATUSES, run_seq=run_seq):
-            self.events.publish(sid, "session_status",
-                                {"status": "paused", "reason": ACCESS_REVOKED_REASON})
+            self._came_to_rest(sid, "paused", ACCESS_REVOKED_REASON)
 
     @staticmethod
     async def _checkpoint_support(session: dict, adapter) -> tuple[bool, str | None, tuple]:
@@ -3975,6 +3978,7 @@ class HarnessRuntime:
             deep_model_problem=lambda model: self._deep_model_problem(
                 model, session.get("created_by")))
         run = _Run(sid=sid, run_seq=run_seq, adapter=adapter, registry=registry, ctx=ctx,
+                   began=self._clock(),
                    checkpoints_available=ok, checkpoints_reason=reason, role=role)
         gate_kwargs = {}
         if self._approval_now is not None:
@@ -4259,8 +4263,34 @@ class HarnessRuntime:
         ok = self.db.set_harness_status(run.sid, status, reason, only_if=BUSY_STATUSES,
                                         run_seq=run.run_seq)
         if ok:
-            self.events.publish(run.sid, "session_status", {"status": status, "reason": reason})
+            self._came_to_rest(run.sid, status, reason,
+                               None if run.began is None else self._clock() - run.began)
         return ok
+
+    def _came_to_rest(self, sid: str, status: str, reason: str | None,
+                      seconds: float | None = None) -> None:
+        self.events.publish(sid, "session_status", {"status": status, "reason": reason})
+        self._ring(sid, status, reason, seconds)
+
+    def _ring(self, sid: str, status: str, reason: str | None,
+              seconds: float | None = None) -> None:
+        """Whoever gave an agent work and went away hears when it is over, or when it
+        needs them (Phase 591). A helper answers to its session, and a run of a
+        comparison to the comparison."""
+        said = stops.bell(sid, status, reason, seconds)
+        if said is None or self.db.get_harness_subagent(sid) or self.db.compares_models(sid):
+            return
+        title, body = said
+        launches = launches_of(self.db, budgets.with_helpers(self.db, sid))
+        works_on = (self.db.get_harness_session(sid) or {}).get("instance_id")
+        if works_on and all(row["lambda_instance_id"] != works_on for row in launches):
+            launches.append(self.db.find_launch_by_instance(works_on))
+        on = on_now(launches)
+        self.say(title + machines_on(on),
+                 f"{body} Still on: {named(on)}." if on else body, ref=sid)
+
+    def say(self, title: str, body: str, *, ref: str) -> None:
+        self._notifier.notify("session_stopped", title, body, ref=ref)
 
     def _pause(self, run: _Run, reason: str) -> None:
         self._set_terminal(run, "paused", reason)
@@ -6294,7 +6324,7 @@ class HarnessRuntime:
         status = "cancelled" if cancel else "paused"
         if self.db.set_harness_status(sid, status, cause, only_if=BUSY_STATUSES,
                                       run_seq=run_seq):
-            self.events.publish(sid, "session_status", {"status": status, "reason": cause})
+            self._came_to_rest(sid, status, cause)
 
     def _persist_partial(self, run: _Run) -> None:
         """A reply cut by the interrupt is kept as an assistant turn marked
@@ -6370,7 +6400,7 @@ class HarnessRuntime:
         self.db.update_harness_session(sid, last_error=reason)
         self.events.publish(sid, "error", {"message": reason})
         if self.db.fail_harness_run_if_current(sid, run_seq, reason):
-            self.events.publish(sid, "session_status", {"status": "failed", "reason": reason})
+            self._came_to_rest(sid, "failed", reason)
 
     def _close_open_calls(self, sid: str, why: str, *, cause: str) -> None:
         """Give every call of the newest assistant turn that has no result
