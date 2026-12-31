@@ -21,7 +21,7 @@ import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { useSessionModels } from "@/lib/sessionModels";
 import { useProposal } from "@/lib/useProposal";
 import { formatDate, formatMoney } from "@/lib/format";
-import { modelName, nameFromLink } from "@/lib/modelName";
+import { modelName, modelWords, nameFromLink } from "@/lib/modelName";
 
 function fmtPct(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return "—";
@@ -410,8 +410,8 @@ export function ShootoutCapsulesPanel() {
                         <td className="px-3 py-2 font-sans font-medium text-zinc-900">
                           {row.label}
                         </td>
-                        <td className="px-3 py-2 text-zinc-600">
-                          {row.model_ref}
+                        <td className="px-3 py-2 text-zinc-600" title={row.model_ref}>
+                          {modelWords(row.model_ref)}
                           {row.lora_name ? ` +lora:${row.lora_name}` : ""}
                         </td>
                         <td className="px-3 py-2 text-right">
@@ -507,8 +507,8 @@ export function ShootoutCapsulesPanel() {
                           {formatDate(c.created_at)} · {c.id}
                         </div>
                       </td>
-                      <td className="px-3 py-2 font-mono text-zinc-600">
-                        {c.model_ref}
+                      <td className="px-3 py-2 font-mono text-zinc-600" title={c.model_ref}>
+                        {modelWords(c.model_ref)}
                       </td>
                       <td className="px-3 py-2">
                         {c.verification_passed === true ? (

@@ -8,6 +8,7 @@ import pytest
 
 from app.dispatcher import ParameterError, coerce_parameters
 from app.hub_links import not_a_name
+from app.local_runners import LocalRunnerError, validate_model_spec
 from app.templates import load_templates, parse_template
 
 ROOT = Path(__file__).parents[2]
@@ -84,6 +85,16 @@ def test_nothing_is_planned_or_launched_for_a_link(client, path, more):
     assert said.json()["detail"] == ("model_id is a link, and this takes the model's name. "
                                      "Write Qwen/Qwen3-8B")
     assert client.app.state.orchestrator.db.list_launches() == []
+
+
+def test_a_model_for_this_computer_is_no_link_either():
+    """It said only that the identifier was invalid (Phase 608)."""
+    with pytest.raises(LocalRunnerError) as refused:
+        validate_model_spec(f"{HUB}mlx-community/Qwen3.5-9B-MLX-4bit")
+    assert refused.value.status == 422
+    assert str(refused.value.message).endswith("Write mlx-community/Qwen3.5-9B-MLX-4bit")
+    for name in ("mlx-community/Qwen3.5-9B-MLX-4bit", "org/some-GGUF:Q4_K_M", "mine.gguf"):
+        assert validate_model_spec(name) == name
 
 
 def test_the_pages_know_the_same_links():

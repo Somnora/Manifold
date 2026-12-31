@@ -18,3 +18,11 @@ export function nameFromLink(text: string): string {
  *  failed over a trailing ";". */
 export const modelName = (text: string) =>
   nameFromLink(text).trim().replace(/[;,\s/]+$/, "");
+
+/** A model as a person says it. What a session or a run holds is what a request needs:
+ *  "local:llamacpp-lr_1a2b3c4d/org/model", or "local:ollama/model". */
+export function modelWords(ref: string): string {
+  const [, server, model] = /^local:([^/]+)\/(.+)$/.exec(ref) ?? [];
+  if (!model) return ref;
+  return `${model} on ${/^(mlx|llamacpp)-lr_/.test(server) ? "this computer" : server}`;
+}

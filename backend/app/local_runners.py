@@ -51,6 +51,7 @@ from .config import for_programs
 from .data_safety import describe_size
 from .disk import keep_room
 from .hf_lookup import gguf_of_tag, least_download_gb, split_model_ref
+from .hub_links import not_a_name
 
 logger = logging.getLogger("manifold.local_runners")
 
@@ -122,6 +123,8 @@ def detect_llamacpp_command(
 
 def validate_model_spec(model: str) -> str:
     val = (model or "").strip()
+    if link := not_a_name(val):
+        raise LocalRunnerError(422, f"{val!r} {link}")
     if not val or ".." in val or not _MODEL_REF_RE.match(val):
         raise LocalRunnerError(
             422,

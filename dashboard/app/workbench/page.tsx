@@ -36,6 +36,7 @@ import { formatDate, formatMoney } from "@/lib/format";
 import { NoModelYet } from "@/components/NoModelYet";
 import { ChangeModel } from "@/components/ChangeModel";
 import { StartItsModel } from "@/components/StartItsModel";
+import { modelWords } from "@/lib/modelName";
 import { useSessionModels } from "@/lib/sessionModels";
 import { useProposal } from "@/lib/useProposal";
 import { LIMITS_COVER, SessionLimits } from "@/components/SessionLimits";
@@ -578,7 +579,7 @@ export default function WorkbenchPage() {
                               active ? "text-zinc-300" : "text-zinc-400"
                             }`}
                           >
-                            {s.model_ref}
+                            {modelWords(s.model_ref)}
                           </div>
                         </button>
                       );
@@ -636,8 +637,11 @@ export default function WorkbenchPage() {
                           }
                         />
                       </div>
-                      <p className="break-words font-mono text-[10px] text-zinc-500">
-                        {session.id} · {session.model_ref}
+                      <p
+                        title={session.model_ref}
+                        className="break-words font-mono text-[10px] text-zinc-500"
+                      >
+                        {session.id} · {modelWords(session.model_ref)}
                         {RUNS_COMMANDS[session.sandbox] &&
                           ` · ${RUNS_COMMANDS[session.sandbox]}`}
                         {session.sandbox_image && ` (${session.sandbox_image})`}
@@ -651,7 +655,7 @@ export default function WorkbenchPage() {
                           key={session.id}
                           session={session}
                           onChanged={(model, goOn) => {
-                            setActionMsg(`This session has ${model} now.`);
+                            setActionMsg(`This session has ${modelWords(model)} now.`);
                             if (goOn) resume();
                             else refreshSession();
                           }}

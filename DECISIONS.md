@@ -27227,3 +27227,18 @@ job has run there.
 opened again until it has asked. An image that asks for more than our table says is still explained by the job's error (Phase 606).
 
 **Not measured:** no machine with such a driver was started. That Docker refuses these is what the images' own rule says.
+
+## 2026-12-31 - Phase 608: the pages name a session's model in words
+
+A session, a helper, a run of a comparison and a run record hold the name of their model as a request needs it. For a model on this computer
+that is "local:llamacpp-lr_1a2b3c4d/unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M", and so it stood in the list of sessions, above the conversation, in
+the form for another model, beside each helper and in the two tables of the Models page. In the narrow list only "local:llamacpp-lr_1a2..." was
+left of it, the same for every model.
+
+**Decided:** `modelWords` (dashboard/lib/modelName.ts) says "unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M on this computer", or "qwen3:8b on ollama" for
+an engine or a server of one's own, whose name is all that the page knows. The name comes first, so it is what a narrow place shows. The
+reference stays in the tooltip, and in the fields where somebody types one. Aliases and models on a machine already have a name.
+A link to Hugging Face that is given as a model for this computer is refused with the name to write, as everywhere else since Phase 511.
+
+**Alternatives:** the label of the model from the list of what runs: a session whose model is gone would have none, and that is when somebody
+reads it. A name without the place: the same model can run here and on a machine.

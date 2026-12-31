@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { api, ApiError, type HarnessSessionView } from "@/lib/api";
+import { modelWords } from "@/lib/modelName";
 import { useSessionModels } from "@/lib/sessionModels";
 import { ModalPortal } from "@/components/ModalPortal";
 import { NoModelYet } from "@/components/NoModelYet";
@@ -70,7 +71,7 @@ function Choose({
           Another model for this session
         </h3>
         <p className="break-words text-zinc-600">
-          It has {session.model_ref} now. The conversation, the folder and the limits stay.
+          It has {modelWords(session.model_ref)} now. The conversation, the folder and the limits stay.
           If the new model reads less than the conversation holds, the older part is
           summarized first.
         </p>

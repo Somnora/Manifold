@@ -196,7 +196,7 @@ await check({
   // the page asks for every few seconds has no turns and no patch.
   await page.getByRole("button", { name: /^Run records \(/ }).click();
   const solved = page.locator("tr", { hasText: "Correct the sum in calc.py" })
-    .filter({ hasText: `local:e2e/${MODEL}` });
+    .filter({ hasText: `${MODEL} on e2e` });
   await solved.getByText("passed", { exact: true }).waitFor();
   await solved.getByRole("button", { name: "Open" }).click();
   const capsule = page.getByRole("dialog");

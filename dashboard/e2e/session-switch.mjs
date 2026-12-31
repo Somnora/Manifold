@@ -239,6 +239,9 @@ await sleep(1000);
 ok(await away.count() === 0, "a session on another kind of model is not told to start one");
 await choose("Alpha");
 await away.waitFor({ timeout: 10000 });
+const shown = await page.getByTestId("session-pane").innerText();
+ok(shown.includes(`${NAME} on this computer`) && !shown.includes("lr_0000"),
+   "a session names its model in words, not by the reference that requests use");
 ok((await away.innerText()).includes(`${NAME}, is not running on this computer.`), "it says which model is away");
 await away.getByRole("button", { name: "Start it and go on" }).click();
 const form = page.getByRole("dialog");

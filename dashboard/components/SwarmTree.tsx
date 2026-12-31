@@ -10,6 +10,7 @@ import {
   type SwarmTreeResponse,
 } from "@/lib/api";
 import { formatMoney } from "@/lib/format";
+import { modelWords } from "@/lib/modelName";
 import { describeStop, statusWords } from "@/lib/sessionStatus";
 import { ask } from "@/components/Ask";
 
@@ -247,7 +248,7 @@ function SwarmNodeCard({
     node.workspace_mode === "worktree" && node.worktree_state !== "cleaned";
   const facts = [
     node.role,
-    node.lora_name ? `${node.model_ref} +${node.lora_name}` : node.model_ref,
+    modelWords(node.model_ref) + (node.lora_name ? ` +${node.lora_name}` : ""),
     node.observed_tok_per_sec != null ? `${node.observed_tok_per_sec} tok/s` : null,
     node.tokens_used != null ? `${node.tokens_used.toLocaleString()} tokens` : null,
     node.estimated_cost_usd != null

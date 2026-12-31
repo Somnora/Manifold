@@ -1,5 +1,6 @@
 import { api } from "@/lib/api";
 import { harnessModelChoices, requestName } from "@/lib/approvalCard";
+import { modelWords } from "@/lib/modelName";
 import { usePolling } from "@/lib/usePolling";
 
 // What an agent session can run on right now: the models that are served, then
@@ -25,7 +26,7 @@ export function useSessionModels(): { models: SessionModel[] | null; error: stri
     .sort((a, b) => Number(paid(a)) - Number(paid(b)))
     .map((name) => ({
       name,
-      label: `${name} (${gateway?.aliases[name]?.targets.join(", ") ?? "alias"})`,
+      label: `${name} (${gateway?.aliases[name]?.targets.map(modelWords).join(", ") ?? "alias"})`,
       alias: true,
       paid: paid(name),
     }));

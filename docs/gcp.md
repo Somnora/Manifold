@@ -69,7 +69,7 @@ alone, so that price is counted everywhere, and the form says so.
 
 ## Data volumes: a persistent home for a GCP box
 
-Without one, a GCP instance is scratch-only: everything on it dies with the
+Without one, a GCP instance has only its own disk: everything on it dies with the
 box (termination's data-rescue can still download files to your machine, but
 that is a net, not a home). A **data volume** is a Compute Engine Persistent
 Disk that Manifold creates, attaches, and mounts at `/lambda/nfs/<name>` -
