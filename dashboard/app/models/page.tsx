@@ -916,6 +916,9 @@ function DeployModelWizard({
               id="deploy-model"
               value={modelId}
               onChange={(e) => setModelId(nameFromLink(e.target.value))}
+              // The suggestion came while somebody was already writing here, and both
+              // names stood in the field as one (Phase 613).
+              onFocus={() => !modelId && setModelId("")}
               placeholder="Qwen/Qwen3.8-27B"
               className="w-full rounded border border-zinc-300 px-3 py-2 font-mono text-sm"
             />

@@ -433,13 +433,19 @@ async function deployWizard() {
   });
   await page.setViewportSize({ width: 1400, height: 600 });
   await visit(page, `${BASE}/models`, "/local-runners");
+  const shelf = await hold(page, (url) => url.pathname === "/model-presets");
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
   const model = page.locator("#deploy-model");
+  await model.click();
+  shelf.open();
+  await page.getByRole("group", { name: "GPU they need" }).waitFor();
+  await page.keyboard.type("org/small-7b");
+  ok(await model.inputValue() === "org/small-7b",
+     `no suggestion comes into the field that somebody writes in (${await model.inputValue()})`);
   const preview = page.getByTestId("compile-plan-btn");
   const plan = page.getByTestId("serving-plan-preview");
   const launch = page.getByRole("button", { name: "Launch and run it" });
   const disks = await hold(page, (url) => url.pathname === "/filesystems");
-  await model.fill("org/small-7b");
   await preview.click();
   await plan.waitFor();
   ok(await until(() => plan.evaluate((el) => {

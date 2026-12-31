@@ -27306,3 +27306,16 @@ first. The job ends with the name to write and the file that it stands in.
 
 **Alternatives:** writing the name into the file: it is the person's file, and other jobs may read it. Refusing links to datasets as well:
 Axolotl loads a file from an address by itself.
+
+## 2026-12-31 - Phase 613: no suggestion is put into a field that somebody writes in
+
+"Deploy Any Model" suggests the recommended model of its list until somebody types. The list is an answer of the backend. When it came after
+the person had gone into the empty field, the suggestion stood there before the first letter, and what was typed was added to it: a plan and
+a launch were asked for "openbmb/MiniCPM5-15B-A2.5B-GPTQorg/small-7b". A browser check failed with this once in about ten runs. Since
+Phase 611 the form asks for the list itself when it opens, which made it more likely.
+
+**Decided:** whoever goes into the empty field has it for themselves: the list appears below, and nothing is written into the field any more.
+The check holds the list back until the field is in use. Every other text field was looked at: none is filled by an answer that can come late.
+
+**Alternatives:** the field locked until the list is there: a slow answer would keep somebody from typing a name that they know. Selecting the
+suggestion when it arrives: the next letter replaces it, but only if none was typed yet.
