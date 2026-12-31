@@ -89,7 +89,7 @@ client:
 The Jobs page asks what you want to do and shows the few fields that it needs.
 Work is YAML job templates run as supervised containers: `vllm-serve`,
 `sglang-serve`, `whisper-batch`, `axolotl-finetune`, `llm-synthesize`,
-`lora-merge`, `sdxl-generate`, `script-run`, and more. Jobs stream logs,
+`lora-merge`, `image-generate`, `script-run`, and more. Jobs stream logs,
 survive backend restarts, and can have a GPU only for themselves: rent it,
 run, save the files, terminate. A job can bring its files from your computer,
 and copy what it wrote back to it. Templates take tuning flags through a

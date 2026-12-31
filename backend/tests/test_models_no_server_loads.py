@@ -48,7 +48,7 @@ def test_a_file_that_names_no_kind():
     made = plan(gguf(None, "text-to-image"))
     assert made["deployable"] is False
     assert "does not name a kind of model" in made["warnings"][0]
-    assert "sdxl-generate" in made["warnings"][0]
+    assert "image-generate" in made["warnings"][0]
 
 
 def test_nothing_is_refused_when_huggingface_read_no_file():

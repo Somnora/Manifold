@@ -19,7 +19,7 @@ from tests.test_safety_hook import launch_and_wait
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
 ONLY_X86 = {"lerobot-act", "smolvla-finetune", "nanogpt-pretrain",
-            "sdxl-generate", "whisper-batch"}
+            "image-generate", "sdxl-generate", "whisper-batch"}
 
 
 @pytest.fixture

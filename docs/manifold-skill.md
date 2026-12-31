@@ -60,7 +60,7 @@ comes from a real incident:
   attachable to one instance at a time. Anything not on it (home dir,
   /workspace/ephemeral) dies with the box.
 - **Job**: a Docker container run from a template (vllm-serve,
-  whisper-batch, axolotl-finetune, sdxl-generate, script-run,
+  whisper-batch, axolotl-finetune, image-generate, script-run,
   llm-synthesize, gpu-smoke, ...). Jobs stream logs, record exit codes,
   and survive backend restarts. Long-running work belongs in a job, not
   in an SSH command.

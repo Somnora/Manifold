@@ -26835,3 +26835,26 @@ anything is written, and says what to look at.
 
 **Why:** the merge is the last step of a chain that costs money at each one, and nobody looks at a warning in
 the log of a job that succeeded.
+
+## 2026-12-31 - Phase 589: pictures from a model of this time
+
+The owner asked for the latest and most efficient models on the Jobs page. Phase 586 renewed the lists for
+serving and training; the job that makes pictures still had SDXL, from July 2023, written into its script.
+
+**Decided:** A new template, `image-generate`, with Z-Image-Turbo. It is Apache-2.0, asks for no token, runs from
+diffusers alone, writes readable words into a picture, and is done after 9 steps. The words are the same for all
+pictures of a run, so they are read once, and the half that reads them leaves the GPU before the half that paints
+comes: 12 GB at a time and not 20, which would leave an A10 little to work with.
+
+**Alternatives:**
+- Qwen-Image 2.1, the most used one this autumn: its licence is for research only.
+- MOSS-Image, newer and Apache-2.0: its pipeline is Python in its repository, which the launch policy refuses for
+  servers unless the owner allows it. A job should not do quietly what a server is refused.
+- FLUX.1 schnell and Krea 2: one has to accept terms on HuggingFace first, and give the job a token.
+- Another model inside `sdxl-generate`: agents and saved jobs know it by that name, and would get other pictures
+  from the same call. It stays, named as the older one. Its download is 7 GB, against 33.
+- Whisper for another speech model: newer ones make fewer mistakes in English (Open ASR leaderboard, October 2026),
+  but the job writes subtitles, needs times for each sentence, and takes 99 languages. That is a change of
+  engine, and wants a trial with real recordings.
+
+**Not measured:** the model on a real GPU.

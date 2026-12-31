@@ -32,7 +32,8 @@ const GOALS: Record<string, Record<string, string>> = {
   },
   "Speech and pictures": {
     "whisper-batch": "Write down what is said in recordings (Whisper)",
-    "sdxl-generate": "Make pictures from words (SDXL)",
+    "image-generate": "Make pictures from words (Z-Image)",
+    "sdxl-generate": "Make pictures with an older model (SDXL)",
   },
   "Your own code": {
     "script-run": "Run a Python script",

@@ -1,0 +1,82 @@
+# Pictures from words with Z-Image-Turbo (Phase 589). It is Apache-2.0, needs no
+# token and no code from its repository, writes readable words into a picture and
+# is done after 9 steps, where SDXL (sdxl-generate) takes 30.
+#
+# Its two halves take turns on the GPU: the language model that reads the words
+# (8 GB), then the one that paints (12 GB). All pictures of a run have the same
+# words, so they are read once. Both together would just about fill 24 GB.
+#
+# The download is 33 GB, once for each filesystem. The versions are those of
+# sdxl-generate; change them together, and run both scripts with them once.
+# Outputs land in <filesystem>/outputs/images.
+name: image-generate
+description: Make pictures from a text with Z-Image-Turbo.
+image: pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime
+x86_only: true
+
+# Quoting: as in sdxl-generate (DECISIONS.md 2026-07-12, env-script quoting).
+command: >
+  bash -c 'pip install -q diffusers==0.43.0 transformers==5.27.0 accelerate==1.16.0 &&
+  exec python3 -c "$PYCODE" "$@"' manifold {{prompt}} {{count}} {{size}} {{run_name}}
+
+parameters:
+  - name: prompt
+    type: string
+    description: What is to be seen, in English or Chinese. Long descriptions work well, up to about 350 words. Put words that are to stand in the picture in quotes.
+  - name: count
+    type: integer
+    min: 1
+    default: 4
+    description: Number of pictures to make
+  - name: size
+    type: string
+    default: 1024x1024
+    choices: [1024x1024, 1280x720, 720x1280, 1248x832, 832x1248]
+    description: Width and height in pixels
+  - name: run_name
+    type: string
+    default: picture
+    description: What the files' names begin with. The numbers go on after the pictures that are there.
+
+volumes:
+  - host: "{persistent}/outputs/images"
+    container: /data/output
+  - host: "{persistent}/cache/huggingface"
+    container: /root/.cache/huggingface
+
+env:
+  HF_HOME: /root/.cache/huggingface
+  PYCODE: |
+    import gc, os, sys, torch
+    from diffusers import ZImagePipeline
+    prompt, count, size, name = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+    width, height = map(int, size.split("x"))
+    model = "Tongyi-MAI/Z-Image-Turbo"
+
+    reader = ZImagePipeline.from_pretrained(
+        model, transformer=None, vae=None, torch_dtype=torch.bfloat16).to("cuda")
+    with torch.no_grad():
+        words, _ = reader.encode_prompt(prompt, do_classifier_free_guidance=False)
+    del reader
+    gc.collect()
+    torch.cuda.empty_cache()
+
+    painter = ZImagePipeline.from_pretrained(
+        model, text_encoder=None, tokenizer=None, torch_dtype=torch.bfloat16).to("cuda")
+    number = 0
+    for _ in range(count):
+        # 9 steps and no guidance: what this model was made for.
+        image = painter(prompt_embeds=words, width=width, height=height,
+                        num_inference_steps=9, guidance_scale=0.0).images[0]
+        # The next free number: an earlier run's pictures stay (Phase 281).
+        while os.path.exists(f"/data/output/{name}-{number}.png"):
+            number += 1
+        path = f"/data/output/{name}-{number}.png"
+        image.save(path)
+        print("saved", path, flush=True)
+
+gpu:
+  min_vram_gib: 16
+  recommended_types:
+    - gpu_1x_a10
+    - gpu_1x_a100_sxm4

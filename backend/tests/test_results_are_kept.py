@@ -522,6 +522,57 @@ def test_pictures_take_the_half_size_weights(tmp_path, there, takes):
     assert result.returncode == 0 and f"weights {takes}\n" in result.stdout, result.stderr
 
 
+# -- image-generate -------------------------------------------------------------
+
+# What is on the GPU at one time is what this one is about.
+Z_IMAGE = """
+class Image:
+    def __init__(self, text): self.text = text
+    def save(self, path): open(path, "w").write(self.text)
+class ZImagePipeline:
+    on_gpu = 0
+    def __init__(self, parts): self.parts = parts
+    @classmethod
+    def from_pretrained(cls, model, torch_dtype, **left_out):
+        assert all(part is None for part in left_out.values())
+        return cls({"text_encoder", "tokenizer", "transformer", "vae"} - set(left_out))
+    def to(self, _):
+        ZImagePipeline.on_gpu += 1
+        assert ZImagePipeline.on_gpu == 1, "both halves are on the GPU"
+        return self
+    def __del__(self): ZImagePipeline.on_gpu -= 1
+    def encode_prompt(self, prompt, do_classifier_free_guidance):
+        assert self.parts == {"text_encoder", "tokenizer"}
+        print("read")
+        return [prompt], []
+    def __call__(self, prompt_embeds, width, height, num_inference_steps, guidance_scale):
+        assert self.parts == {"transformer", "vae"}
+        text = f"{prompt_embeds[0]} {width}x{height} {num_inference_steps} {guidance_scale}"
+        return type("R", (), {"images": [Image(text)]})
+"""
+TORCH_GPU = """
+import contextlib
+bfloat16 = None
+no_grad = contextlib.nullcontext
+class cuda:
+    empty_cache = staticmethod(lambda: None)
+"""
+
+
+def test_a_picture_is_read_once_and_painted_beside_nothing_else(tmp_path):
+    out = tmp_path / "data" / "output"
+    out.mkdir(parents=True)
+    libs = lib(tmp_path, torch=TORCH_GPU, diffusers=Z_IMAGE)
+    for prompt, size in (("a cat", "1024x1024"), ("a dog", "1280x720")):
+        result = run_python("image-generate", "PYCODE", tmp_path / "data", prompt, 2,
+                            size, "picture", libs=libs)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines().count("read") == 1
+    assert [(out / f"picture-{i}.png").read_text() for i in range(4)] == [
+        "a cat 1024x1024 9 0.0", "a cat 1024x1024 9 0.0",
+        "a dog 1280x720 9 0.0", "a dog 1280x720 9 0.0"]
+
+
 # -- llm-eval -------------------------------------------------------------------
 
 

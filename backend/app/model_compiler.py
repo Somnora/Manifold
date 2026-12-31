@@ -222,7 +222,7 @@ LLAMACPP_HAS = frozenset("""
 """.split())
 # What a chat server is not for, in HuggingFace's words, and the job of ours that is.
 _OTHER_TASKS = {
-    "text-to-image": "The sdxl-generate job makes images",
+    "text-to-image": "The image-generate job makes images",
     "automatic-speech-recognition": "The whisper-batch job transcribes audio files",
     **dict.fromkeys((
         "image-to-image", "image-text-to-image", "unconditional-image-generation",

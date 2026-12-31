@@ -125,6 +125,7 @@ def test_reference_template_drift_flags():
     # Version-pinned on purpose: no drift warning.
     assert templates["whisper-batch"].warnings == []
     assert templates["sdxl-generate"].warnings == []
+    assert templates["image-generate"].warnings == []
     # Rides the newest build deliberately -> flagged.
     assert any("not one version" in w for w in templates["axolotl-finetune"].warnings)
 
@@ -133,7 +134,7 @@ def test_what_a_fixed_image_installs_at_start_is_fixed_too():
     """sdxl-generate took the newest diffusers into an image of October 2025,
     until the two no longer fitted together (Phase 222)."""
     templates, _ = load_templates(REPO_TEMPLATES)
-    for name in ("sdxl-generate", "whisper-batch"):
+    for name in ("image-generate", "sdxl-generate", "whisper-batch"):
         installs = templates[name].command.partition("pip install")[2]
         packages = [word for word in installs.partition("&&")[0].split()
                     if not word.startswith("-")]

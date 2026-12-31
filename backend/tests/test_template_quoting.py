@@ -43,6 +43,8 @@ CASES = [
      {"script": "run.py", "args": "a b c"}, "a b c"),
     ("sdxl-generate", "pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime", "PYCODE",
      {"prompt": "a red cat on a mat"}, "a red cat on a mat"),
+    ("image-generate", "pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime", "PYCODE",
+     {"prompt": "a sign that says 'open'"}, "a sign that says 'open'"),
     ("lora-merge", "axolotlai/axolotl:main-latest", "MERGE_PY",
      {"adapter_dir": "distill-v1", "output_name": "merged",
       "base_model": "Qwen/Qwen3-8B"}, "Qwen/Qwen3-8B"),

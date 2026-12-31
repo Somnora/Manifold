@@ -27,6 +27,7 @@ DEFAULT_MINUTES: dict[str, float | None] = {
     "gpu-smoke": 2,
     "whisper-batch": 30,
     "sdxl-generate": 3,
+    "image-generate": 6,
     "script-run": 15,
     "llm-synthesize": 20,
     # Both are one model call per row, like llm-synthesize, but over a set
