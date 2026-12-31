@@ -326,18 +326,22 @@ export default function JobsPage() {
   // the "will not fit" warning. A running instance knows its cloud. The
   // auto-manage form's GPUs come from the cloud that is chosen there.
   const fitProvider = auto.enabled ? auto.provider : fitInstance?.provider;
+  // Where a model of one's own is read: on the disk of that machine.
+  const fitDisk = fitModel.startsWith("/")
+    ? (auto.enabled ? auto.filesystem : fitInstance?.filesystems?.[0]) || filesOn
+    : "";
   // No cloud to name (an instance row without one) = no check, rather than a
   // check against whichever cloud happens to be the default.
   const fitQuestion =
     fitModel && fitInstanceType && fitProvider
-      ? `${fitProvider} ${fitInstanceType} ${fitModel}`
+      ? `${fitProvider} ${fitInstanceType} ${fitDisk} ${fitModel}`
       : "";
   useEffect(() => {
     if (!fitQuestion || !fitProvider) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       api
-        .modelFit(modelName(fitModel), fitInstanceType, fitProvider)
+        .modelFit(modelName(fitModel), fitInstanceType, fitProvider, fitDisk)
         .catch(() => null)
         .then((answer) => !cancelled && setFit({ of: fitQuestion, answer }));
     }, 500);
@@ -345,7 +349,7 @@ export default function JobsPage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [fitQuestion, fitModel, fitInstanceType, fitProvider]);
+  }, [fitQuestion, fitModel, fitInstanceType, fitProvider, fitDisk]);
   // The wizard that rents a machine for a model, with the one that is typed here.
   const deploy = deployLink(
     modelName(fitModel),

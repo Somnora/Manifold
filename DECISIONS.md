@@ -27540,3 +27540,20 @@ shows the files of a filesystem without a machine (Phase 507), and these are the
 uploaded or changed. Refusing a missing model always: see above.
 
 **Not measured:** Lambda's real storage. A link inside a filesystem may not show there.
+
+## 2026-12-31 - Phase 626: the Jobs page judges a model of one's own by its files
+
+The Jobs page says when a model is too large for the machine, and offers the parsers of its family. For a model that a job wrote it went by the name of the
+folder: "mails" says neither how large the model is nor how it writes its tool calls, so nothing was said, and the tool calls of a Llama could arrive as plain text.
+
+**Decided:**
+
+- `GET /estimate/model-fit` reads such a model as the plan does (Phase 625). The page names the filesystem of the machine that the job goes to, and a
+  cluster is planned with the one that all its nodes have.
+- `parsers_of` takes the parsers from the model's config and chat template. Of a family that we do not know only what the chat template shows is offered.
+- Nothing is said when the model is not there: the job that writes it may still be in the queue. A server without its files is stopped before its image is
+  downloaded (Phase 313).
+
+**Alternatives:** the same in `parser_advice`, which whoever queues a server gets: a job would wait for Lambda's storage each time, up to 20 seconds.
+
+**Not measured:** Lambda's real storage.

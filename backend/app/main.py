@@ -177,7 +177,7 @@ from . import cluster_jobs
 from . import autowake as autowake_module
 from .model_compiler import (SERVING_TEMPLATES, HardwareOption, PlanRequest,
                              cannot_load, compile_serving_plan, driver_refuses, gguf_fit, gpu_arch,
-                             parser_advice, parsers_by_name)
+                             parser_advice, parsers_by_name, parsers_of)
 from .ide_attach import write_ssh_config_block, get_ide_urls
 from .terminal_sessions import (
     WS_NO_CONNECTION,
@@ -9362,11 +9362,14 @@ def create_app(
 
     @app.get("/estimate/model-fit")
     async def model_fit_route(model: str, instance_type: str,
-                              provider: str | None = None):
+                              provider: str | None = None,
+                              filesystem: str | None = None):
         """Advisory pre-launch check: will this model's weights plausibly
         fit in that GPU's VRAM? Prefers the repo's exact size from the HF
         API (works for gated repos when HF_TOKEN is in .env); falls back
-        to the model-name estimate. Never blocks.
+        to the model-name estimate. Never blocks. A model of one's own
+        (/data/models/...) is read from Lambda's storage: `filesystem` says
+        where it is, else it is looked for (Phase 626).
 
         VRAM comes from the provider's own catalog (gpus x gpu_ram_gb),
         falling back to its description only where the catalog is silent
@@ -9378,18 +9381,30 @@ def create_app(
         if spec is not None:
             gpu_description = spec.gpu_type or spec.description
             vram_gb = vram_from_spec(spec)
-        exact = verdict = None
-        if spec is not None and not model.startswith("/") and (
-                "gguf" in model.lower() or split_model_ref(model)[1]):
-            exact, verdict = gguf_fit(await _model_metadata(model), model,
-                                      _launch_options({resolved: [spec]}))
-        elif hf_lookup_fn:
+        exact = verdict = read = None
+        if model.startswith("/"):
+            try:
+                read = await _model_metadata(model, filesystem)
+            except HTTPException:       # somebody is still typing the path
+                read = empty_metadata(model, "unavailable")
+        elif "gguf" in model.lower() or split_model_ref(model)[1]:
+            read = await _model_metadata(model) if spec is not None else None
+        if read and read.get("is_gguf"):
+            if spec is not None:
+                exact, verdict = gguf_fit(read, model, _launch_options({resolved: [spec]}))
+        elif read and str(read.get("weights_basis")).startswith("exact"):
+            exact = {"params_b": None, "weights_gb": read["weights_gb"]}
+        elif hf_lookup_fn and not model.startswith("/"):
             exact = await hf_lookup_fn(model, settings.hf_token)
         result = model_fit(model, instance_type, gpu_description,
                            exact=exact, vram_gb=vram_gb, verdict=verdict)
         result["provider"] = resolved
         # The Jobs page offers them beside the fields (Phase 373).
         result["parsers"] = parsers_by_name(model)
+        if model.startswith("/"):
+            result["parsers"] = parsers_of(read)
+            if exact:
+                result["basis"] = "exact, from the files on its filesystem"
         return result
 
     @app.get("/launches/{launch_id}/utilization")
@@ -9751,7 +9766,7 @@ def create_app(
                      + ". A model served across the cluster claims most of "
                        "every GPU, so it is not planned beside that memory; "
                        "free it first")
-        model = await _model_metadata(req.model_id)
+        model = await _model_metadata(req.model_id, cluster.get("filesystem") or None)
         provider = cluster.get("provider") or "lambda"
         specs, catalog_errors = await _catalog_specs([provider])
         option = _cluster_option(nodes_plan, specs, req.port)

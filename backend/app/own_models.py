@@ -154,8 +154,8 @@ class OwnModels:
             except Exception as exc:    # noqa: BLE001 - a plan reports, never 500s
                 logger.warning("%s could not be looked for: %s", path, type(exc).__name__)
                 meta = _unread(path, "")
-            if meta.get("unread"):      # it can be read as soon as somebody saved the keys
-                return meta
+            if not meta.get("filesystem"):      # a job may be about to write it, and
+                return meta                     # somebody about to save the keys
             self._kept[path, filesystem] = (now + KEPT_SECONDS, meta)
         return copy.deepcopy(self._kept[path, filesystem][1])
 

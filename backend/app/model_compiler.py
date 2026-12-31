@@ -917,6 +917,25 @@ def parsers_by_name(model_id: str) -> dict | None:
             for engine in ("vllm", "sglang")}
 
 
+def parsers_of(model: dict) -> dict | None:
+    """The same for a model whose files were read: somebody's own (Phase 626). Of a
+    family that we do not know only what its chat template shows."""
+    if not model.get("config_available") or model.get("gives") in (
+            "embeddings", "scores", "drafts"):
+        return None
+    name, kind = model["model_id"], model.get("model_type")
+    recipe, known = match_recipe(name, kind)
+    found = {}
+    for engine in ("vllm", "sglang"):
+        tool, reasoning = (resolve_parsers(recipe, engine, name, kind)
+                           if known == "known" else ("", ""))
+        from_template, decides = parser_of_template(model, recipe, engine)
+        tool = from_template if decides else tool
+        needs = {"tool_call_parser": tool, "reasoning_parser": reasoning}
+        found[engine] = {field: parser for field, parser in needs.items() if parser}
+    return found if any(found.values()) else None
+
+
 def _spelled_here(engine: str, name: str, given: str) -> str | None:
     """How this engine writes the parser that was asked for, when it is one of
     ours in another spelling: SGLang has "deepseek-r1", vLLM "deepseek_r1"."""

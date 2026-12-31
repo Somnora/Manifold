@@ -186,6 +186,9 @@ async def test_the_answer_is_kept_for_a_minute_and_a_failure_is_not():
     assert kept["weights_gb"] == 8.2 and "mine" not in kept["notes"]
     now[0] = 61.0
     assert (await models.find(MINE))["unread"]
+    assert (await models.find(MINE, "a"))["refused"]
+    disks["a"] = merged()                       # the job that writes it is done
+    assert (await models.find(MINE, "a"))["weights_gb"] == 8.2
 
 
 # -- through the routes ---------------------------------------------------
@@ -240,3 +243,64 @@ def test_a_model_that_is_not_there_costs_no_machine(tmp_path, machine):
 def test_its_download_is_not_held_against_a_small_disk(on_west):
     made = on_west.post("/models/plan", json={"model_id": MINE, "provider": "all"}).json()
     assert not any("download" in str(c["notes"]) + c["blocked"] for c in made["candidates"])
+
+
+# -- the Jobs page (Phase 626) --------------------------------------------
+
+
+def fit(client, model, machine="gpu_1x_a10", **more):
+    said = client.get("/estimate/model-fit", params={
+        "model": model, "instance_type": machine, "provider": "lambda", **more})
+    assert said.status_code == 200, said.text
+    return said.json()
+
+
+def test_the_jobs_page_judges_it_by_its_files(on_west):
+    said = fit(on_west, MINE)
+    assert (said["est_weights_gb"], said["verdict"]) == (8.2, "fits")
+    assert said["basis"] == "exact, from the files on its filesystem"
+    assert said["parsers"]["vllm"]["tool_call_parser"] == "hermes"
+    assert said["parsers"]["vllm"]["reasoning_parser"] == "qwen3"
+
+
+def test_on_the_disk_of_another_machine_it_is_not(on_west):
+    said = fit(on_west, MINE, filesystem="manifold-data")
+    assert (said["verdict"], said["est_weights_gb"], said["parsers"]) == ("unknown", None, None)
+
+
+@pytest.mark.parametrize("model", ["/", "/data", "/data/models/", "/data/models/../x", "/etc/passwd"])
+def test_a_path_that_somebody_is_still_typing_is_no_fault(on_west, model):
+    assert fit(on_west, model)["verdict"] == "unknown"
+
+
+def test_a_gguf_file_of_ones_own_is_judged_as_llama_cpp_loads_it(tmp_path):
+    for size, verdict in ((5_000_000_000, "fits"), (40_000_000_000, "no")):
+        folder = tmp_path / verdict
+        folder.mkdir()
+        app = create_app(make_settings(folder), mock=True, env_path=folder / ".env",
+                         storage_factory=lambda fs, size=size: small(QWEN, size))
+        with TestClient(app) as client:
+            said = fit(client, f"{MINE}.gguf")
+        assert (said["est_weights_gb"], said["verdict"]) == (size / 1e9, verdict)
+
+
+@pytest.mark.parametrize("kind, template, tools", [
+    ("llama", "", {"vllm": "llama3_json", "sglang": "llama3"}),
+    # A fine-tune that writes its calls as Hermes does.
+    ("llama", TEMPLATE, {"vllm": "hermes", "sglang": "hermes"}),
+    ("somebodys-own", "", None),
+    ("somebodys-own", TEMPLATE, {"vllm": "hermes", "sglang": "hermes"}),
+])
+async def test_the_parsers_go_by_the_files(kind, template, tools):
+    from app.model_compiler import parsers_of
+    more = {"chat_template__jinja": template} if template else {}
+    meta = await own_models.look(merged(config={**CONFIG, "model_type": kind}, **more), MINE)
+    said = parsers_of(meta)
+    assert (said and {e: said[e]["tool_call_parser"] for e in said}) == tools
+
+
+async def test_an_embedding_model_of_ones_own_needs_no_parser():
+    from app.model_compiler import parsers_of
+    meta = await own_models.look(merged(), MINE)
+    assert parsers_of({**meta, "gives": "embeddings"}) is None
+    assert parsers_of(own_models._unread(MINE, "")) is None

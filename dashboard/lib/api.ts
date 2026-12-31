@@ -1051,7 +1051,7 @@ export type ModelFit = {
   note: string;
   basis: string;
   // What each engine's template takes for a model of this family, going by the
-  // name. null: the name does not say which family.
+  // name, or by its files for a model of one's own. null: nobody can tell.
   parsers?: Partial<Record<ShelfEngine, Record<string, string>>> | null;
 };
 
@@ -1749,11 +1749,18 @@ export const api = {
         `&provider=${encodeURIComponent(provider)}`,
     ),
 
-  modelFit: (model: string, instanceType: string, provider: string) =>
+  // filesystem: where a model of one's own is. "": the backend looks for it.
+  modelFit: (
+    model: string,
+    instanceType: string,
+    provider: string,
+    filesystem: string,
+  ) =>
     request<ModelFit>(
       `/estimate/model-fit?model=${encodeURIComponent(model)}` +
         `&instance_type=${encodeURIComponent(instanceType)}` +
-        `&provider=${encodeURIComponent(provider)}`,
+        `&provider=${encodeURIComponent(provider)}` +
+        (filesystem ? `&filesystem=${encodeURIComponent(filesystem)}` : ""),
     ),
 
   launchUtilization: (launchId: string) =>

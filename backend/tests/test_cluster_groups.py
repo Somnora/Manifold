@@ -1987,6 +1987,18 @@ async def test_serve_on_a_cluster_reaches_the_head_through_the_gateway(
     assert "cluster group" in h.queue.get(worker_id)["error"]
 
 
+async def test_a_model_of_ones_own_is_looked_for_on_the_clusters_filesystem(stack):
+    """Phase 626: it can only be read from the one that all the nodes have."""
+    h = stack
+    cluster = await mesh_ready_cluster(h, launch=A10)
+    resp = await h.client.post(f"/clusters/{cluster['id']}/serve", json={
+        "model_id": "/data/models/typo", "purpose": "a model of my own"})
+    assert resp.status_code == 409, resp.text
+    assert (f"Lambda's storage shows no models/typo on {cluster['filesystem']}."
+            in resp.json()["detail"])
+    assert not h.db.list_tasks()
+
+
 async def test_a_queued_group_member_cannot_be_removed_alone(stack):
     """Review round six: Remove on one queued member (the Jobs page shows
     it for anything not running) used to delete its row, and the rest of

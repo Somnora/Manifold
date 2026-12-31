@@ -366,6 +366,17 @@ async function modelFit() {
   await sleep(800);
   ok((await note("org/small")) === 1 && (await note("org/big")) === 0,
      "a late verdict on the model before does not replace it");
+  // A model of one's own is read where the job will find it (Phase 626).
+  const asked = [];
+  await page.route((url) => url.pathname === "/estimate/model-fit", (route) => {
+    const said = new URL(route.request().url()).searchParams;
+    asked.push([said.get("model"), said.get("filesystem")].join(" on "));
+    return route.fulfill(verdict(said.get("model")));
+  });
+  await model.fill("/data/models/mails");
+  ok(await until(() => note("/data/models/mails")) &&
+     asked.at(-1) === "/data/models/mails on manifold-data",
+     `a model of one's own is looked at on the filesystem of the job (${asked})`);
   await page.close();
 }
 
