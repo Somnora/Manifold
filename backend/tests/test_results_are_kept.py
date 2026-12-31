@@ -48,6 +48,7 @@ class cuda:
 TRANSFORMERS = """
 import os
 class Model:
+    form = "language part"
     def save_pretrained(self, out, **_):
         for name in os.environ["SHARDS"].split():
             if name == "BREAK":
@@ -57,15 +58,36 @@ class Model:
         return self
 class AutoModelForCausalLM:
     from_pretrained = staticmethod(lambda *a, **k: Model())
+class Whole(Model):
+    form = "whole"
+class AutoModelForImageTextToText:
+    from_pretrained = staticmethod(lambda *a, **k: Whole())
+class AutoProcessor:
+    from_pretrained = staticmethod(lambda *a, **k: AutoProcessor())
+    def save_pretrained(self, out):
+        open(os.path.join(out, "processor_config.json"), "w").write("{}")
 class AutoTokenizer:
     from_pretrained = staticmethod(lambda *a, **k: AutoTokenizer())
     def save_pretrained(self, out):
         open(os.path.join(out, "tokenizer.json"), "w").write("{}")
 """
+# It takes an adapter whose layers are not in the model, and says so in a warning.
 PEFT = """
+import json, os, warnings
 class PeftModel:
-    from_pretrained = staticmethod(lambda model, adapter: model)
+    def from_pretrained(model, adapter):
+        names = json.loads(open(os.path.join(adapter, "adapter_model.safetensors"), "rb").read()[8:])
+        if any(name.startswith(os.environ.get("NOT_THERE", "-")) for name in names):
+            warnings.warn("Found missing adapter keys: ['model.layers.0'] while loading the checkpoint.")
+        print("merged into the " + model.form)
+        return model
 """
+
+
+def adapter_of(*layers):
+    """A .safetensors file, as far as the names in it go."""
+    header = json.dumps({"__metadata__": {}, **{name: {} for name in layers}}).encode()
+    return len(header).to_bytes(8, "little") + header
 
 
 @pytest.fixture
@@ -74,13 +96,14 @@ def merge(tmp_path):
     (data / "output" / "lora-out").mkdir(parents=True)
     (data / "output" / "lora-out" / "adapter_config.json").write_text(
         json.dumps({"base_model_name_or_path": "some/base"}))
-    (data / "output" / "lora-out" / "adapter_model.safetensors").write_text("weights")
+    (data / "output" / "lora-out" / "adapter_model.safetensors").write_bytes(
+        adapter_of("base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight"))
     (data / "models").mkdir()
     libs = lib(tmp_path, torch=TORCH, transformers=TRANSFORMERS, peft=PEFT)
 
-    def run(weights, shards):
+    def run(weights, shards, **env):
         return run_python("lora-merge", "MERGE_PY", data, "lora-out", "merged",
-                          libs=libs, WEIGHTS=weights, SHARDS=shards), data / "models"
+                          libs=libs, WEIGHTS=weights, SHARDS=shards, **env), data / "models"
     return run
 
 
@@ -108,6 +131,31 @@ def test_a_training_that_did_not_end_is_not_merged(merge, tmp_path, steps):
     assert result.returncode != 0 and not list(models.iterdir())
     assert "that training did not end" in result.stderr
     assert ("adapter_dir=lora-out/checkpoint-200" in result.stderr) == bool(steps)
+
+
+def test_an_adapter_that_does_not_fit_its_base_is_not_called_merged(merge):
+    """peft warns and goes on. What was written was the base model, under the name of
+    the new one, and the job had succeeded (Phase 588)."""
+    merge("old", "model.safetensors")
+    result, models = merge("the base", "model.safetensors", NOT_THERE="base_model")
+    assert result.returncode != 0
+    assert "does not fit some/base" in result.stderr and "missing adapter keys" in result.stderr
+    assert [p.name for p in models.iterdir()] == ["merged"]
+    assert (models / "merged" / "model.safetensors").read_text() == "old"
+
+
+def test_an_adapter_is_merged_into_the_form_that_it_was_trained_in(merge, tmp_path):
+    """Qwen3.5 reads pictures too. Trained with pictures, the layers of its adapter
+    have the names of the whole model, and the language part has none of them."""
+    result, models = merge("new", "model.safetensors")
+    assert "merged into the language part" in result.stdout
+    assert not (models / "merged" / "processor_config.json").exists()
+    (tmp_path / "data" / "output" / "lora-out" / "adapter_model.safetensors").write_bytes(
+        adapter_of("base_model.model.model.language_model.layers.0.self_attn.q_proj.lora_A.weight"))
+    result, models = merge("new", "model.safetensors")
+    assert result.returncode == 0, result.stderr
+    assert "merged into the whole" in result.stdout
+    assert (models / "merged" / "processor_config.json").exists()
 
 
 def test_a_merge_that_breaks_off_leaves_the_model_that_was_there(merge):

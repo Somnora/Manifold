@@ -55,9 +55,10 @@ env:
   HF_HOME: /root/.cache/huggingface
   TMPDIR: /tmp/merge
   MERGE_PY: |
-    import json, os, shutil, sys, time
+    import json, os, shutil, sys, time, warnings
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    import transformers
+    from transformers import AutoTokenizer
     from peft import PeftModel
 
     adapter = "/data/output/" + sys.argv[1]
@@ -84,13 +85,35 @@ env:
     print("manifold: base=" + base + "  adapter=" + adapter + "  ->  " + out,
           flush=True)
 
+    # A base that reads pictures too has two forms, the whole model and its
+    # language part alone. An adapter fits the one that it was trained in, and
+    # the names of its layers tell which (Phase 588).
+    whole = False
+    weights = os.path.join(adapter, "adapter_model.safetensors")
+    if os.path.isfile(weights):
+        with open(weights, "rb") as file:
+            layers = json.loads(file.read(int.from_bytes(file.read(8), "little")))
+        whole = any("language_model." in name for name in layers)
+    kind = (transformers.AutoModelForImageTextToText if whole
+            else transformers.AutoModelForCausalLM)
+
     # Merge in the training dtype (bf16 where the GPU supports it) so the folded
     # weights match what the adapter was trained against. device_map="auto"
     # uses the GPU when present and offloads to CPU otherwise.
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    model = AutoModelForCausalLM.from_pretrained(
+    model = kind.from_pretrained(
         base, dtype=dtype, device_map="auto", trust_remote_code=True)
-    model = PeftModel.from_pretrained(model, adapter)
+    # peft only warns when the layers of an adapter are not in the base. The
+    # merged model then was the base, or partly so, and nobody was told.
+    warnings.filterwarnings("error", message="(?s).*adapter keys")
+    try:
+        model = PeftModel.from_pretrained(model, adapter)
+    except UserWarning as odd:
+        sys.exit("manifold: this adapter does not fit " + base + ": layers that it "
+                 "was trained for are not there, and what it learned would be "
+                 "missing from the merged model. Nothing was written. If it was "
+                 "trained on another model, name that one as base_model. peft "
+                 "said: " + str(odd)[:600])
     print("manifold: merging adapter into base weights...", flush=True)
     model = model.merge_and_unload()
 
@@ -101,6 +124,9 @@ env:
     shutil.rmtree(part, ignore_errors=True)
     os.makedirs(part)
     model.save_pretrained(part, safe_serialization=True)
+    if whole:       # what turns a picture into numbers
+        transformers.AutoProcessor.from_pretrained(
+            base, trust_remote_code=True).save_pretrained(part)
     # Prefer a tokenizer saved next to the adapter (the finetune may have added
     # special tokens); fall back to the base model's tokenizer otherwise.
     tok_src = adapter if os.path.isfile(

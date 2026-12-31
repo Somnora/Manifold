@@ -26813,3 +26813,25 @@ workspace begins empty: which model is worth several machines is not ours to gue
 was read from the installed program, and that mlx-lm reads Qwen3.5 (without its vision part) from its source.
 
 **Why:** a first model that does not fit ends in a computer that stands still, and that is what is remembered.
+
+## 2026-12-31 - Phase 588: a merge that merged nothing is no success
+
+`lora-merge` loaded every base as a plain language model. Qwen3.5 and its kind read pictures too, and have two
+forms: the whole model, and its language part alone. The layers of an adapter are named after the form it was
+trained in. Where they do not fit, peft writes a warning and goes on. The job then succeeded, and the model with
+the new name was the base, or partly so: a training that was paid for, and a student that had learned nothing.
+The same happened when `base_model` named another model than the one that was trained.
+
+**Decided:** The program reads the names of the adapter's layers before it loads anything, and takes the form
+they belong to; the whole model gets its picture settings along. The warning of peft ends the job, before
+anything is written, and says what to look at.
+
+**Alternatives:**
+- `strict_adapter_check="error"`, which peft has now: the container is `main-latest`, and an older peft in it
+  passes an argument that it does not know on to something else. The warning has the same words since 0.15.
+- Always the whole model: an adapter of the language part, which is what `axolotl-finetune` makes without
+  `processor_type`, does not fit it.
+- Renaming the layers so that any adapter fits the whole model: our own guess about the names of every family.
+
+**Why:** the merge is the last step of a chain that costs money at each one, and nobody looks at a warning in
+the log of a job that succeeded.
