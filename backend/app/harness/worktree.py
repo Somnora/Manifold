@@ -635,8 +635,8 @@ async def integrate_worktree(parent: WorkspaceAdapter, copy: WorkspaceAdapter,
                                 "try again")
         if plan.conflicts:
             return answer("conflict")
-        progress.safety = await store_checkpoint(parent, yours, session_id, step_index,
-                                                 kind="pre_integrate")
+        progress.saved(await store_checkpoint(parent, yours, session_id, step_index,
+                                              kind="pre_integrate"))
     except (WorkspaceError, OSError) as exc:
         if isinstance(exc, WorkspaceUnavailable):
             raise WorktreeError(f"nothing was merged: the workspace cannot be reached "

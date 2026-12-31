@@ -304,10 +304,11 @@ def _after_rollback(ctx: ToolContext, row: dict, result: dict) -> None:
 async def _rollback_run(ctx: ToolContext, prepared: Prepared) -> ToolOutput:
     row = _checkpoint(ctx, prepared.call.arguments["checkpoint_id"])
     _refuse_if_blocked(ctx)
-    progress = RollbackProgress()
+    step = prepared.call.step_index
+    progress = RollbackProgress(
+        on_saved=ctx.rollback_saved and (lambda safety: ctx.rollback_saved(row, step, safety)))
     try:
-        result = await rollback_to(ctx.adapter, row["commit_sha"], session_id(ctx),
-                                   prepared.call.step_index,
+        result = await rollback_to(ctx.adapter, row["commit_sha"], session_id(ctx), step,
                                    max_file_bytes=ctx.settings.checkpoint_max_file_bytes,
                                    progress=progress)
     except asyncio.CancelledError:

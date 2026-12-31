@@ -26594,3 +26594,20 @@ two looks a step, and the time grows with the number of files. At that rate (not
 so many) one look at 60,000 files takes longer than the 20 seconds that the note may take,
 and the model is never told what changed. With 4,000 it is now 0.7 to 0.8 seconds. What git misses is missed here as well: a program that goes on
 writing to a file through memory it mapped, without the system noting a new time yet.
+
+## 2026-12-30 - Phase 579: a rollback that Manifold's end cut in half is told
+
+**Decided:** The checkpoint that saves the state before a rollback, or before a merge of a
+helper's work, is written into the database before the first file changes, with a mark of
+what is under way. The mark goes when all is over. At its next start Manifold finds the marks
+of a backend that is gone, and tells every session in that folder what was cut short, which
+checkpoint finishes it and which one undoes it. When the checkpoint cannot be recorded, no
+file is changed.
+
+**Alternatives:** Finishing the rollback at the next start: somebody may have worked on the
+files meanwhile. Making the app wait with quitting: a kill or a power cut does not ask.
+Looking for git refs that have no row: a ref does not say what it was saved for.
+
+**Why:** Quitting the app was enough. The folder was half as before, the session's model went
+on as if nothing had happened, and the state before it existed only as a git ref that no
+page showed. A safety copy that nobody can find is none.

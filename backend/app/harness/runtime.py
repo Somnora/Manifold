@@ -1124,6 +1124,8 @@ class HarnessRuntime:
         # finish (conf15). stop() waits for them before the backend closes
         # the database and the connections they write through.
         self._rollback_tasks: set[asyncio.Future] = set()
+        # Checkpoints that this backend saved before a rollback or a merge.
+        self._under_way: set[str] = set()
         # Runs that could not start because their workspace was being
         # rolled back: sid -> the role that asked. Started on release. The
         # row shows it: status_reason WAITING_FOR_ROLLBACK_REASON (conf1).
@@ -1151,8 +1153,10 @@ class HarnessRuntime:
         """Lifespan startup, after fail_orphaned_agent_runs: pause every
         session a dead backend left running, with honest results for its
         unfinished tool calls. Idempotent."""
-        return self.store.recover_after_restart(
+        recovered = self.store.recover_after_restart(
             publish=self.events.publish, alive={*self._tasks, *self._deferred_starts})
+        self._say_what_was_cut()
+        return recovered
 
     async def stop(self, timeout: float = STOP_WAIT_SECONDS) -> None:
         """Lifespan shutdown (DESIGN 20.13): cancel every run and wait for
@@ -2990,7 +2994,9 @@ class HarnessRuntime:
         sid = session["id"]
         adapter = self._adapter(session)
         step = max(self._last_step(sid), 0)
-        progress = RollbackProgress()
+        progress = RollbackProgress(on_saved=lambda safety: self.safety_saved(
+            sid, step, safety, kind="pre_rollback",
+            under_way={"to": row["id"], "by": principal}))
         try:
             result = await rollback_to(adapter, row["commit_sha"], sid, step,
                                        max_file_bytes=self.hs.checkpoint_max_file_bytes,
@@ -3077,20 +3083,71 @@ class HarnessRuntime:
 
     def record_safety_checkpoint(self, sid: str, step: int, safety: dict | None, *,
                                  kind: str, rolled_back_to: str | None = None) -> str | None:
-        """Record the state saved before a rollback (kind pre_rollback) or a
-        merge (pre_integrate): how it is undone. Returns its id."""
+        """A rollback (kind pre_rollback) or a merge (pre_integrate) has
+        ended: the state saved before it is how it is undone. Returns its id."""
         if not safety:
             return None
+        for row in self.db.list_harness_checkpoints(sid):
+            if row["under_way"] and row["git_ref"] == safety["git_ref"]:
+                self.db.end_harness_checkpoint(row["id"], rolled_back_to=rolled_back_to)
+                return row["id"]
+        return self.safety_saved(sid, step, safety, kind=kind, rolled_back_to=rolled_back_to)
+
+    def safety_saved(self, sid: str, step: int, safety: dict, *, kind: str,
+                     rolled_back_to: str | None = None,
+                     under_way: dict | None = None) -> str:
+        """Record the state saved before a rollback or a merge. `under_way`:
+        what is about to change the files ({"to": checkpoint} or {"merge":
+        helper}, and "by"). It stands there until record_safety_checkpoint,
+        so that a backend that ends in between leaves a trace (_say_what_was_cut)."""
         safety_id = new_checkpoint_id()
+        if under_way:
+            self._under_way.add(safety_id)
         self.db.add_harness_checkpoint({
             "id": safety_id, "session_id": sid, "step_index": step,
             "git_ref": safety["git_ref"], "base_commit": safety.get("base_commit"),
             "commit_sha": safety["commit_sha"],
             # Shown only (see _checkpoint_before): each name as listed.
             "files_changed": _listed_names(safety.get("files_changed")),
-            "kind": kind, "rolled_back_to": rolled_back_to,
+            "kind": kind, "rolled_back_to": rolled_back_to, "under_way": under_way,
             "merged": self._merged_here(self._session_or_404(sid))})
         return safety_id
+
+    def _say_what_was_cut(self) -> None:
+        """A rollback or a merge that a dead backend was in the middle of:
+        nobody knows how far it got. Tell everybody who works in that folder,
+        and how it is finished or undone (Phase 579)."""
+        for saved in self.db.harness_checkpoints_under_way():
+            if saved["id"] in self._under_way:
+                continue                        # this backend's own, still going on
+            session = self.db.get_harness_session(saved["session_id"])
+            what, who = saved["under_way"], saved["under_way"].get("by") or "an unknown principal"
+            back = f"To undo it, go back to checkpoint {saved['id']}, the state before it."
+            detail: dict = {"ok": False, "incomplete": True, "reason": RESTART_CAUSE,
+                            "safety_checkpoint_id": saved["id"]}
+            if what.get("merge"):
+                detail |= {"subagent_id": what["merge"], "parent_session": saved["session_id"]}
+                note = (f"[Manifold ended while the work of helper {what['merge']} was being "
+                        f"merged into the workspace by {who}. Some of its files may be there "
+                        f"and others not. To finish it, merge it again. {back}]")
+            else:
+                detail |= {"session": saved["session_id"], "checkpoint_id": what.get("to")}
+                note = (f"[Manifold ended while the workspace was being rolled back to "
+                        f"checkpoint {what.get('to')} of session {saved['session_id']} by "
+                        f"{who}. Some files may be as they were then and others not. To "
+                        f"finish it, go back to {what.get('to')} again. {back}]")
+            if session is not None:
+                self._note_sharers(session, note, include_self=True, by=what.get("by"))
+                if not what.get("merge"):
+                    self.events.publish(session["id"], "rollback", {
+                        "checkpoint_id": what.get("to"), "restored_files": [],
+                        "removed_files": [], "uncertain_files": [],
+                        "safety_checkpoint_id": saved["id"], "ok": False,
+                        "incomplete": True, "reason": RESTART_CAUSE})
+            self.db.record_audit(
+                "harness", "harness_subagent_integrate" if what.get("merge")
+                else "harness_rollback", json.dumps(detail, sort_keys=True))
+            self.db.end_harness_checkpoint(saved["id"])
 
     # -- which helpers' work the folder holds (phase 134) -----------------------------
 
@@ -3317,7 +3374,7 @@ class HarnessRuntime:
         out["turns"] = ([t for t in all_turns if t["step_index"] > turns_after]
                         if turns_after is not None else all_turns)
         out["checkpoints"] = [
-            {name: value for name, value in row.items() if name != "merged"}
+            {name: value for name, value in row.items() if name not in ("merged", "under_way")}
             for row in self.db.list_harness_checkpoints(sid)]
         out["pending_approvals"] = [a for a in self.db.pending_approvals()
                                     if a["run_id"] == f"harness:{sid}"]
@@ -3803,6 +3860,9 @@ class HarnessRuntime:
             rollback_blocked=lambda: self._busy_sharer(self._session_or_404(sid),
                                                        include_self=False),
             after_rollback=lambda row, result: self._after_tool_rollback(sid, row, result),
+            rollback_saved=lambda row, step, safety: self.safety_saved(
+                sid, step, safety, kind="pre_rollback",
+                under_way={"to": row["id"], "by": f"the agent of session {sid}"}),
             local_detail=session["workspace_kind"] != "local",
             swarm=self.swarm, caller_role=role,
             deep_model_problem=lambda model: self._deep_model_problem(

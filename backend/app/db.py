@@ -1112,6 +1112,8 @@ class Database:
         self._ensure_column("harness_checkpoints", "merged_json", "TEXT")
         # Phase 419: where a rollback went, so that the next one can go further.
         self._ensure_column("harness_checkpoints", "rolled_back_to", "TEXT")
+        # Phase 579: set while the rollback or merge that it was saved for goes on.
+        self._ensure_column("harness_checkpoints", "under_way_json", "TEXT")
         for column in ("base_commit", "not_copied_json", "baselines_json"):
             self._ensure_column("harness_evals", column, "TEXT")
         self._ensure_column("harness_eval_runs", "check_output", "TEXT")
@@ -4339,7 +4341,7 @@ class Database:
     HARNESS_CHECKPOINT_FIELDS = (
         "id", "session_id", "step_index", "git_ref", "base_commit",
         "commit_sha", "files_changed", "kind", "merged", "rolled_back_to",
-        "created_at",
+        "under_way", "created_at",
     )
 
     # One INSERT allocates the step index inside the statement itself, so
@@ -4429,6 +4431,7 @@ class Database:
         files = out.pop("files_changed_json")
         out["files_changed"] = json.loads(files) if files is not None else None
         out["merged"] = json.loads(out.pop("merged_json") or "{}")
+        out["under_way"] = json.loads(out.pop("under_way_json") or "null")
         return out
 
     @staticmethod
@@ -4713,14 +4716,28 @@ class Database:
             """INSERT INTO harness_checkpoints
                    (id, session_id, step_index, git_ref, base_commit,
                     commit_sha, files_changed_json, kind, merged_json,
-                    rolled_back_to, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    rolled_back_to, under_way_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (row["id"], row["session_id"], row["step_index"], row["git_ref"],
              row.get("base_commit"), row["commit_sha"],
              json.dumps(files) if files is not None else None,
              row["kind"], json.dumps(row.get("merged") or {}, sort_keys=True),
-             row.get("rolled_back_to"), row.get("created_at") or utcnow()),
+             row.get("rolled_back_to"),
+             json.dumps(row["under_way"]) if row.get("under_way") else None,
+             row.get("created_at") or utcnow()),
         )
+
+    def end_harness_checkpoint(self, checkpoint_id: str, *,
+                               rolled_back_to: str | None = None) -> None:
+        """What this checkpoint was saved for is over (or was cut short)."""
+        self._execute("UPDATE harness_checkpoints SET under_way_json = NULL, "
+                      "rolled_back_to = ? WHERE id = ?", (rolled_back_to, checkpoint_id))
+
+    def harness_checkpoints_under_way(self) -> list[dict]:
+        """Those whose rollback or merge has not ended, the oldest first."""
+        rows = self._execute("SELECT * FROM harness_checkpoints WHERE under_way_json "
+                             "IS NOT NULL ORDER BY created_at, rowid").fetchall()
+        return [self._harness_checkpoint_row(r) for r in rows]
 
     def list_harness_checkpoints(self, session_id: str) -> list[dict]:
         rows = self._execute(

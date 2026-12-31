@@ -65,6 +65,7 @@ import shutil
 import stat
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from app.db import HARNESS_CHECKPOINT_KINDS
@@ -879,10 +880,24 @@ class RollbackProgress:
     writes_started: bool = False
     # The safety checkpoint, once it exists (create_checkpoint's dict).
     safety: dict | None = None
+    # Called with it before the first file is changed: whoever keeps the
+    # record of checkpoints writes it then, not when all is over. When this
+    # fails, nothing is changed.
+    on_saved: Callable[[dict], None] | None = None
     # What is writing, for the sentences in `errors`: a rollback restores
     # files, a merge of a helper's work (worktree.py) writes them.
     action: str = "rollback"
     verb: str = "restored"
+
+    def saved(self, safety: dict) -> None:
+        self.safety = safety
+        if self.on_saved is None:
+            return
+        try:
+            self.on_saved(safety)
+        except Exception as exc:  # noqa: BLE001 - whatever it is, no file was touched
+            raise CheckpointError(f"the state before could not be recorded, so nothing "
+                                  f"was changed ({exc})") from exc
 
 
 def _never_sent(exc: BaseException) -> bool:
@@ -1048,7 +1063,7 @@ async def rollback_to(adapter: WorkspaceAdapter, target_commit: str,
             raise
         raise CheckpointError(f"rollback refused: the safety checkpoint of the "
                               f"current state failed, so nothing was changed ({exc})") from exc
-    progress.safety = safety
+    progress.saved(safety)
 
     return await apply_tree(adapter, target_commit, progress)
 

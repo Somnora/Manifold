@@ -111,6 +111,8 @@ class ToolContext:
     caller_role: str | None = None              # caller role for swarm tool calls
     # model name -> the RouteError that says why it could not take a turn, or None
     deep_model_problem: Callable[[str], Awaitable[Any]] | None = None
+    # (checkpoint_row, step, what was saved), before a rollback changes a file
+    rollback_saved: Callable[[dict, int, dict], None] | None = None
 
 
 @dataclass

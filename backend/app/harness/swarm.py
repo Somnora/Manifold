@@ -909,7 +909,9 @@ class SwarmOrchestrator:
         model asked, None for a person."""
         sid, parent_id, runtime = sub["session_id"], parent["id"], self.runtime
         copy, start = runtime._adapter(child), self._merged_up_to(sub)
-        progress = RollbackProgress()
+        progress = RollbackProgress(on_saved=lambda safety: runtime.safety_saved(
+            parent_id, step, safety, kind="pre_integrate",
+            under_way={"merge": sid, "by": principal}))
         try:
             result = await integrate_worktree(
                 runtime._adapter(parent), copy, start, session_id=parent_id,

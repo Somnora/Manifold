@@ -1021,9 +1021,10 @@ its outcome was not yet known; when the rollback ends, the session gets a
 note with its real result (what it changed, or that it was refused and
 changed nothing). A graceful shutdown waits for every rollback in progress
 to finish. Quitting the desktop app or killing the backend does not wait:
-a rollback in progress then stops part way, its safety checkpoint exists
-only as the git ref `refs/manifold/checkpoints/<session>/<step>`, and
-nobody is told.
+a rollback in progress then stops part way. The state before it is a
+checkpoint of the session already, and at its next start Manifold tells every
+session in that folder that some files may have been put back and others not,
+with the checkpoint that finishes it and the one that undoes it.
 A merge is left to finish, and is waited for, the same way.
 
 When the folder is not a git repository, or is a subfolder of one, there
@@ -1561,8 +1562,6 @@ their turns, and `get_run_capsule` reads one.
   caps it at 4 GB; on this computer nothing caps its memory.
 - Sessions created before the repository pin was stored (earlier builds
   of this phase) find their repository again after a restart.
-- A rollback cut short by a killed backend (not a graceful stop) leaves no
-  record: only its safety ref exists, and no session is told.
 - In Docker, container code can create a new `.git` in a writable folder of
   the workspace; Manifold does not check for one after a command.
 - The one-container-per-workspace rule knows only this backend's
