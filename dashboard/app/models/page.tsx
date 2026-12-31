@@ -817,6 +817,12 @@ function DeployModelWizard({
   }
 
   const chosen = selectedCand ?? plan?.hardware;
+  // A machine that cannot hold the model is no choice: for a large model such rows
+  // filled the list. Counted below it, and listed when there is nothing else.
+  const tooSmall = plan?.candidates?.filter((c) => c.verdict === "no") ?? [];
+  const holds = plan?.candidates?.filter((c) => c.verdict !== "no") ?? [];
+  const listed = holds.length > 0 ? holds : tooSmall;
+  const smallAndOn = tooSmall.filter(runsAlready).length;
   // Until they are there, "None" stands in the list: a machine launched then had no
   // filesystem, and one cannot be attached later.
   const askingForStorage =
@@ -1105,7 +1111,7 @@ function DeployModelWizard({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-100">
-                      {plan.candidates.slice(0, SHOWN_MACHINES).map((c, idx) => {
+                      {listed.slice(0, SHOWN_MACHINES).map((c, idx) => {
                         const active = selectedCand === c;
                         const capRegions = c.regions_with_capacity ?? [];
                         const offRegions = c.regions_offered ?? [];
@@ -1169,10 +1175,18 @@ function DeployModelWizard({
                       })}
                     </tbody>
                   </table>
-                  {plan.candidates.length > SHOWN_MACHINES && (
+                  {listed.length > SHOWN_MACHINES && (
                     <p className="border-t border-zinc-100 px-2.5 py-1.5 text-zinc-500">
-                      {plan.candidates.length - SHOWN_MACHINES} more are not shown. They fit
+                      {listed.length - SHOWN_MACHINES} more are not shown. They fit
                       less well or cost more.
+                    </p>
+                  )}
+                  {tooSmall.length > 0 && listed !== tooSmall && (
+                    <p className="border-t border-zinc-100 px-2.5 py-1.5 text-zinc-500">
+                      {tooSmall.length === 1 ? "1 machine is" : `${tooSmall.length} machines are`}{" "}
+                      too small for it
+                      {smallAndOn > 0 &&
+                        `, also ${smallAndOn === 1 ? "the one" : `the ${smallAndOn}`} you have running`}.
                     </p>
                   )}
                 </div>

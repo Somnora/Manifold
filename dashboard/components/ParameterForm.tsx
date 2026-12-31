@@ -185,11 +185,15 @@ export function ParameterForm({
     "w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm transition-colors focus:border-teal-500 focus:ring-1 focus:ring-teal-500";
 
   // What has to be filled in stands first, and so does what the chosen model
-  // needs. The rest is folded away when it is much: a model server has 20 of them.
+  // needs and does not have: a click on the shelf fills it in (Phase 595).
+  // The rest is folded away when it is much: a model server has 20 of them.
   // A field moves up only out of a closed fold and then stays: moved while
   // somebody types in it, it loses what they type (Phase 566).
   const [inFront, setInFront] = useState<string[]>([]);
-  const comesUp = Object.keys(suggested ?? {}).filter((name) => !inFront.includes(name));
+  const comesUp = template.parameters
+    .filter((p) => suggested?.[p.name] && suggested[p.name] !== currentValue(p))
+    .map((p) => p.name)
+    .filter((name) => !inFront.includes(name));
   if (!more && comesUp.length > 0) setInFront([...inFront, ...comesUp]);
   const optional = template.parameters.filter((p) => !p.required && !inFront.includes(p.name));
   const folded = optional.length > FEW ? optional : [];

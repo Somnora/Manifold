@@ -26948,3 +26948,17 @@ id of a machine that costs money. A tool that waits for a free GPU: after all ei
 took what the list offered next, within three minutes.
 
 **Not changed:** the Machines page, which shows a failed launch by itself.
+
+## 2026-12-31 - Phase 595: only what can be chosen is in the way
+
+A click on a model of the shelf filled in its two parsers and moved both fields, with their explanations, out of "More
+options" to the top of the form. The deploy form listed six machines that are too small below the two that hold Amazon's
+Ergo.
+
+**Decided:** a field comes out of the fold when the model needs another value than the one that stands there. What the
+click filled in stays folded and is counted ("2 set"). In the deploy form machines that are too small are counted in one
+line below the list, which also says when a running one is among them. They are listed when no machine is large enough:
+the first of them is the nearest.
+
+**Alternatives:** a button that lists them: nobody can use one of them for this model, and `/models/plan` still returns
+all for an agent.

@@ -589,6 +589,10 @@ const install = async (status) => {
      await model(/^Amazon Ergo/).getAttribute("aria-pressed") === "true" &&
      await page.locator('[name="enable_expert_parallel"]').inputValue() === "true",
      "a click fills in the name and what this model needs");
+  ok(await page.locator('[name="tool_call_parser"]').inputValue() === "ergo" &&
+     !await page.locator('[name="tool_call_parser"]').isVisible() &&
+     /\d set/.test(await page.getByText(/^More options/).innerText()),
+     "what it filled in is counted and stays folded away");
   const limit = page.getByText("The cheapest one is over the hourly spend limit on its own");
   ok(await limit.getByRole("link", { name: "Settings -> Spending guardrails" }).getAttribute("href") ===
        "/settings?tab=limits",
@@ -607,6 +611,10 @@ const install = async (status) => {
      /fits, but over the hourly spend limit/.test(await plan.locator("tbody tr").first().innerText()) &&
      await plan.getByRole("button", { name: "Launch and run it" }).isDisabled(),
      "a model above the limit: the machine that fits comes first, and none that is too small is chosen");
+  const rows = await plan.locator("tbody tr").allInnerTexts();
+  ok(rows.length > 0 && !rows.some((row) => /too small/.test(row)) &&
+     await plan.getByText(/^\d+ machines are too small for it/).count() === 1,
+     `machines that are too small are counted, not listed (${rows.length} rows)`);
   await page.goBack();
   await page.getByLabel("Template", { exact: true }).selectOption("vllm-serve");
   await model(/^MiniCPM5 15B/).click();
