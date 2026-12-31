@@ -8620,7 +8620,7 @@ def create_app(
             launch_from = []     # an existing box: nothing is launched
         else:
             try:
-                launch_from = [orchestrator.resolve_provider(None)]
+                launch_from = [orchestrator.resolve_provider(None, instance_type)]
             except LaunchRejected as exc:
                 raise HTTPException(exc.status_code, exc.detail)
         # Every catalog is read for an existing box, named or connected:
@@ -8669,7 +8669,9 @@ def create_app(
                         503, f"instance type '{instance_type}' cannot be "
                              f"checked: "
                              + "; ".join(f"{e['provider']}: {e['error']}"
-                                         for e in unread))
+                                         for e in unread)
+                             + ("" if provider else
+                                orchestrator.other_clouds(launch_from[0])))
                 raise HTTPException(
                     422, f"instance type '{instance_type}' is not in the "
                          f"readable catalogs"
@@ -8709,6 +8711,13 @@ def create_app(
             if refused and req.allow_remote_code:
                 plan["warnings"].append(refused)
         plan["catalog_errors"] = catalog_errors
+        if launch_from and not all_clouds and not plan["deployable"]:
+            # Why there is nothing to choose from: "no readable catalog" was
+            # all that a refused deploy said (Phase 575).
+            for name, problem in ((e["provider"], e["error"]) for e in catalog_errors):
+                if name in launch_from:
+                    plan["warnings"].insert(0, problem + (
+                        "" if provider else orchestrator.other_clouds(name)))
         plan["skipped_instances"] = skipped
         if all_clouds:
             # The same facts as catalog_errors, in the shape GET

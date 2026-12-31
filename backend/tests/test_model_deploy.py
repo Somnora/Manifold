@@ -152,6 +152,38 @@ def test_plan_without_an_inspector_says_metadata_is_unavailable(tmp_path):
         assert plan["confidence"] == "low"
 
 
+def test_a_deploy_that_names_no_cloud_reads_why_the_default_is_out(tmp_path, monkeypatch):
+    """Phase 575: "no readable catalog" was all it said."""
+    from app.providers.base import ProviderUnavailable
+    from app.providers.gcp_provider import MockGCPProvider
+
+    async def signed_out():
+        raise ProviderUnavailable("Your Google login has expired.")
+    ask = {"model_id": "Qwen/Qwen2.5-7B-Instruct", "purpose": "try it", "auto_launch": True}
+    others = "Also set up: Lambda AI (provider 'lambda')."
+    with deploy_client(tmp_path) as client:
+        app = client.app
+        assert client.get("/launch-options?provider=lambda").status_code == 200
+        gcp = MockGCPProvider()
+        app.state.orchestrator.providers.register("gcp", gcp)
+        client.put("/preferences", json={"providers": {"default_provider": "gcp"}})
+        # A machine of another cloud: that cloud is named, as at a launch.
+        wrong = client.post("/models/deploy", json={**ask, "instance_type": "gpu_1x_a10"})
+        assert wrong.status_code == 400, wrong.text
+        assert "is a machine type of Lambda AI" in wrong.json()["detail"]
+
+        monkeypatch.setattr(gcp, "list_instance_types", signed_out)
+        for more in ({}, {"instance_type": "g2-standard-4"}):
+            said = client.post("/models/deploy", json={**ask, **more}).json()["detail"]
+            assert "Your Google login has expired." in said and others in said
+            named = client.post("/models/deploy", json={**ask, **more, "provider": "gcp"})
+            assert "Your Google login has expired." in named.json()["detail"]
+            assert others not in named.json()["detail"]
+        plan = client.post("/models/plan", json={"model_id": ask["model_id"]}).json()
+        assert others in plan["warnings"][0]
+        assert app.state.orchestrator.db.list_launches() == []
+
+
 def test_plan_refuses_an_unknown_provider_cleanly(tmp_path):
     with deploy_client(tmp_path) as client:
         resp = client.post("/models/plan", json={

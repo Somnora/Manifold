@@ -26521,3 +26521,17 @@ does not know what for. A bell: the note stands on the first page as long as it 
 **Why:** On the owner's computer the default became Google in August, for one trial. The
 72 other launches are Lambda's, the Google login has expired since, and only agents ran
 into it. Phases 571 and 573 tell the agents; this tells the person who can change it.
+
+## 2026-12-30 - Phase 575: a refused deployment says why the default cloud is out
+
+**Decided:** `POST /models/deploy` and `/models/plan` without a cloud follow phases 571 and
+573: a machine type that only another cloud has is refused with that cloud's name, and when
+the default cloud cannot be read its reason comes first, with the other clouds that are set
+up.
+
+**Alternatives:** Planning over every cloud when none is named: that was so until Phase 117
+and sent a deployment to a cloud that nobody asked for. Adding the reason to every plan:
+one that is served by a machine that runs already does not need the default cloud.
+
+**Why:** The refusal said "no machines to plan against (no connected instance and no
+readable catalog)". The reason was in `catalog_errors`, which a refusal does not carry.
