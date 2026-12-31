@@ -6725,7 +6725,10 @@ def create_app(
 
     @app.get("/models/pulls")
     async def list_model_pulls():
-        """Active and recent model pull jobs with byte progress and speed."""
+        """Active and recent model pull jobs with byte progress and speed, and
+        what an earlier Manifold left unfinished ("unfinished"). The same pull
+        goes on from `kept_bytes`."""
+        pull_manager.recall(_library())
         return {"pulls": pull_manager.list_pulls()}
 
     @app.post("/models/pulls/{pull_id}/cancel")

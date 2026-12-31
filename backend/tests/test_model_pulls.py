@@ -272,6 +272,105 @@ async def test_a_hub_that_names_no_checksum(here, from_hub):
     assert (done["total_bytes"], done["sha256"]) == (len(MODEL), sha(MODEL))
 
 
+# -- Manifold is closed meanwhile (Phase 582) ----------------------------------
+
+
+async def closed_meanwhile(here, monkeypatch, pull):
+    """The first Manifold is gone after some of the file, without a word."""
+    task = asyncio.create_task(pull)
+    await until(lambda: here.partial.exists() and here.partial.stat().st_size)
+    monkeypatch.setattr(lm.PullJob, "stop", lambda *_: None)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    monkeypatch.undo()
+    here.manager.__init__()
+    assert here.manager.list_pulls() == []
+    here.manager.recall(here.folder)
+    here.manager.recall(here.folder)                        # the page asks often
+    [left] = here.manager.list_pulls()
+    assert left["status"] == "unfinished" and left["error"] is None
+    assert left["kept_bytes"] == left["bytes_done"] == here.partial.stat().st_size
+    assert left["total_bytes"] == len(MODEL) and left["started_at"]
+    return left
+
+
+async def test_one_from_the_hub_is_found_and_goes_on(here, from_hub, monkeypatch):
+    class Slow(Hub):
+        def __call__(self, request):
+            answer = super().__call__(request)
+            if request.url.host != "huggingface.co":
+                async def some():
+                    yield MODEL[:300_000]
+                    await asyncio.sleep(60)
+                answer = httpx.Response(200, content=some(), headers={
+                    "content-length": str(len(MODEL))})
+            return answer
+    left = await closed_meanwhile(here, monkeypatch, from_hub(Slow(MODEL)))
+    assert {k: left[k] for k in HF} == HF and left["instance_id"] is None
+    done = await from_hub(Hub(MODEL))
+    assert (done["status"], done["resumed_from_bytes"]) == ("succeeded", 300_000)
+    here.manager.recall(here.folder)
+    assert [p["status"] for p in here.manager.list_pulls()] == ["succeeded"]
+    assert [p.name for p in here.folder.iterdir()] == ["m.gguf"]        # no note is left
+
+
+async def test_one_from_a_machine_is_found_and_goes_on(here, monkeypatch):
+    machine = Machine(MODEL)
+    machine.let(1)
+    left = await closed_meanwhile(here, monkeypatch, here.pull(machine, expected_sha256=sha(MODEL)))
+    assert (left["source"], left["instance_id"], left["hf_repo"]) == ("sftp", "i", None)
+    # What the file has to be is remembered as well.
+    again = Machine(MODEL[:machine.size] + OTHER[machine.size:])
+    again.let()
+    with pytest.raises(lm.LocalModelError, match="SHA-256 mismatch"):
+        await here.pull(again)
+
+
+async def test_what_arrived_can_be_deleted(here, monkeypatch):
+    machine = Machine(MODEL)
+    machine.let(1)
+    left = await closed_meanwhile(here, monkeypatch, here.pull(machine))
+    here.final.write_bytes(OTHER)                           # the model that is here stays
+    await here.manager.cancel_pull(left["pull_id"], discard_partial=True, library=here.folder)
+    here.manager.recall(here.folder)
+    assert here.manager.list_pulls() == []
+    assert [p.name for p in here.folder.iterdir()] == ["m.gguf"]
+
+
+async def test_one_of_an_older_manifold_is_shown_too(here):
+    here.partial.write_bytes(MODEL[:5000])
+    (here.folder / "my notes.gguf.partial").write_bytes(b"not ours")
+    here.manager.recall(here.folder)
+    [left] = here.manager.list_pulls()
+    assert (left["kept_bytes"], left["source"], left["hf_repo"]) == (5000, None, None)
+    here.partial.unlink()                                   # by hand
+    here.manager.recall(here.folder)
+    assert here.manager.list_pulls() == []
+
+
+async def test_another_file_of_that_name_begins_at_its_start(here, from_hub):
+    """Many repositories have a model.gguf. The rest of one was put behind the
+    beginning of the other, and only the checksum at the very end said so."""
+    here.partial.write_bytes(OTHER[:5000])
+    lm.note_path(here.final).write_text(
+        '{"origin": {"hf_repo": "org/other", "hf_filename": "m.gguf"}}', encoding="utf-8")
+    done = await from_hub(Hub(MODEL))
+    assert (done["status"], done["resumed_from_bytes"]) == ("succeeded", 0)
+
+
+async def test_a_cancelled_one_says_what_it_kept(here):
+    machine = Machine(MODEL)
+    machine.let(1)
+    job = lm.PullJob(pull_id="p", name="m.gguf", source="sftp")
+    here.manager.start_background(job, here.pull(machine, job=job))
+    await until(lambda: job.bytes_done)
+    assert here.last()["kept_bytes"] is None                # it runs
+    await here.manager.cancel_pull("p")
+    assert here.last()["kept_bytes"] == machine.size
+    here.manager.recall(here.folder)
+    assert len(here.manager.list_pulls()) == 1
+
+
 # -- room ----------------------------------------------------------------------
 
 
@@ -294,6 +393,16 @@ async def test_a_pull_that_cannot_fit_does_not_start(here, from_hub, monkeypatch
 
 
 # -- what the routes answer ----------------------------------------------------
+
+
+def test_the_route_finds_what_was_left(client, tmp_path):
+    library = client.app.state.model_library = tmp_path / "models"
+    library.mkdir()
+    (library / "m.gguf.partial").write_bytes(MODEL[:5000])
+    [left] = client.get("/models/pulls").json()["pulls"]
+    assert (left["status"], left["kept_bytes"]) == ("unfinished", 5000)
+    client.post(f"/models/pulls/{left['pull_id']}/cancel", json={"discard_partial": True})
+    assert client.get("/models/pulls").json()["pulls"] == [] and not any(library.iterdir())
 
 
 def test_the_routes_say_why(client, tmp_path, monkeypatch):

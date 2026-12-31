@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { api, ApiError, type HubFiles } from "@/lib/api";
+import { api, ApiError, type HubFiles, type ModelPullJob } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { ask } from "@/components/Ask";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { formatBytes } from "@/lib/format";
 
@@ -17,6 +18,7 @@ const STATE = {
   succeeded: "done",
   failed: "failed",
   cancelled: "cancelled",
+  unfinished: "not finished",
 };
 
 // A model from Hugging Face into the library on this computer. The files of a
@@ -49,21 +51,47 @@ export function HubDownload() {
     }
   }
 
-  async function download(repo: string, file: string) {
-    setBusy(file);
+  async function act(what: string, does: () => Promise<unknown>) {
+    setBusy(what);
     setError("");
     try {
-      await api.pullModelResumable({
-        hf_repo: repo,
-        hf_filename: file,
-        background: true,
-      });
+      await does();
       refresh();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setBusy("");
     }
+  }
+
+  const download = (repo: string, file: string) =>
+    act(file, () =>
+      api.pullModelResumable({
+        hf_repo: repo,
+        hf_filename: file,
+        background: true,
+      }),
+    );
+
+  const goOn = (p: ModelPullJob) =>
+    act(p.name, () =>
+      api.pullModelResumable({
+        name: p.name,
+        ...(p.instance_id
+          ? { instance_id: p.instance_id }
+          : { hf_repo: p.hf_repo!, hf_filename: p.hf_filename! }),
+        background: true,
+      }),
+    );
+
+  async function drop(p: ModelPullJob) {
+    const yes = await ask({
+      title: `Delete what has arrived of ${p.name}?`,
+      text: `${formatBytes(p.kept_bytes ?? 0)} are deleted from this computer. To have the model, it has to be downloaded from its start.`,
+      action: "Delete",
+      no: "Keep it",
+    });
+    if (yes) await act(p.name, () => api.cancelModelPull(p.pull_id, true));
   }
 
   // What is in the library now. A file that was downloaded and then deleted
@@ -264,6 +292,38 @@ export function HubDownload() {
                 >
                   Cancel
                 </button>
+              )}
+              {/* Of several tries only the newest: they share one file. */}
+              {p.kept_bytes != null && pullOf(p.name) === p && (
+                <div className="flex flex-wrap items-center gap-2 font-sans">
+                  {(p.instance_id || (p.hf_repo && p.hf_filename)) && (
+                    <button
+                      type="button"
+                      disabled={busy !== ""}
+                      onClick={() => goOn(p)}
+                      className="rounded border border-zinc-300 bg-white px-2 py-0.5 text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+                    >
+                      Go on
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy !== ""}
+                    onClick={() => drop(p)}
+                    className="rounded border border-red-300 bg-white px-2 py-0.5 text-red-700 disabled:opacity-50"
+                  >
+                    Delete
+                  </button>
+                </div>
+              )}
+              {p.status === "unfinished" && (
+                <p className="w-full break-words font-sans text-zinc-600">
+                  Manifold was closed before it was done. What has arrived is
+                  kept
+                  {p.source
+                    ? "."
+                    : ". Where it came from is not known: download it again above and it goes on from there."}
+                </p>
               )}
               {p.earlier_kept_as && (
                 <p className="w-full break-words font-sans text-zinc-600">

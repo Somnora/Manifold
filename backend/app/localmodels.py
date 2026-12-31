@@ -11,6 +11,9 @@ Phase 85 + Phase 121 upgrades:
 - Phase 162: a pull that succeeded has the right file. One pull at a time
   writes a model; one that goes on first makes sure that the file is still the
   same; the Hub's own SHA-256 is compared.
+- Phase 582: a note beside each .partial says where the rest of it is, so that
+  a pull goes on after Manifold was closed (`recall`), and never on top of
+  another file that has the same name.
 
 PATH CONFINEMENT IS THE JOB. Every file written or deleted in DATA_ROOT/models
 is validated as a bare filename ending in `.gguf` and re-checked against the
@@ -22,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import math
 import os
@@ -37,7 +41,7 @@ from typing import Any, AsyncContextManager, AsyncIterator, Callable
 import httpx
 
 from .connections import CommandTimeout
-from .disk import disk_is_full, hash_file, keep_room
+from .disk import disk_is_full, hash_file, keep_room, replace_file
 from .hub_links import hub_path
 from .uploads import UploadRefused, sha256_there
 
@@ -263,6 +267,28 @@ def partial_path(final: Path) -> Path:
     return final.with_name(final.name + ".partial")
 
 
+def note_path(final: Path) -> Path:
+    """Beside the .partial: where the rest of it is (Phase 582)."""
+    return final.with_name(final.name + ".partial.json")
+
+
+def read_note(final: Path) -> dict:
+    try:
+        note = json.loads(note_path(final).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}               # none, or of an older Manifold
+    return note if isinstance(note, dict) else {}
+
+
+def drop_partial(final: Path) -> int:
+    """Delete what had arrived. How many bytes that were."""
+    partial = partial_path(final)
+    size = partial.stat().st_size if partial.exists() else 0
+    partial.unlink(missing_ok=True)
+    note_path(final).unlink(missing_ok=True)
+    return size
+
+
 def keep_earlier(final: Path, new: Path, digest: str) -> str | None:
     """Give a model that is here a name of its own when `new` is about to take
     its place, and return that name. None when nothing is there, or the same
@@ -347,8 +373,9 @@ def is_installed(name: str, installed: list[str]) -> bool:
 class PullJob:
     pull_id: str
     name: str
-    source: str                           # "sftp" | "huggingface"
+    source: str | None                    # "sftp" | "huggingface" | None: not known
     status: str = "running"               # "running" | "succeeded" | "failed" | "cancelled"
+                                          # | "unfinished": of an earlier Manifold
     bytes_done: int = 0
     total_bytes: int | None = None
     resumed_from_bytes: int = 0
@@ -359,6 +386,9 @@ class PullJob:
     error: str | None = None
     started_at: str = field(default_factory=_utcnow)
     finished_at: str | None = None
+    # Where it comes from: hf_repo and hf_filename, or instance_id.
+    origin: dict = field(default_factory=dict)
+    _final: Path | None = field(default=None, repr=False)
     _started_mono: float = field(default_factory=time.monotonic, repr=False)
     _task: asyncio.Task | None = field(default=None, repr=False)
 
@@ -372,6 +402,16 @@ class PullJob:
         """The first word on how it ended is the one that stays."""
         if self.status == "running":
             self.status, self.error, self.finished_at = status, error, _utcnow()
+
+    def kept_bytes(self) -> int | None:
+        """What has arrived of a pull that is not going on, if it is still
+        there. The same pull goes on from it."""
+        if self.status in ("running", "succeeded") or self._final is None:
+            return None
+        try:
+            return partial_path(self._final).stat().st_size
+        except OSError:
+            return None
 
     def to_dict(self) -> dict:
         return {
@@ -390,6 +430,10 @@ class PullJob:
             "error": self.error,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
+            "kept_bytes": self.kept_bytes(),
+            "hf_repo": self.origin.get("hf_repo"),
+            "hf_filename": self.origin.get("hf_filename"),
+            "instance_id": self.origin.get("instance_id"),
         }
 
 
@@ -418,6 +462,28 @@ class PullManager:
     def list_pulls(self) -> list[dict]:
         return [j.to_dict() for j in reversed(list(self._jobs.values()))]
 
+    def recall(self, library: Path) -> None:
+        """Take in what lies in the library of pulls that this Manifold knows
+        nothing about: it was closed, or ended, while they ran. Gigabytes lay
+        there and no page said so (Phase 582)."""
+        for job in [j for j in self._jobs.values()
+                    if j.status == "unfinished" and j.kept_bytes() is None]:
+            del self._jobs[job.pull_id]             # deleted by hand
+        known = {j.name.casefold() for j in self._jobs.values()
+                 if j._final or j.status == "running"}
+        for partial in sorted(library.glob("*" + GGUF_SUFFIX + ".partial")):
+            final = partial.with_name(partial.name.removesuffix(".partial"))
+            if final.name.casefold() in known or not _FILENAME_RE.match(final.name):
+                continue
+            note = read_note(final)
+            job = PullJob(
+                pull_id=new_pull_id(), name=final.name, source=note.get("source"),
+                status="unfinished", total_bytes=note.get("total_bytes"),
+                origin=note.get("origin") or {}, _final=final)
+            job.started_at = note.get("started_at")
+            job.bytes_done = job.kept_bytes() or 0
+            self._jobs[job.pull_id] = job
+
     def get_pull(self, pull_id: str) -> dict | None:
         job = self._jobs.get(pull_id)
         return job.to_dict() if job else None
@@ -440,7 +506,21 @@ class PullManager:
             raise AlreadyPulling(
                 f"'{job.name}' is being copied to this computer already "
                 f"({other.pull_id}). Wait for it, or cancel it first.")
+        for old in [j for j in self._jobs.values() if j.status == "unfinished"
+                    and j.name.casefold() == job.name.casefold()]:
+            del self._jobs[old.pull_id]             # this is what goes on with it
         self._jobs[job.pull_id] = job
+
+    def _take_note(self, job: PullJob, expected_sha256: str | None) -> None:
+        """Best effort: without it a pull that breaks off is still shown, but
+        somebody has to say again where the rest is."""
+        try:
+            replace_file(note_path(job._final), json.dumps({
+                "source": job.source, "origin": job.origin,
+                "total_bytes": job.total_bytes, "expected_sha256": expected_sha256,
+                "started_at": job.started_at}))
+        except OSError as exc:
+            logger.warning("could not note where %s comes from: %s", job.name, exc)
 
     async def _pull(self, job: PullJob, final: Path, source: Source, *,
                     expected_sha256: str | None = None,
@@ -449,13 +529,19 @@ class PullManager:
         What has arrived stays as `.partial` when it breaks off, and the file
         gets its name when it is whole."""
         self._begin(job)
+        job._final = final
         partial = partial_path(final)
         try:
             final.parent.mkdir(parents=True, exist_ok=True)
+            note = read_note(final)
+            if note.get("origin") == job.origin:
+                expected_sha256 = expected_sha256 or note.get("expected_sha256")
+            elif note and job.source == "huggingface":
+                drop_partial(final)         # of another file with that name
             hasher, there = await asyncio.to_thread(hash_file, partial)
             async with source(there, hasher.hexdigest()) as (start, total, sha256, chunks):
                 if total is not None and start > total:
-                    partial.unlink(missing_ok=True)
+                    drop_partial(final)
                     raise LocalModelError(
                         f"what had arrived of {job.name} was longer than the "
                         f"file, so it was deleted. Start the pull again.")
@@ -465,6 +551,7 @@ class PullManager:
                 job.total_bytes = total
                 if total is not None:
                     keep_room(partial.parent, total - there)
+                self._take_note(job, expected_sha256)
                 progress(start)
                 with open(partial, "ab" if start else "wb") as handle:
                     async for chunk in chunks:
@@ -485,13 +572,14 @@ class PullManager:
             digest = hasher.hexdigest()
             for right in (expected_sha256, sha256):
                 if right and digest != right:
-                    partial.unlink(missing_ok=True)
+                    drop_partial(final)
                     raise LocalModelError(
                         f"SHA-256 mismatch for {job.name}: expected {right}, "
                         f"got {digest} (.partial discarded)")
             job.earlier_kept_as = await asyncio.to_thread(
                 keep_earlier, final, partial, digest)
             partial.replace(final)
+            note_path(final).unlink(missing_ok=True)
             job.sha256 = digest
             job.path = str(final)
             job.status = "succeeded"
@@ -521,6 +609,9 @@ class PullManager:
         job: PullJob | None = None,
     ) -> dict:
         """From a machine, over its SSH connection."""
+        job = job or PullJob(pull_id=new_pull_id(), name=name, source="sftp",
+                             total_bytes=total)
+        job.origin = {"instance_id": instance_id}
         next_touch = 0
 
         def progress(done: int) -> None:
@@ -547,9 +638,7 @@ class PullManager:
                    if start < total else nothing())
 
         res = await self._pull(
-            job or PullJob(pull_id=new_pull_id(), name=name, source="sftp",
-                           total_bytes=total),
-            final, source, expected_sha256=expected_sha256, progress=progress)
+            job, final, source, expected_sha256=expected_sha256, progress=progress)
         touch_activity(instance_id)
         return res
 
@@ -567,6 +656,8 @@ class PullManager:
         """From the HuggingFace Hub. `hf_token` is passed only in the request
         header and never recorded."""
         url = f"https://huggingface.co/{hf_repo}/resolve/main/{hf_filename}"
+        job = job or PullJob(pull_id=new_pull_id(), name=name, source="huggingface")
+        job.origin = {"hf_repo": hf_repo, "hf_filename": hf_filename}
 
         @contextlib.asynccontextmanager
         async def source(there: int, digest: str):
@@ -603,9 +694,7 @@ class PullManager:
                        sha256 if _SHA256_RE.match(sha256) else None,
                        nothing() if resp.status_code == 416 else resp.aiter_bytes())
 
-        return await self._pull(
-            job or PullJob(pull_id=new_pull_id(), name=name, source="huggingface"),
-            final, source, expected_sha256=expected_sha256)
+        return await self._pull(job, final, source, expected_sha256=expected_sha256)
 
     def start_background(self, job: PullJob, coro) -> dict:
         try:
@@ -639,7 +728,7 @@ class PullManager:
         job.stop("cancelled", CANCELLED)
         if discard_partial and library is not None:
             try:
-                partial_path(destination(library, job.name)).unlink(missing_ok=True)
+                drop_partial(destination(library, job.name))
             except LocalModelError:
                 pass
         return job.to_dict()
@@ -660,7 +749,5 @@ class PullManager:
         if final.exists():
             removed_bytes += final.stat().st_size
             final.unlink()
-        if partial.exists():
-            removed_bytes += partial.stat().st_size
-            partial.unlink()
+        removed_bytes += drop_partial(final)
         return {"deleted": valid, "freed_bytes": removed_bytes}

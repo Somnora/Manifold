@@ -26648,3 +26648,23 @@ the idle check and of jobs: both look again anyway, and what was true then may n
 A quit waits a minute for that. After it the machine ran on, and at the next start nothing
 knew that somebody had wanted it gone. A kill after the cloud had carried it out was told as
 "Manifold did not end it. Somebody did on the cloud's own page or with its key".
+
+## 2026-12-30 - Phase 582: a model download that Manifold's end cut short is shown
+
+**Decided:** Beside each `.partial` in the model library lies a small file that says where the
+rest is: the repository and file at Hugging Face, or the machine. Whoever asks for the list
+of downloads also gets what lies there from an earlier Manifold, as "unfinished", with the
+bytes that have arrived. The Models page offers to go on or to delete it, also after a
+download that failed or was cancelled. A `.partial` of another repository's file with the same
+name is deleted before a download begins.
+
+**Alternatives:** Going on by itself at the next start, as an ending does (Phase 581): a
+machine costs money every hour, and a download only takes the line, which may be why somebody
+closed Manifold. A table in the database: a file beside the `.partial` goes when somebody
+deletes both by hand, and is still right when they move the folder. A notification: nothing is
+lost, and the page is where one looks for the model.
+
+**Why:** The list of downloads was only in memory. Somebody who closed Manifold after 12 of
+40 GB found an empty page at the next start and 12 GB less room, and nothing said that
+the same download would go on from there. Many repositories call their file `model.gguf`: the
+rest of one was put behind the beginning of another, and the checksum said so only at the end.

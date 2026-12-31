@@ -4381,7 +4381,8 @@ async def stop_local_runner(runner_id: str, note: str = "") -> dict:
 
 @mcp.tool()
 async def list_model_pulls(note: str = "") -> dict:
-    """List active and recent resumable local model pulls (SFTP and HuggingFace Hub)."""
+    """List active and recent resumable local model pulls (SFTP and HuggingFace Hub).
+    "unfinished": Manifold was closed meanwhile; the same pull goes on from `kept_bytes`."""
     return await _call("list_model_pulls", "GET", "/models/pulls", note=note)
 
 

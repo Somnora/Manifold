@@ -2959,8 +2959,10 @@ export type HubFiles = {
 export type ModelPullJob = {
   pull_id: string;
   name: string;
-  source: "sftp" | "huggingface";
-  status: "running" | "succeeded" | "failed" | "cancelled";
+  // Null: of an older Manifold, which did not write it down.
+  source: "sftp" | "huggingface" | null;
+  // "unfinished": Manifold was closed while it ran.
+  status: "running" | "succeeded" | "failed" | "cancelled" | "unfinished";
   bytes_done: number;
   total_bytes: number | null;
   resumed_from_bytes: number;
@@ -2971,8 +2973,14 @@ export type ModelPullJob = {
   earlier_kept_as: string | null;
   suggested_ollama_name: string;
   error: string | null;
-  started_at: string;
+  started_at: string | null;
   finished_at: string | null;
+  // What has arrived of one that does not run, while it is still there. The
+  // same pull goes on from it: from the Hub, or from that machine.
+  kept_bytes: number | null;
+  hf_repo: string | null;
+  hf_filename: string | null;
+  instance_id: string | null;
 };
 
 export type HarnessTierPolicy = {

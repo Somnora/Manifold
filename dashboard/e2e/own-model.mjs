@@ -41,6 +41,7 @@ const answer = (path, get, other = {}) => page.route(`${BASE}${path}`, (route) =
 });
 await answer("/models/pulls", () => ({ pulls }));
 await answer("/models/pull", () => ({}), { pull: {} });
+await answer("/models/pulls/p0/cancel", () => ({}), { pull: {} });
 await answer("/models/local", () => ({
   models, library_path: "/models", ollama_available: false, ollama_models: null }));
 await answer(`/models/local/${FILE}`, () => ({}), { deleted: FILE, freed_bytes: 5e9 });
@@ -87,6 +88,27 @@ ok(await until(() => sent.length === 1) && sent[0][2].hf_repo === REPO
    && sent[0][2].hf_filename === FILE, "one click asks for that file", JSON.stringify(sent));
 const pull = { pull_id: "p1", name: FILE, source: "huggingface", status: "running",
   bytes_done: 1e9, total_bytes: 5e9, speed_mbps: 12, error: null };
+// Manifold was closed after 3 of 5 GB: it says so, and one click goes on.
+pulls = [{ ...pull, pull_id: "p0", status: "unfinished", bytes_done: 3e9, kept_bytes: 3e9,
+  speed_mbps: null, hf_repo: REPO, hf_filename: FILE, instance_id: null }];
+ok(await says("Manifold was closed before it was done. What has arrived is kept."),
+   "a download that was cut short is shown");
+await page.getByRole("button", { name: "Go on", exact: true }).click();
+ok(await until(() => sent.length === 2) && sent[1][2].hf_repo === REPO
+   && sent[1][2].hf_filename === FILE && sent[1][2].name === FILE, "it goes on with one click",
+   JSON.stringify(sent[1]));
+pulls = [{ ...pulls[0], source: null, hf_repo: null, hf_filename: null }];
+ok(await says("Where it came from is not known"), "one of an older Manifold is shown as well");
+ok(await page.getByRole("button", { name: "Go on", exact: true }).count() === 0,
+   "and does not offer what it cannot do");
+await page.locator("section", { hasText: "Download from Hugging Face" })
+  .getByRole("button", { name: "Delete", exact: true }).click();
+ok(sent.length === 2, "deleting it is asked about first");
+await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+ok(await until(() => sent.length === 3) && sent[2][1] === "/models/pulls/p0/cancel"
+   && sent[2][2].discard_partial === true, "then what had arrived is deleted",
+   JSON.stringify(sent[2]));
+sent.length = 1;
 pulls = [pull];
 ok(await until(async () => (await row.innerText()).includes("downloading")), "it is under way");
 pulls = [{ ...pull, status: "succeeded", bytes_done: 5e9 }];

@@ -17,7 +17,8 @@ No cloud account is needed for this.
    **Show files**. Look for repositories whose name ends in GGUF.
 3. **Download one file.** The list shows the size of each and marks those that
    are larger than this computer's memory. A download that broke off goes on
-   where it stopped, and the file is checked against Hugging Face's checksum. A
+   where it stopped, also after you closed Manifold: press **Go on** beside it.
+   The file is checked against Hugging Face's checksum. A
    model that comes only in several parts is listed, but not downloaded.
 4. **Run it.** **Run** beside the file starts `llama-server` with it, reachable
    from this computer only. The Models page says "loading" until the model
