@@ -27363,3 +27363,33 @@ vLLM and SGLang stop while they start when they are given a parser that they do 
 
 **Alternatives:** asking the image on the machine for its names before each start: it has to be downloaded first, and the server says it by itself soon after.
 A list of choices in the template: that would refuse new names (Phase 308).
+
+## 2026-12-31 - Phase 617: a launch pressed again is the same launch, and checks wait for what they look for
+
+`main` takes only commits whose page checks passed on GitHub, and a check that fails there without a fault in the pages keeps finished work out. Phase 613
+had found one fault that showed once in 24 runs. So every check ran here with answers that come up to 1.2 seconds late. Eight of fourteen failed.
+
+One was a fault of the page, with money behind it. A launch whose answer was lost and that is pressed again goes out under the same name, and the backend
+gives the answer of the first (Phase 426). The page knows it again by what it sends. The name of the SSH key was part of that, and it is there only when Lambda
+has answered with the list of keys. Pressed once before that and once after it, the launch counted as a new one, and two machines were bought. A slow Lambda
+makes both happen together.
+
+The others were faults of the checks. They read the page 200 to 500 ms after a click, whether or not the answer was there; clicked before the page ran, or on
+the first of two equal buttons while the other was missing; or let a minute pass on the page's clock while an answer was on its way, which ends the wait for it
+after 30 seconds.
+
+**Decided:**
+- The launch form names a key only when somebody chose one, or when the default one is not in the account. Without a name the backend takes the default, which
+  is the one that the form shows. The request is the same before and after the list is there.
+- The checks wait until the thing they look for is there. A fixed time stays only where a check says that something does not happen.
+- Two that measured seconds now look at what they meant: that the first answer was shown, not the one of the next poll.
+- `SLOW=1200 e2e/mock-checks.sh <names>` repeats the trial (`support/slow.mjs`). GitHub does not run it: it takes longer, and it tests the checks.
+- One change in a page: the launch form asks a cloud for its machines once it is known that the cloud has a key. Until then it asked all the same, and with
+  a slow answer the refusal could stand there for a moment. The watches and the list of models waited already.
+
+**Alternatives:** no launch until the keys are listed: Lambda can take many seconds, and the launch does not need the list. Sending the first request again
+as it was: something else could stand in the form by then. Running a check that failed a second time on GitHub: a fault that shows once in 24 runs would pass that way, and Phase 613's was real.
+Longer fixed times: every run would wait for the slowest case.
+
+**Not changed:** `harness-workbench` and `modal-portal` wait until a page asks for nothing for half a second. With answers later than that this never
+happens, as the pages ask something every two seconds. They need `SLOW` below 400.

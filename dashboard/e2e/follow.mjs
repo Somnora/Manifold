@@ -18,7 +18,7 @@ const ok = (cond, msg) => {
   if (!cond) fail.push(msg);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (test, ms = 5000) => {
+const until = async (test, ms = 10000) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50))
     if (await test()) return true;
   return false;

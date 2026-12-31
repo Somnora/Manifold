@@ -9,6 +9,7 @@
 // What is written in the box goes to the chosen session: while another
 // conversation stands above it, a person answers the wrong one.
 import { chromium } from "playwright";
+import { visit } from "./support/visit.mjs";
 
 const BASE = (process.env.BASE || "http://127.0.0.1:8123").replace(/\/+$/, "");
 const fail = [];
@@ -17,6 +18,9 @@ const ok = (cond, msg) => {
   if (!cond) fail.push(msg);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (test) => {
+  for (const end = Date.now() + 10000; !(await test()) && Date.now() < end;) await sleep(50);
+};
 
 const session = (id, title) => ({
   id, title, status: "paused", model_ref: "local:test", workspace_kind: "local",
@@ -30,6 +34,7 @@ const views = { a: session("a", "Alpha"), b: session("b", "Beta"), c: session("c
 const delay = { a: 0, b: 0, c: 0, messages: 0, rollback: 0 };
 const broken = new Set();
 const asked = [];
+const answered = [];
 const sentTo = [];
 let newest = null;
 
@@ -62,6 +67,7 @@ await page.route(/\/harness\/sessions(\/|$|\?)/, async (route) => {
   asked.push(id);
   const wait = delay[id], bad = broken.has(id);
   await sleep(wait);
+  answered.push(id);
   return bad ? json({ detail: "the database is locked" }, 500) : json(views[id]);
 });
 
@@ -81,8 +87,8 @@ ok(!(await talk("Alpha").isVisible()), "the conversation before is gone at once"
 ok((await page.locator("textarea").count()) === 0, "nothing can be written before it is there");
 ok((await page.getByTestId("checkpoint").count()) === 0, "nor rolled back");
 ok((await pane.innerText()).includes("Loading"), "it says that it is loading");
-await talk("Beta").waitFor({ timeout: 2500 });
-ok(true, "it comes as soon as it is loaded, not at the next poll");
+await talk("Beta").waitFor({ timeout: 10000 });
+ok(answered.filter((id) => id === "b").length === 1, "it comes as soon as it is loaded, not at the next poll");
 
 // 2. The one before is slow: it neither holds up the next nor comes back.
 delay.a = 4000;
@@ -91,7 +97,7 @@ await sleep(200);
 await choose("Gamma");
 const from = Date.now();
 await talk("Gamma").waitFor({ timeout: 10000 });
-ok(Date.now() - from < 1500, `the slow one is not waited for (${Date.now() - from} ms)`);
+ok(Date.now() - from < 3500, `the slow one is not waited for (${Date.now() - from} ms)`);
 await sleep(4500);
 ok((await talk("Gamma").isVisible()) && !(await talk("Alpha").isVisible()),
    "and its late answer changes nothing");
@@ -100,11 +106,11 @@ ok((await talk("Gamma").isVisible()) && !(await talk("Alpha").isVisible()),
 delay.a = 0;
 broken.add("a");
 await choose("Alpha");
-await sleep(1000);
+await until(async () => (await pane.innerText()).includes("the database is locked"));
 ok(!(await talk("Gamma").isVisible()), "after an error the other conversation is not shown");
 ok((await pane.innerText()).includes("the database is locked"), "the error is");
 broken.clear();
-await talk("Alpha").waitFor({ timeout: 6000 });
+await talk("Alpha").waitFor({ timeout: 10000 });
 ok(true, "it is asked for again");
 
 // 4. A session that was loaded stays on screen when one poll fails.
@@ -126,8 +132,9 @@ await page.locator("aside button", { hasText: "Newest" }).waitFor({ timeout: 100
 await sleep(500);
 ok(await talk("Alpha").isVisible(), "a new session does not take the place of the one written to");
 await page.locator("textarea").press("Enter");
-await sleep(500);
+await until(() => sentTo.length);
 ok(sentTo.join() === "a", `the message goes to it (${sentTo.join()})`);
+await page.getByRole("button", { name: "Send", exact: true }).waitFor({ timeout: 10000 });
 
 // 6. Somebody writes on while a message is on its way. All of it went when the
 // answer came (Phase 460).
@@ -204,7 +211,7 @@ const pick = async (entry) => {
 for (const [where, entry, title] of [
   ["/workbench", "New agent session", "#new-session-title"],
   ["/models", "Deploy Any Model", "#deploy-wizard-title"]]) {
-  await page.goto(`${BASE}${where}`, { waitUntil: "networkidle" });
+  await visit(page, `${BASE}${where}`, "/approvals/pending");
   let opened = 0;
   for (let i = 0; i < 2; i++) {
     await pick(entry);
@@ -283,7 +290,7 @@ await other.getByText("is not available: no route").waitFor({ timeout: 10000 });
 ok(await other.getByLabel(/^Model/).inputValue() === REF, "a refusal is said, and the choice stays");
 await other.getByRole("button", { name: "Use it and go on" }).click();
 await other.waitFor({ state: "detached", timeout: 10000 });
-await sleep(500);
+await until(() => wanted.length === 3);
 ok(JSON.stringify(wanted) === JSON.stringify([["model", REF], ["model", REF], ["resume", undefined]]),
    `the session has it, and goes on (${wanted.map(([what]) => what)})`);
 

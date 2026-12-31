@@ -86,6 +86,8 @@ answer = {
 };
 await notes.first().waitFor({ timeout: 30000 });
 await chip.waitFor({ timeout: 30000 });
+// The names of the regions come with an answer of their own.
+await notes.first().getByText("California, USA").waitFor({ timeout: 10000 }).catch(() => {});
 const note = await notes.first().innerText();
 ok(note.includes("Lambda AI did not say what is running there"), "the silent cloud is named");
 ok(note.includes("no answer after 8 seconds"), "and what went wrong");
@@ -331,7 +333,7 @@ ok(/free on .* in Virginia, USA \(us-east-1\), California, USA \(us-west-1\)/.te
    `one for any region says where it was free (${anywhere.replace(/\s+/g, " ")})`);
 await shot("watches");
 await page.getByRole("button", { name: "Remove", exact: true }).first().click();
-await page.waitForTimeout(200);
+for (let i = 0; i < 100 && !removed; i++) await sleep(100);
 ok(removed === "w-2", "and can be removed from the list");
 await page.unroute(`${BASE}/watches**`);
 

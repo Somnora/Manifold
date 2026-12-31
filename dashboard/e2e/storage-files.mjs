@@ -113,6 +113,7 @@ try {
   await into.fill("");
   await files.setInputFiles([put("a.txt", "a"), put("b.txt", "b")]);
   await said("Uploaded 2 files to manifold-data.");
+  await row("b.txt").waitFor();
   ok(await row("a.txt").count() === 1 && await row("b.txt").count() === 1,
      "several files go where no folder is named");
 
@@ -138,8 +139,10 @@ try {
   await said("Not uploaded: Lambda gave no usable answer.");
   ok(true, "a transfer that failed says why");
   await shot("failed");
+  const again = page.getByRole("button", { name: "Try again" });
+  await again.waitFor();                // the list was refused as well
   await page.unrouteAll();
-  await page.getByRole("button", { name: "Try again" }).click();
+  await again.click();
   await box.getByRole("button", { name: "Dismiss" }).click();
   ok(await row("datasets/late.txt").count() === 0, "and it is not in the list");
 

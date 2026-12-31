@@ -44,7 +44,7 @@ const hold = async (page, match) => {
 };
 const asks = (path, provider) => (url) =>
   url.pathname === path && url.searchParams.get("provider") === provider;
-const until = async (test, ms = 5000) => {
+const until = async (test, ms = 10000) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50))
     if (await test()) return true;
   return false;
@@ -213,6 +213,7 @@ async function capacityWatch() {
   await form.getByLabel("Launch it at once").check();
   // Two clicks made two watches, which would have launched two machines.
   await button.dblclick();
+  await until(() => sent.length);
   await sleep(600);
   ok(sent.length === 1, `a double click makes one watch (${sent.length})`);
   const [region, storage] = [1, 2].map((i) => form.locator("select").nth(i));
@@ -1084,10 +1085,13 @@ async function presetOfAModel() {
 // The answer to a launch gets lost, and somebody presses Launch again.
 async function launchedTwice() {
   const page = await newPage();
-  const names = [];
+  const names = [], keys = [];
+  // Until the list of keys is there, nobody can say which one the launch gets.
+  const list = await hold(page, (url) => url.pathname === "/ssh-keys");
   await page.route(`${BASE}/instances`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     names.push(route.request().headers()["idempotency-key"]);
+    keys.push(route.request().postDataJSON().ssh_key_name);
     return names.length === 1 ? route.abort()
       : route.fulfill({ status: 409, json: { detail: `refused ${names.length}` } });
   });
@@ -1097,13 +1101,20 @@ async function launchedTwice() {
   await launch.click();
   ok(await until(async () => await page.getByText("look before you try again").count() > 0),
      "a launch without an answer says that it may have happened");
+  list.open({ json: { ssh_keys: ["first", "mine"], default: "mine", opens: { first: true, mine: true } } });
+  await page.getByText("More options").first().click();
+  const key = page.getByLabel("SSH key");
+  await key.locator("option", { hasText: "first" }).waitFor({ state: "attached" });
+  ok(await key.inputValue() === "mine", "the key that a launch gets by itself is the one shown");
   for (const nr of [2, 3]) {
+    if (nr === 3) await key.selectOption("first");
     await launch.click();
     await until(async () => await page.getByText(`refused ${nr}`).count() > 0);
   }
   ok(/^[0-9a-f]{32}$/.test(names[0]) && names[1] === names[0],
      "pressed again it goes out under the same name, so it is not bought twice");
   ok(names.length === 3 && names[2] !== names[1], "after an answer it is a new launch");
+  ok(keys.map(String).join() === "undefined,undefined,first", `and only a key that somebody chose is named (${keys})`);
   await page.close();
 }
 

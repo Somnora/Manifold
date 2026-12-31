@@ -364,8 +364,9 @@ export function LaunchForm({
   // asked: it was always Lambda first, also for somebody without a key for it.
   const [settled, setSettled] = useState(false);
   // A cloud without a login is not asked: its refusal stood here as an error.
+  // Nor is one of which that is not known yet (Phase 617).
   const isSetUp = useSetUp(provider);
-  const asks = settled && isSetUp !== false;
+  const asks = settled && isSetUp === true;
   // null: Google has not answered yet. An error is not an empty list either:
   // the picker says "could not ask Google", never "you have none". A request of
   // its own, so that a slow or unconfigured project cannot take the form down.
@@ -455,6 +456,10 @@ export function LaunchForm({
       ? sshKeys.default
       : (sshKeys?.ssh_keys[0] ?? "");
   const sshKey = keyPick || proposedKey;
+  // A launch that names no key takes the default one. It is not named here, so that
+  // the request is the same before and after the list of keys is there: pressed again
+  // when the answer was lost, it went out as a new one and bought a second machine.
+  const keyToName = keyPick || (proposedKey === sshKeys?.default ? "" : proposedKey);
   // The tab opens on the account's default cloud (Settings, Default
   // cloud), so the form agrees with what an agent launching right now
   // would get. The form always SENDS the provider explicitly, so what is
@@ -720,7 +725,7 @@ export function LaunchForm({
             ? undefined
             : extraFilesystems,
         connection_mode: mode,
-        ssh_key_name: (namesAKey && sshKey) || undefined,
+        ssh_key_name: (namesAKey && keyToName) || undefined,
         idle_timeout_seconds: idleTimeout ? parseFloat(idleTimeout) : undefined,
         max_lifetime_seconds: maxLifetime ? parseFloat(maxLifetime) : undefined,
         max_active_seconds: maxActive ? parseFloat(maxActive) : undefined,

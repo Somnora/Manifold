@@ -692,16 +692,17 @@ async function volumes() {
 // A cloud can take seconds to say no. The button looked as if it did nothing.
 async function askedAgain() {
   const page = await newPage();
-  let asked = 0;
   let answer;
-  const slow = new Promise((r) => (answer = r));
+  // The form is not the only one that asks: slow is what comes after the click.
+  let slow = null;
   await page.route((url) => url.pathname === "/instance-types", async (route) => {
-    asked += 1;
-    if (asked > 1) await slow;
+    await slow;
     return route.fulfill({ status: 503, json: { detail: "The cloud did not answer." } });
   });
   await visit(page, BASE, "/instance-types");
   const again = page.getByRole("button", { name: "Try again" });
+  await again.waitFor();
+  slow = new Promise((r) => (answer = r));
   await again.click();
   const asking = page.getByRole("button", { name: "Asking\u2026" });
   ok(await until(() => asking.count()) && await asking.isDisabled(),
@@ -812,11 +813,20 @@ async function whatIsFree() {
   const launch = form.getByRole("button", { name: "Launch", exact: true });
   const stands = async () =>
     (await Promise.all([gpu, region, storage].map((x) => x.inputValue()))).join(" ");
+  // A minute that passes while an answer is on its way ends the wait for it: the
+  // page gives up after 30 seconds.
+  const underWay = new Set();
+  page.on("request", (r) =>
+    /\/(instance-types|regions|filesystems)$/.test(new URL(r.url()).pathname) && underWay.add(r));
+  for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => underWay.delete(r));
+  const allThere = () => until(async () => !underWay.size && (await sleep(100), !underWay.size), 10000);
   const newList = async (now) => {
     free = now;
+    await allThere();
     const before = asked;
     await page.clock.fastForward(61000);
     await until(() => asked > before);
+    await allThere();
     await sleep(300);
   };
   await until(async () => (await stands()) === "cheap r1 files-r1");

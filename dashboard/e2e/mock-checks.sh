@@ -7,6 +7,7 @@
 #
 # PW_CHANNEL=chrome uses the installed Chrome instead of Playwright's own.
 # PORT is where the backend listens (8123).
+# SLOW=1200 lets each answer come up to 1.2 seconds late (support/slow.mjs).
 #
 # One backend for all of them, as in real use: what a check leaves behind (a
 # machine that runs, a job) is there for the next. Run one by one, two checks
@@ -15,6 +16,7 @@
 set -u
 cd "$(dirname "$0")/.."
 port=${PORT:-8123}
+[ -z "${SLOW:-}" ] || export NODE_OPTIONS="--import \"$PWD/e2e/support/slow.mjs\""
 checks=(
   harness-workbench
   refused-termination

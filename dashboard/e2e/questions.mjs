@@ -18,7 +18,7 @@ const ok = (cond, msg) => {
   if (!cond) fail.push(msg);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (test, ms = 5000) => {
+const until = async (test, ms = 10000) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50))
     if (await test()) return true;
   return false;
@@ -54,7 +54,7 @@ const asks = async (page, what, button, yes, sent) => {
   const question = page.getByRole("dialog");
   const open = async () => {
     await button.click();
-    return question.waitFor({ timeout: 2000 }).then(() => true, () => false);
+    return question.waitFor().then(() => true, () => false);
   };
   if (!(await open())) return ok(false, `${what}: nothing happens`);
   const text = await question.innerText();
@@ -112,7 +112,7 @@ async function writtenTemplate() {
   await text.fill("name: hours-of-work");
   await edit.click();
   const question = page.getByRole("dialog");
-  ok(await question.waitFor({ timeout: 2000 }).then(() => true, () => false),
+  ok(await question.waitFor().then(() => true, () => false),
      "what was written is asked about first");
   await page.keyboard.press("Escape");
   ok(await until(async () => !(await question.count())) && await text.inputValue() === "name: hours-of-work",
@@ -146,7 +146,7 @@ async function terminalTab() {
   await page.goto(`${BASE}/storage`, { waitUntil: "domcontentloaded" });
   const close = page.getByTitle("Close this shell (ends the session)");
   const question = page.getByRole("dialog");
-  const comes = () => question.waitFor({ timeout: 2000 }).then(() => true, () => false);
+  const comes = () => question.waitFor().then(() => true, () => false);
   await close.first().waitFor();
   await close.first().click();
   ok(await comes() && /claude is running in .Shell 1/.test(await question.innerText()),
@@ -415,7 +415,9 @@ async function endedByName(page, box, fleet, launched) {
   const cluster = await guard("/clusters/c2/terminate", "POST",
                               { cluster_id: "c2", terminated: true, reports: [] });
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
-  await page.getByText("night-box").first().waitFor();
+  // The machine's card and the workspace. While one is missing, the first button is the
+  // other one's.
+  await page.getByRole("button", { name: "Terminate", exact: true }).nth(1).waitFor();
   await only("a machine", async () => {
     await page.getByRole("button", { name: "Terminate", exact: true }).first().click();
     await page.getByRole("button", { name: "Save files & terminate" }).click();

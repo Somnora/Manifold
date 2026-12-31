@@ -407,7 +407,7 @@ ok(true, "/workbench 3-pane cockpit heading renders");
 ok(!(await page.locator("main").innerText()).includes("Loading"),
    "with no session open, nothing is said to be loading");
 
-await page.getByRole("button", { name: /\+ New Session/i }).click();
+await page.getByTestId("new-workbench-session-btn").click();
 const newSessionHeading = page.locator("#new-session-title");
 await newSessionHeading.waitFor({ state: "visible", timeout: 10000 });
 ok(true, "+ New Session modal opens portalled on /workbench");

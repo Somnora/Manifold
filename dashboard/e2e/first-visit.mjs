@@ -104,7 +104,9 @@ const install = async (status) => {
   await open.waitFor();
   ok(demo.asked.join() === "POST,POST,DELETE" && status.demo_url === null,
      `Settings ends it (${demo.asked.join()})`);
-  // It ended by itself, or was started in another window.
+  // It ended by itself, or was started in another window. The page has read by now
+  // that it ended: the same address twice in a row says nothing new.
+  await page.waitForResponse((r) => r.url() === `${BASE}/settings/status`);
   status.demo_url = demo.url;
   ok(await page.getByRole("button", { name: "End the demo" }).waitFor().then(() => true, () => false),
      "and shows what the backend says about it later");
@@ -170,15 +172,15 @@ const install = async (status) => {
   await page.getByText("The key works and is in use.").waitFor();
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByText("Set your limits").waitFor();
-  ok(await page.getByText("No cloud is set up yet:").waitFor({ state: "detached", timeout: 3000 })
+  ok(await page.getByText("No cloud is set up yet:").waitFor({ state: "detached" })
        .then(() => true, () => false), "once the key is saved, the page does not say that there is none");
   await page.waitForTimeout(500);
   ok(await page.getByText("Set your limits").count() === 1, "and the guide goes on to the limits");
   const form = page.locator("form", { hasText: "Which GPU do I need?" });
-  ok(await form.waitFor({ timeout: 3000 }).then(() => true, () => false),
+  ok(await form.waitFor().then(() => true, () => false),
      "the launch form behind it finds the machines by itself");
   const keys = (await (await fetch(`${BASE}/ssh-keys`)).json()).ssh_keys;
-  ok(await form.locator(`option[value="${keys[0]}"]`).waitFor({ state: "attached", timeout: 3000 })
+  ok(await form.locator(`option[value="${keys[0]}"]`).waitFor({ state: "attached" })
        .then(() => true, () => false), "and the SSH keys");
   await page.getByRole("button", { name: "Save limits" }).click();
   await page.getByText("You are set up").waitFor();
@@ -217,6 +219,7 @@ const install = async (status) => {
     return route.fulfill({ json: { valid: true, applied_live: true, new_default: null } });
   });
   const tab = page.getByRole("button", { name: "Shadeform", exact: true });
+  await visit(page, `${BASE}/`, "/instance-types");
   await tab.click();
   await page.getByRole("button", { name: "Connect Shadeform" }).click();
   await page.waitForTimeout(500);
@@ -477,7 +480,8 @@ const install = async (status) => {
   status.lambda_configured = false;
   await visit(page, `${BASE}/settings`, "/preferences");
   const clouds = page.locator("label", { has: page.locator('input[name="default-provider"]') });
-  await clouds.first().waitFor();
+  // Which of them have a key comes with an answer of its own.
+  await clouds.filter({ hasText: "not set up yet" }).nth(2).waitFor().catch(() => {});
   const said = await clouds.allInnerTexts();
   ok(said.length === 3 && said.every((text) => /not set up yet/.test(text)),
      `every cloud without a key is called that (${said.map((t) => t.replace(/\s+/g, " ")).join(" | ")})`);
