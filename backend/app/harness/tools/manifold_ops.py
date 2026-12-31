@@ -74,7 +74,7 @@ from app.orchestrator import (HomeFilesAtRisk, LaunchRejected, TerminationBlocke
                               TerminationRefused, TurnedOff, answer_lost)
 from app.providers.base import ProviderError, price_note
 from app.run_capsules import manual_job_snapshot
-from app.serving import port_collisions
+from app.serving import port_collisions, with_port_to_ask
 
 logger = logging.getLogger("manifold.harness.tools.manifold_ops")
 
@@ -648,6 +648,9 @@ async def _run_job(ctx, args, principal):
     if template is None:
         raise ToolProblem(_unknown_template(services, name))
     try:
+        if not args.get("auto_manage"):
+            parameters = with_port_to_ask(template, parameters, services.templates,
+                                          services.db, target)
         coerced = coerce_parameters(template, parameters)
     except ParameterError as exc:
         raise ToolProblem(str(exc)) from exc

@@ -824,7 +824,7 @@ class Autopilot:
         """What the person reads who is asked: the arguments, and for a machine
         also its cloud and its price (Phase 326). What would be refused after
         the yes raises here, before anybody is asked."""
-        template, coerced = self._job(args) if action == "run_job" else (None, {})
+        template, _, coerced = self._job(args) if action == "run_job" else (None, {}, {})
         if action != "launch_gpu" and not args.get("auto_manage"):
             return args
         provider = self.orchestrator.resolve_provider(
@@ -1009,21 +1009,26 @@ class Autopilot:
             for t in self.templates.values()
         ]}
 
-    def _job(self, args: dict) -> tuple[JobTemplate, dict]:
-        """The template that run_job names, and its parameters."""
+    def _job(self, args: dict) -> tuple[JobTemplate, dict, dict]:
+        """The template that run_job names, its parameters, and those with the defaults."""
         name = str(args["template"])
         template = self.templates.get(name)
         if template is None:
             raise LaunchRejected(404, f"unknown template '{name}'. Available: "
                                       f"{', '.join(sorted(self.templates))}")
+        given = args.get("parameters") or {}
         try:
-            return template, coerce_parameters(template, args.get("parameters") or {})
+            if not args.get("auto_manage"):
+                given = serving.with_port_to_ask(
+                    template, given, self.templates, self.db,
+                    str(args.get("instance_id") or "") or None)
+            return template, given, coerce_parameters(template, given)
         except ParameterError as exc:
             raise LaunchRejected(422, str(exc)) from exc
 
     async def _act_run_job(self, args: dict) -> dict:
-        template, coerced = self._job(args)
-        name, parameters = template.name, args.get("parameters") or {}
+        template, parameters, coerced = self._job(args)
+        name = template.name
         instance_id = str(args.get("instance_id") or "") or None
         if instance_id:         # as POST /tasks does
             self.orchestrator.guard_job_target(instance_id, template, coerced)

@@ -762,6 +762,9 @@ export type Template = {
   // false: it keeps its files on a filesystem, and the backend refuses it on a
   // machine that has none.
   runs_without_filesystem?: boolean;
+  // It asks a model on its own machine, at the port in the field `port`, unless the
+  // field `unless` has the address of one elsewhere.
+  needs_model?: { port: string; unless?: string };
   // Published loopback ports. A server with none (ray-cluster) has no API
   // to probe, so it gets no readiness chip. host/container may still be
   // unrendered "{{port}}" placeholders here; only the count is used.
@@ -773,6 +776,19 @@ export type Template = {
   yaml?: string;
   // Pinned by the user; the backend already sorts favorites first.
   favorite?: boolean;
+};
+
+// A model that a job on the same machine can ask.
+export type AskableModel = {
+  model_id: string;
+  port: number;
+  task_id: string;
+  // null: its server is in the queue, and nobody has said for which machine.
+  instance_id: string | null;
+  machine: string | null;
+  running: boolean;
+  // true: known to answer no questions.
+  gives_embeddings: true | null;
 };
 
 export type Lifecycle =
@@ -1918,6 +1934,7 @@ export const api = {
         : "/local") + `/terminal/running?session=${encodeURIComponent(session)}`,
       { timeoutMs: 3000 },
     ),
+  askableModels: () => request<{ models: AskableModel[] }>("/models/askable"),
   localModels: () => request<LocalModelLibrary>("/models/local"),
 
   // Moves a whole model over SSH, so it gets a generous budget: the

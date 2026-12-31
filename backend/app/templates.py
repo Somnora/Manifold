@@ -172,6 +172,10 @@ class TemplateError(Exception):
     """A template file that must not be served or dispatched."""
 
 
+class ParameterError(Exception):
+    """User-supplied task parameters don't satisfy the template schema."""
+
+
 @dataclass
 class TemplateParameter:
     name: str
@@ -407,6 +411,8 @@ class JobTemplate:
             # backend fills in for each node.
             **({"network": self.network} if self.network else {}),
             **({"cluster": self.cluster.to_dict()} if self.cluster else {}),
+            # Phase 621: the form asks which model, and not for a port.
+            **({"needs_model": self.needs_model.to_dict()} if self.needs_model else {}),
         }
 
 

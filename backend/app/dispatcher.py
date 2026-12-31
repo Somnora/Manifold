@@ -67,7 +67,7 @@ from . import awake, engine_options, instance_disks, needs_files, serving, uploa
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
-                        effective_parameters, gpu_memory_needed, model_port,
+                        ParameterError, effective_parameters, gpu_memory_needed, model_port,
                         resolve_ports,
                         runs_without_filesystem, NO_FILESYSTEM)
 from . import volumes
@@ -118,10 +118,6 @@ def _what_it_said(exc: Exception) -> str:
     if isinstance(exc, LambdaAPIError):
         return exc.said
     return str(exc) if isinstance(exc, ProviderError) else type(exc).__name__
-
-
-class ParameterError(Exception):
-    """User-supplied task parameters don't satisfy the template schema."""
 
 
 # GPU-readiness probe, run on the instance before its FIRST job. `nvidia-smi

@@ -635,6 +635,68 @@ const install = async (status) => {
 }
 
 {
+  // Writing training data asks a model on the job's own machine. The form had a port for
+  // it, 8080, folded away. The only model was at 8081: the job waited for nobody and failed.
+  const page = await browser.newPage({ viewport: { width: 1320, height: 880 } });
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+  const one = (name, port, more = {}) => ({ model_id: name, port, task_id: `task-${name}`, running: true,
+    instance_id: `i-${name}`, machine: `a10-${port}`, gives_embeddings: null, ...more });
+  let models = [];
+  const until = async (test) => {
+    for (let i = 0; i < 50 && !await test(); i++) await page.waitForTimeout(200);
+    return test();
+  };
+  await page.route(`${BASE}/models/askable`, (route) => route.fulfill({ json: { models } }));
+  const sent = [];
+  await page.route((url) => url.pathname === "/tasks", (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "Seen." } });
+  });
+  const field = (name) => page.locator(`[name="${name}"]`);
+  const open = async () => {
+    await visit(page, `${BASE}/jobs`, "/templates");
+    await page.getByRole("button", { name: "Have a model write training data" }).click();
+    await field("input_path").fill("rows.csv");
+    await field("instruction").fill("Summarize");
+  };
+  await open();
+  await page.getByText("This job asks a model on its own machine, and none runs right now.").waitFor();
+  ok(await field("teacher_base_url").isVisible() && await page.getByText("Where it runs").count() === 1,
+     "a job that asks a model says that none runs, and takes the address of one elsewhere");
+  await field("teacher_base_url").fill("https://models.example/v1");
+  models = [one("vectors", 8080, { gives_embeddings: true }), one("teacher", 8081), one("other", 8082)];
+  const which = field("asked_model");
+  await which.waitFor({ timeout: 15000 });
+  ok(await which.inputValue() === "elsewhere" &&
+     await field("teacher_base_url").inputValue() === "https://models.example/v1",
+     "a model that starts later takes nothing away that somebody has typed");
+  await open();
+  await which.waitFor();
+  ok(await which.inputValue() === "task-teacher" && await page.getByText("Where it runs").count() === 0 &&
+     await field("teacher_base_url").count() === 0 && await field("port").count() === 0,
+     "one that runs is proposed, by its name, and there is no question about a port or a machine");
+  await which.selectOption("task-other");
+  await page.getByRole("button", { name: "Queue job" }).click();
+  await until(() => sent.length === 1);
+  ok(sent[0]?.parameters.port === "8082" && sent[0].target_instance_id === "i-other" && !sent[0].auto_manage,
+     `the job is sent to the chosen model (${JSON.stringify(sent[0]?.parameters)} ${sent[0]?.target_instance_id})`);
+  models = models.slice(0, 2);
+  await page.getByText("other does not run any more.").waitFor({ timeout: 15000 });
+  await page.getByRole("button", { name: "Queue job" }).click();
+  await page.waitForTimeout(500);
+  ok(sent.length === 1 && await which.inputValue() === "", "one that has ended is not replaced by another unasked");
+  models = [];
+  await open();
+  await page.getByText("Run a model first").click();
+  ok(await until(async () => /action=deploy/.test(page.url()) ||
+       await page.getByLabel("Template", { exact: true }).inputValue() === "vllm-serve"),
+     "and without one the way to a model is there");
+  await page.close();
+}
+
+{
   // The models to start with were eighteen chips in a heap. What each is good for stood in
   // a tooltip, what its machine costs nowhere, and nothing led from here to that machine.
   const page = await browser.newPage({ viewport: { width: 1320, height: 880 } });

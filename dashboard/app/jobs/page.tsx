@@ -27,6 +27,7 @@ import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { modelField, ParameterForm } from "@/components/ParameterForm";
+import { AskedModel, useAskedModel } from "@/components/AskedModel";
 import { EstimateWidget } from "@/components/EstimateWidget";
 import { CopyResults, ResultsLine, type ResultsGoTo } from "@/components/JobResults";
 import { TemplateEditor } from "@/components/TemplateEditor";
@@ -120,13 +121,19 @@ export default function JobsPage() {
   const [notice, setNotice] = useState("");
   const [capsule, setCapsule] = useState<RunCapsule | null>(null);
   const [capsuleBusy, setCapsuleBusy] = useState(false);
-  const [auto, setAuto] = useState<AutoManageState>({
+  const [wanted, setAuto] = useState<AutoManageState>({
     enabled: false,
     provider: "",
     gpu_type: "",
     region: "",
     filesystem: "",
   });
+
+  const template = templates.find((t) => t.name === selected);
+  // Beside the model that it asks there is no question on which machine.
+  const asking = useAskedModel(!!template?.needs_model);
+  const { asked } = asking;
+  const auto = asked ? { ...wanted, enabled: false } : wanted;
 
   // The cloud whose machines the estimate is about.
   const usual = useUsualCloud();
@@ -150,7 +157,7 @@ export default function JobsPage() {
   );
   const machine = useMachine(instances);
   const { connected, picked, lost } = machine;
-  const targetInstance = picked?.id ?? "";
+  const targetInstance = (asked ? asked.instance_id : picked?.id) ?? "";
   // This job may stop a server there that leaves it no GPU memory.
   const [stopServer, setStopServer] = useState(false);
 
@@ -226,7 +233,6 @@ export default function JobsPage() {
     loadTemplates();
   }, []);
 
-  const template = templates.find((t) => t.name === selected);
   // The backend refuses such a job there; here it is said before.
   const noPlaceFor = (t: Template | undefined, i: Instance) =>
     t?.runs_without_filesystem === false && i.has_filesystem === false;
@@ -276,6 +282,7 @@ export default function JobsPage() {
   const offersToStop =
     !auto.enabled &&
     targetInstance !== "" &&
+    !asked &&
     template?.role !== "server" &&
     !!template?.gpu?.min_vram_gib;
   const copiesResults =
@@ -686,24 +693,43 @@ export default function JobsPage() {
                     </p>
                   ),
                 } : undefined}
+                decided={asked && template.needs_model ? {
+                  [template.needs_model.port]: String(asked.port),
+                  ...(template.needs_model.unless && { [template.needs_model.unless]: "" }),
+                } : undefined}
+                front={template.needs_model?.unless && !asking.looking
+                  ? [template.needs_model.unless] : undefined}
               >
+                {template.needs_model && (
+                  <AskedModel
+                    of={asking}
+                    addressField={template.needs_model.unless ? fieldTitle(template.needs_model.unless) : ""}
+                    machineIsThere={connected.length > 0}
+                    onServe={() => {
+                      choose("vllm-serve");
+                      formRef.current?.scrollIntoView({ behavior: "smooth" });
+                    }}
+                  />
+                )}
                 {/* What it does comes first. Then where, and what that
                     costs: right above the button that starts it. */}
                 {/* Rent a GPU just for this job (launch -> run -> sync ->
                     terminate), or leave off to run on a connected instance. */}
-                <AutoManageControls
-                  value={auto}
-                  template={selected}
-                  filesOn={filesOn}
-                  isServer={serverTemplates.has(selected)}
-                  deploy={deploy}
-                  onChange={setAuto}
-                />
+                {!asked && !asking.looking && (
+                  <AutoManageControls
+                    value={auto}
+                    template={selected}
+                    filesOn={filesOn}
+                    isServer={serverTemplates.has(selected)}
+                    deploy={deploy}
+                    onChange={setAuto}
+                  />
+                )}
 
                 {/* Manual jobs: which running instance takes this job. With
                     one instance this is informational; with several it is the
                     multi-GPU router. */}
-                {!auto.enabled && machine.machines.length > 0 && (
+                {!auto.enabled && !asked && machine.machines.length > 0 && (
                   <label className="block text-xs font-medium text-zinc-600">
                     Run on
                     <MachineSelect
@@ -714,7 +740,7 @@ export default function JobsPage() {
                     />
                   </label>
                 )}
-                {!auto.enabled && picked && lost && (
+                {!auto.enabled && !asked && picked && lost && (
                   <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                     {lost === "gone"
                       ? `${picked.name} is gone. Choose another machine, or the first free one.`
@@ -738,7 +764,7 @@ export default function JobsPage() {
                     (or if it never does), "no machine is connected" is a
                     guess - and one that steers toward renting a SECOND GPU
                     while the first may be running fine. */}
-                {!auto.enabled && !picked && instances != null && connected.length === 0 && (
+                {!auto.enabled && !asked && !picked && instances != null && connected.length === 0 && (
                   <p className="rounded border border-zinc-200 bg-zinc-100 px-3 py-2 text-xs text-zinc-500">
                     No machine is connected: this job will wait in the queue
                     until one is (launch one on Machines)

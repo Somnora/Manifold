@@ -68,7 +68,7 @@ parameters:
   - name: port
     type: integer
     default: 8080
-    description: Port of the model server on this machine, a vllm-serve job (not used when the judge and the teacher have addresses of their own)
+    description: Port of the model server on this machine, a vllm-serve job. Not given, it is the port of the model that runs there (not used when the judge and the teacher have addresses of their own)
   - name: limit
     type: integer
     min: 0

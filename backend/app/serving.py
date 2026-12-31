@@ -34,8 +34,9 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass
 
 from .hf_lookup import split_model_ref
-from .templates import (JobTemplate, TemplateError, effective_parameters,
-                        parse_template, resolve_ports, served_port)
+from .templates import (JobTemplate, ParameterError, TemplateError,
+                        effective_parameters, model_port, parse_template,
+                        resolve_ports, served_port)
 
 logger = logging.getLogger("manifold.serving")
 
@@ -286,6 +287,60 @@ def list_serving_endpoints(templates: dict[str, JobTemplate], db, *,
             task_id=registered_task_id(iid, port), template=None,
             registered=True, since=row.get("created_at")))
     return served
+
+
+@dataclass(frozen=True)
+class AskableModel:
+    """A model that a job on the same machine can ask (Phase 621)."""
+    model_id: str
+    port: int
+    task_id: str
+    instance_id: str | None     # None: queued, and nobody has said for which machine
+    running: bool               # False: its server is still in the queue
+
+    def on(self, db) -> str:
+        where = f" on {db.machine_name(self.instance_id)}" if self.instance_id else ""
+        return f"port {self.port} ({self.model_id}{where})"
+
+
+def askable_models(templates: dict[str, JobTemplate], db,
+                   instance_id: str | None = None) -> list[AskableModel]:
+    """The models that run, then the servers in the queue: a job that asks one of those
+    waits for it. With `instance_id` only what is or will be on that machine."""
+    found = [AskableModel(ep.model_id, ep.port, ep.task_id, ep.instance_id, True)
+             for ep in list_serving_endpoints(templates, db, instance_id=instance_id)]
+    for task in db.queued_tasks():
+        endpoint = task_endpoint(task, template_for_task(task, templates, db))
+        where = _bound_instance(task, db)
+        if endpoint and (instance_id is None or where in (None, instance_id)):
+            found.append(AskableModel(*endpoint, task["id"], where, False))
+    return found
+
+
+def with_port_to_ask(template: JobTemplate, parameters: dict,
+                     templates: dict[str, JobTemplate], db,
+                     instance_id: str | None = None) -> dict:
+    """`parameters` of a job that asks a model on its own machine, with that model's
+    port when nobody gave one (Phase 621). The template's default is 8080, and a second
+    model has another: the job asked 8080, waited five minutes for nobody and failed.
+
+    A port that was given is never changed. Nothing is changed either when a model is
+    at the default port, or when Manifold knows of none: somebody can have started one
+    by hand. ParameterError: there are several, and none at the default port."""
+    need = template.needs_model
+    if need is None or parameters.get(need.port) not in (None, ""):
+        return parameters
+    default = model_port(template, parameters)
+    models = askable_models(templates, db, instance_id) if default is not None else []
+    ports = {model.port for model in models}
+    if not ports or default in ports:
+        return parameters
+    if len(ports) > 1:
+        raise ParameterError(
+            f"Nothing was queued: {template.name} asks a model on its own machine, and "
+            f"several run. Say which one with {need.port}: "
+            f"{', '.join(model.on(db) for model in models)}.")
+    return {**parameters, need.port: ports.pop()}
 
 
 def find_endpoint(templates: dict[str, JobTemplate], db, instance_id: str, *,

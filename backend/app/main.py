@@ -5751,6 +5751,9 @@ def create_app(
         # Validate NOW so a bad request fails at enqueue, not minutes later
         # on the instance. The dispatcher re-validates before running.
         try:
+            if not req.auto_manage:
+                req.parameters = serving.with_port_to_ask(
+                    template, req.parameters, templates, db, req.target_instance_id)
             parameters = coerce_parameters(template, req.parameters)
         except ParameterError as exc:
             raise HTTPException(422, str(exc))
@@ -6551,6 +6554,19 @@ def create_app(
         if proc.returncode != 0:
             return None
         return localmodels.parse_ollama_list(stdout.decode(errors="replace"))
+
+    @app.get("/models/askable")
+    async def list_askable_models():
+        """The models that a job on the same machine can ask (`needs_model`), for the
+        form of such a job. `running: false`: its server is still in the queue, and
+        without an instance_id nobody has said for which machine. `gives_embeddings`:
+        true for one that is known to answer no questions, else null."""
+        return {"models": [
+            {"model_id": m.model_id, "port": m.port, "task_id": m.task_id,
+             "instance_id": m.instance_id, "running": m.running,
+             "machine": db.machine_name(m.instance_id) if m.instance_id else None,
+             "gives_embeddings": dispatcher.gives_embeddings(m.task_id) or None}
+            for m in serving.askable_models(templates, db)]}
 
     @app.get("/models/local")
     async def list_local_models():

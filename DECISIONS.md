@@ -27441,3 +27441,22 @@ this way, Ctrl-C did nothing in its terminal on this computer. The test suite fo
 ended its programs only after the wait for those that ignore the hangup.
 
 **Not changed:** the jobs and tools that Manifold starts without a terminal. It ends them with SIGTERM and SIGKILL, which nobody starts them ignoring.
+
+## 2026-12-31 - Phase 621: a job is told which model it asks, and not at which port
+
+Writing training data, scoring it and comparing two models each ask a model on the job's own machine, at a port. The templates say 8080. The second model on a
+machine gets another port, and the first keeps 8080 only as long as it runs. In the demo the only model is at 8081: the job asked 8080. On a real machine it
+would have waited five minutes for nobody and failed. The form had the port folded away, and said nothing at all when no model was running.
+
+**Decided:**
+
+- Whoever queues such a job without a port gets the port of the model that runs or waits in the queue (`with_port_to_ask` in serving.py, used by the four places
+  that queue a job). With several models, and none at 8080, the job is refused with their names and ports. A port that was given always counts.
+- The form asks for the model by its name (`components/AskedModel.tsx`, `GET /models/askable`). The job is sent to that model's machine, so the question where it
+  runs falls away. Without a model it says so, and leads to the job that runs one.
+- The first model is proposed once. One that has ended is not replaced by the next: another teacher writes other data.
+
+**Alternatives:** the port chosen when the job starts: its run record says what it was sent with, and that would no longer be true. Refusing the job when no
+model is known: somebody can have started one by hand (Phase 240).
+
+**Not measured:** a real model server on a second port. The demo's jobs always succeed, so only the port they were sent with was looked at.

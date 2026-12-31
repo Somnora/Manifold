@@ -86,6 +86,7 @@ const FIELDS: Record<string, string> = {
   input_name: "File to score",
   input_path: "File to work through",
   instruction: "What to do with each row",
+  judge_base_url: "Address of another judge",
   language: "Language spoken",
   limit: "Only the first so many",
   max_context: "Longest conversation, in tokens",
@@ -106,6 +107,7 @@ const FIELDS: Record<string, string> = {
   steps: "Training steps",
   student_path: "Folder with the trained model",
   task: "What it learns to do (TAO task)",
+  teacher_base_url: "Address of another teacher",
   threshold: "Lowest score to keep",
 };
 const WORDS: Record<string, string> = {

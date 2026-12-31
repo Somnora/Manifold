@@ -43,6 +43,8 @@ export function ParameterForm({
   showsScript,
   onShowScript,
   whenEmpty,
+  decided,
+  front,
   children,
 }: {
   template: Template;
@@ -72,6 +74,10 @@ export function ParameterForm({
   onShowScript: (show: boolean) => void;
   // By a field's name: what helps somebody who has nothing to put into it yet.
   whenEmpty?: Record<string, React.ReactNode>;
+  // Fields that something else on the page answers: sent with these values, not shown.
+  decided?: Record<string, string>;
+  // Optional fields that stand outside the fold.
+  front?: string[];
   // What else is asked before the button: where it runs, and what that costs.
   children?: React.ReactNode;
 }) {
@@ -89,7 +95,8 @@ export function ParameterForm({
   );
   const [others, setOthers] = useState<Along[]>(() => initialFiles?.more ?? []);
 
-  const currentValue = (p: TemplateParameter) => valueOf(p, values);
+  const currentValue = (p: TemplateParameter) => valueOf(p, { ...values, ...decided });
+  const answers = JSON.stringify(decided ?? {});
   const modelParam = template.parameters.find((p) => p.name === modelField(template));
 
   // A preset's other values belong to its model, its parsers above all: with
@@ -133,7 +140,7 @@ export function ParameterForm({
     if (missing) return;
     const payload: Record<string, unknown> = {};
     for (const p of template.parameters) {
-      const raw = valueOf(p, values);
+      const raw = valueOf(p, { ...values, ...JSON.parse(answers) });
       if (raw === "") continue;
       payload[p.name] = raw;
     }
@@ -159,7 +166,7 @@ export function ParameterForm({
       cancelled = true;
       clearTimeout(handler);
     };
-  }, [values, template, missing]);
+  }, [values, answers, template, missing]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -201,7 +208,10 @@ export function ParameterForm({
     .map((p) => p.name)
     .filter((name) => !inFront.includes(name));
   if (!more && comesUp.length > 0) setInFront([...inFront, ...comesUp]);
-  const optional = template.parameters.filter((p) => !p.required && !inFront.includes(p.name));
+  const shown = template.parameters.filter((p) => !(p.name in (decided ?? {})));
+  const optional = shown.filter(
+    (p) => !p.required && !inFront.includes(p.name) && !front?.includes(p.name),
+  );
   const folded = optional.length > FEW ? optional : [];
   const changed = folded.filter(
     (p) => values[p.name] && values[p.name] !== String(p.default ?? ""),
@@ -309,7 +319,7 @@ export function ParameterForm({
        money is spent, and it was unreadable at every real window size. */
     <div className="grid grid-cols-1 gap-6">
       <form onSubmit={handleSubmit} className="space-y-4">
-        {template.parameters.filter((p) => !folded.includes(p)).map(fieldFor)}
+        {shown.filter((p) => !folded.includes(p)).map(fieldFor)}
         {folded.length > 0 && (
           <details
             open={more}

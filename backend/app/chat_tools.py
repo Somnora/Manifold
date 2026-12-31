@@ -205,6 +205,8 @@ class ChatToolExecutor:
             return {"error": f"unknown template '{name}'. Available: "
                              f"{', '.join(sorted(self.templates))}"}
         try:
+            parameters = serving.with_port_to_ask(
+                template, parameters, self.templates, self.db, self.instance_id)
             coerced = coerce_parameters(template, parameters)
         except ParameterError as exc:
             return {"error": str(exc)}
