@@ -8984,10 +8984,8 @@ def create_app(
                                # not the request that woke it.
                                principal=principal)
             if not plan["deployable"]:
-                # The rest does not matter for a model that is not there.
-                refused = plan["model"].get("refused")
                 raise HTTPException(409, "not deployable: "
-                                    + (refused or "; ".join(plan["warnings"])))
+                                    + "; ".join(plan["warnings"]))
             template_name = plan["template"]
             parameters = plan["parameters"]
             hardware = plan["hardware"] or {}

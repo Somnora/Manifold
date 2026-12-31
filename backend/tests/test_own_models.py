@@ -219,6 +219,27 @@ def test_the_plan_knows_the_size_and_goes_where_the_model_is(on_west):
             for r in c["regions_offered"]} == {"us-west-3"}
 
 
+@pytest.mark.parametrize("name", ["other", "other-8b", "other-8b.gguf"])
+def test_of_a_model_that_nobody_could_read_nothing_is_claimed(tmp_path, monkeypatch, name):
+    """Phase 628: "this repo has no GGUF file, the server will not start"."""
+    from tests.test_model_deploy import deploy_client
+
+    async def no_keys(storage, path):
+        raise own_models.NoKeys
+    asked = {"model_id": f"/data/models/{name}", "filesystem": "manifold-data"}
+    with deploy_client(tmp_path) as client:
+        said = client.post("/models/plan", json=asked).json()
+        # With the keys it is seen that it is not there, and nothing else matters.
+        assert said["warnings"] == [
+            f"Lambda's storage shows no models/{name} on manifold-data."]
+        assert not said["deployable"] and not said["choose_machine"]
+        monkeypatch.setattr(own_models, "look", no_keys)
+        said = client.post("/models/plan", json=asked).json()
+    assert own_models.NO_KEYS in said["warnings"] and said["choose_machine"]
+    assert not any("repo" in w and "GGUF" in w for w in said["warnings"])
+    assert "has no GGUF" not in said["weights_basis"]
+
+
 def test_a_deploy_takes_the_filesystem_that_it_is_on(on_west):
     said = on_west.post("/models/deploy", json={
         "model_id": MINE, "purpose": "try it", "auto_launch": True, "provider": "lambda"})

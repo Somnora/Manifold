@@ -505,7 +505,7 @@ def test_a_machine_is_not_launched_on_a_size_guessed_from_a_name():
     assert plan["hardware"]["instance_type"] == "gpu_1x_a10"   # suggested
     assert plan["hardware"]["kind"] == "launch"
     assert plan["deployable"] is False
-    assert any("does not launch a machine on that guess" in w
+    assert any("guessed from the model name" in w
                for w in plan["warnings"])
     # Any name guess, not only a misread one: nothing was read from disk.
     honest = "/data/models/my-qwen3-8b-merged"
@@ -558,6 +558,7 @@ def test_deploy_does_not_auto_launch_on_a_name_guessed_size(tmp_path, monkeypatc
             "max_active_seconds": 3600})
         assert resp.status_code == 409, resp.text
         assert "guessed from the model name" in resp.json()["detail"]
+        assert "not deployable: " in resp.json()["detail"]
         assert counts(client) == before       # nothing launched or queued
         # Naming the machine is the caller's own decision: that launches.
         resp = client.post("/models/deploy", json={

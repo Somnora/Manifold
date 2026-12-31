@@ -1791,7 +1791,7 @@ def _gguf_choice(model: dict, request: PlanRequest
     files = model.get("gguf_files") or []
     warnings: list[str] = []
     if not files:
-        if model.get("is_gguf"):
+        if model.get("is_gguf") and model.get("reachable"):     # else nobody has looked
             warnings.append("this repo has no GGUF file that llama.cpp takes for a "
                             "model, only files that belong beside one: the server "
                             "will not start")
@@ -1849,10 +1849,9 @@ def _weights(model: dict, request: PlanRequest, engine: str
                 + (f" and of the vision part ({vision['size_gb']:g} GB), which "
                    f"llama-server loads with it" if vision else "")), \
                 choice, warnings, False
-        if model.get("is_gguf"):
+        if model.get("is_gguf") and model.get("reachable"):
             return None, "unknown: the repo has no GGUF model", None, warnings, False
-        return None, ("a local GGUF file's size is not readable before "
-                      "the server starts"), None, warnings, False
+        return None, "unknown: this file could not be read", None, warnings, False
     if model.get("weights_gb") is not None:
         return float(model["weights_gb"]), (
             model.get("weights_basis") or "exact"), None, [], False
@@ -2583,11 +2582,9 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         # nothing new.
         deployable = False
         warnings.append(
-            f"not deployable as planned: {best['instance_type']} was "
-            f"picked from a weight size guessed from the model name, and "
-            f"Manifold does not launch a machine on that guess. Choose the "
-            f"machine yourself (instance_type) once the real size is "
-            f"checked, or run it on a machine that is connected already")
+            f"Manifold does not launch {best['instance_type']} on a size that is "
+            f"guessed from the model name. Choose the machine yourself "
+            f"(instance_type over the API), or run it on one that is connected")
     # A person may still name one. The form of the pages let nobody launch one for a
     # model of one's own, whose size only its filesystem can tell (Phase 624).
     choose_machine = (
@@ -2651,8 +2648,8 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                     f"({fit['provider']}), which reports no capacity "
                     f"right now; a capacity watch can wait for it")
             else:
-                warnings.append("no candidate could be judged (see each "
-                                "candidate's basis)")
+                warnings.append("whether it fits could not be judged for any "
+                                "machine (each candidate's basis says why)")
     elif best["verdict"] == "tight":
         warnings.append(f"tight fit on {best['instance_type']}: "
                         f"{best['memory']['basis']}")
@@ -2763,6 +2760,8 @@ def compile_serving_plan(model: dict, request: PlanRequest,
                 "nodes", "pipeline_parallel",
                 "price_per_node_usd_per_hour")})
 
+    if model.get("refused") and model.get("source") == "local":
+        warnings = [model["refused"]]       # it is not there, so nothing else is known
     return {
         "model_id": request.model_id,
         "workload": request.workload,

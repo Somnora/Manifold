@@ -27566,3 +27566,13 @@ Without a machine a trained model comes from Lambda's storage, which needs keys 
 machine none are needed, so there nothing is said.
 
 **Alternatives:** leaving filesystems out of the list without keys: then nobody learns that this way exists.
+
+## 2026-12-31 - Phase 628: nothing is claimed about a file that nobody read
+
+For a GGUF file of one's own the plan said "this repo has no GGUF file, the server will not start". Nobody had looked: without the S3 keys, or on a volume of
+Google, the file cannot be read before a machine runs, and the server starts with it. An agent that reads such a sentence stops.
+
+**Decided:** that sentence needs a list of files that was read (`reachable`). For a model that is not on the named filesystem the plan says only that. The
+sentences beside it, about its family and its size, were guesses from the name of something that does not exist.
+
+**Alternatives:** none worth writing down.

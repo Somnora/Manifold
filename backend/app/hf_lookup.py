@@ -491,15 +491,13 @@ def empty_metadata(model_id: str, source: str, *,
 
 
 def local_metadata(path: str) -> dict:
-    """A model on the instance's filesystem (/data/models/...). Its
-    config.json lives on a disk the backend cannot read before a GPU box
-    is up, so everything stays unknown - and says so."""
+    """A model on a filesystem (/data/models/...) whose files nobody has read
+    (own_models.py does, where it can): everything stays unknown, and says so."""
     meta = empty_metadata(path, "local")
     meta["is_gguf"] = path.lower().endswith(".gguf")
     meta["notes"].append(
-        "a model on the instance's persistent filesystem: its files are "
-        "not readable before the server starts, so size and architecture "
-        "are unknown here")
+        "a model on a filesystem whose files could not be read, so its size "
+        "and architecture are unknown here")
     return meta
 
 
