@@ -1251,6 +1251,7 @@ export type NotificationKind =
   | "instance_ceiling"
   | "budget_threshold"
   | "terminal_reaped"
+  | "undo_cut_short"
   | "setup_incomplete"
   | "bootstrap_failed"
   | "update_available"

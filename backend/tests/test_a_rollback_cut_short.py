@@ -14,6 +14,8 @@ import pytest
 from app.harness import checkpoints as ck
 from app.harness import worktree as worktrees
 from app.harness.runtime import HarnessError
+from app.notifications import NotificationCenter
+from app.preferences import PreferenceStore
 from tests.harness_support import Reply, ScriptedModel, build_runtime, call, wait_run_end
 from tests.test_swarm_private_copies import WHO, Place, _place
 
@@ -48,6 +50,8 @@ async def cut(tmp_path, monkeypatch):
 def started_again(place, tmp_path):
     """The next backend: it finds only what is in the database's file."""
     runtime = build_runtime(tmp_path, ScriptedModel([]))
+    runtime._notifier = NotificationCenter(
+        runtime.db, PreferenceStore(runtime.db), sender=lambda *_: None)
     assert runtime.db is not place.runtime.db
     runtime.recover_after_restart()
     return runtime
@@ -56,6 +60,10 @@ def started_again(place, tmp_path):
 def notes(place, sid) -> list[str]:
     return [row["content"] for row in place.runtime.db._execute(
         "SELECT content FROM harness_inbox WHERE session_id = ? AND kind = 'note'", (sid,))]
+
+
+def bell(place) -> list[dict]:
+    return [n for n in place.runtime.db.list_notifications() if n["kind"] == "undo_cut_short"]
 
 
 async def saved_state(place, sid) -> dict:
@@ -87,8 +95,12 @@ async def test_an_undo_from_the_page(cut, tmp_path, monkeypatch):
     audit = [json.loads(row["detail"]) for row in place.runtime.db.list_audit(limit=50)
              if row["action"] == "harness_rollback"]
     assert audit[0]["reason"] == "interrupted_by_restart" and not audit[0]["ok"]
+    # The person hears it too, from the bell, which every role reads: no folder.
+    (rung,) = bell(place)
+    assert rung["ref"] == place.parent and first["id"] in rung["body"]
+    assert str(tmp_path) not in rung["body"] and "b.txt" not in rung["body"]
     after.recover_after_restart()                       # said once
-    assert len(notes(place, place.parent)) == 1
+    assert len(notes(place, place.parent)) == 1 == len(bell(place))
     view = after.get(place.parent, role="admin")
     assert "under_way" not in view["checkpoints"][-1]
     # The next plain undo goes to the same place again.
@@ -134,6 +146,8 @@ async def test_a_merge_of_a_helpers_work(cut, tmp_path):
     started_again(place, tmp_path).db.close()
     (note,) = notes(place, place.parent)
     assert f"the work of helper {sid} was being merged" in note and "merge it again" in note
+    (rung,) = bell(place)
+    assert sid in rung["body"] and "Merge it again" in rung["body"]
     task.cancel()
 
 

@@ -3127,11 +3127,23 @@ class HarnessRuntime:
                             "safety_checkpoint_id": saved["id"]}
             if what.get("merge"):
                 detail |= {"subagent_id": what["merge"], "parent_session": saved["session_id"]}
+                title = "A helper's work was merged only in part"
+                said = (f"Manifold ended while the work of helper {what['merge']} was being "
+                        f"merged in session {saved['session_id']}. Some of its files may be "
+                        f"there and others not. Merge it again to finish it, or choose the "
+                        f"newest \"Before a helper's work was merged\" under Go back in the "
+                        f"Workbench to undo it.")
                 note = (f"[Manifold ended while the work of helper {what['merge']} was being "
                         f"merged into the workspace by {who}. Some of its files may be there "
                         f"and others not. To finish it, merge it again. {back}]")
             else:
                 detail |= {"session": saved["session_id"], "checkpoint_id": what.get("to")}
+                title = "Going back was cut short"
+                said = (f"Manifold ended while the files of session {saved['session_id']} "
+                        f"went back to an earlier state ({what.get('to')}). Some may be as "
+                        f"they were then and others not. Under Go back in the Workbench, "
+                        f"choose that state again to finish it, or the newest \"Before going "
+                        f"back\" to undo it.")
                 note = (f"[Manifold ended while the workspace was being rolled back to "
                         f"checkpoint {what.get('to')} of session {saved['session_id']} by "
                         f"{who}. Some files may be as they were then and others not. To "
@@ -3147,6 +3159,8 @@ class HarnessRuntime:
             self.db.record_audit(
                 "harness", "harness_subagent_integrate" if what.get("merge")
                 else "harness_rollback", json.dumps(detail, sort_keys=True))
+            # Ids only, no folder and no file name: every role reads the bell.
+            self._notifier.notify("undo_cut_short", title, said, ref=saved["session_id"])
             self.db.end_harness_checkpoint(saved["id"])
 
     # -- which helpers' work the folder holds (phase 134) -----------------------------

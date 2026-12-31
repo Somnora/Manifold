@@ -26611,3 +26611,18 @@ Looking for git refs that have no row: a ref does not say what it was saved for.
 **Why:** Quitting the app was enough. The folder was half as before, the session's model went
 on as if nothing had happened, and the state before it existed only as a git ref that no
 page showed. A safety copy that nobody can find is none.
+
+## 2026-12-30 - Phase 580: the bell says that an undo was cut short
+
+**Decided:** A notification of its own, `undo_cut_short`, beside the note that the session's
+model reads (Phase 579). It names the session and the state, and links to the session. It
+names no folder and no file: every role reads the bell, and a local session is the admin's.
+
+**Alternatives:** Only the note for the model: it is read with the next message, and a person
+who has finished with a session sends none. A line in the session's page alone: somebody has
+to open that session to see it. Using the kind of an Autopilot run's end: whoever switched
+that one off would not hear this.
+
+**Why:** Tried with a real backend that was killed after 11 of 1,500 files were back: the
+next one said so to the model and nowhere else. The folder is the person's, and other
+programs build from it.

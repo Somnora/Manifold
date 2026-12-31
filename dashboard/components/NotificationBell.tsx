@@ -28,6 +28,7 @@ const TONE: Record<NotificationKind, string> = {
   // A shell was ended with whatever was inside it. Amber, not red: it is
   // the grace period doing its job, but it is never good news.
   terminal_reaped: "text-amber-400",
+  undo_cut_short: "text-amber-400",
   setup_incomplete: "text-red-400",
   // The setup script failed. Red, but the box is still there: nothing was
   // destroyed over it.
@@ -53,6 +54,7 @@ const LABEL: Record<NotificationKind, string> = {
   instance_ceiling: "time limit",
   budget_threshold: "budget",
   terminal_reaped: "terminal",
+  undo_cut_short: "files",
   setup_incomplete: "setup",
   bootstrap_failed: "setup script",
   update_available: "update",
@@ -177,6 +179,14 @@ export function NotificationBell() {
                   <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-zinc-500">
                     <WithLinks text={n.body} />
                   </p>
+                )}
+                {n.kind === "undo_cut_short" && n.ref && (
+                  <a
+                    href={`/workbench/?session=${encodeURIComponent(n.ref)}`}
+                    className="mt-1 inline-block text-xs text-teal-400 hover:underline"
+                  >
+                    Open the session
+                  </a>
                 )}
               </div>
             ))}

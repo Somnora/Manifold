@@ -118,6 +118,11 @@ const PINGS: Record<NotificationKind, { about: string; label: string; hint: stri
     label: "A terminal shell is closed after being left detached",
     hint: "Nobody came back to it in time, so Manifold ended it, with whatever ran inside, also an agent session.",
   },
+  undo_cut_short: {
+    about: "Jobs and agents",
+    label: "Undoing an agent's changes is cut short",
+    hint: "Manifold ended in the middle of it, or of merging a helper's work, so the folder may be half as before.",
+  },
   capacity_available: {
     about: "Machines",
     label: "A capacity watch finds its GPU",

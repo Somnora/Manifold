@@ -1024,7 +1024,8 @@ to finish. Quitting the desktop app or killing the backend does not wait:
 a rollback in progress then stops part way. The state before it is a
 checkpoint of the session already, and at its next start Manifold tells every
 session in that folder that some files may have been put back and others not,
-with the checkpoint that finishes it and the one that undoes it.
+with the checkpoint that finishes it and the one that undoes it. The bell says
+it to you, with a link to the session.
 A merge is left to finish, and is waited for, the same way.
 
 When the folder is not a git repository, or is a subfolder of one, there
