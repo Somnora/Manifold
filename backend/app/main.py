@@ -3065,15 +3065,14 @@ def create_app(
         if job is None:
             raise HTTPException(404, f"Unknown template '{template}'.")
         from .estimates import too_small
-        from .model_catalog import ENGINE_OF
         for name, machine in machines.items():
             why = (orchestrator.wrong_processor(job, instance_type=name, provider=provider)
                    or too_small(job, SimpleNamespace(
                        name=name, gpus=machine["specs"]["gpus"], gpu_ram_gb=None,
                        gpu_type=machine["gpu_description"],
                        description=machine["description"]))
-                   or driver_refuses(ENGINE_OF.get(template, ""),
-                                     machine.get("driver_cuda"), machine["description"]))
+                   or driver_refuses(job.image, machine.get("driver_cuda"),
+                                     machine["description"]))
             if why:
                 machine["unsuitable"] = why
         return machines

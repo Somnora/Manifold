@@ -36,8 +36,8 @@ from app.harness import distill_export  # noqa: E402
 from app.hf_lookup import GGUF_DEFAULT_TAGS, GGUF_HELPERS  # noqa: E402
 from app.image_checker import parse_image_ref  # noqa: E402
 from app.model_compiler import (  # noqa: E402
-    _READS_FORM, CUDA_DRIVER, ENGINE_DRIVER, ENGINE_MIN_CAPABILITY, FALLBACK_RECIPE, LLAMACPP_HAS, QUANT_MIN_CAPABILITY, QUANT_NOT_READ,
-    RECIPES, driver_refuses)
+    _READS_FORM, CUDA_DRIVER, ENGINE_MIN_CAPABILITY, FALLBACK_RECIPE, IMAGE_DRIVER, LLAMACPP_HAS, QUANT_MIN_CAPABILITY, QUANT_NOT_READ,
+    RECIPES, starts_with_driver)
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 
@@ -346,7 +346,8 @@ def image_settings(image: str) -> dict[str, str]:
     """The environment that an image sets, read from its registry without a download."""
     host, repo, tag = parse_image_ref(image)
     login = ("https://auth.docker.io/token?service=registry.docker.io&"
-             if host == "registry-1.docker.io" else f"https://{host}/token?")
+             if host == "registry-1.docker.io" else f"https://{host}/"
+             f"{'proxy_auth' if host == 'nvcr.io' else 'token'}?")
     token = json.loads(get(f"{login}scope=repository:{repo}:pull"))["token"]
 
     def ask(what: str) -> dict:
@@ -381,24 +382,24 @@ def starts_with(asks: str, cuda: float, driver: int, brand: str) -> bool:
 
 
 def check_drivers() -> int:
-    """With which GPU drivers the image of each engine starts: what it says itself,
+    """With which GPU drivers the image of each template starts: what it says itself,
     against our table."""
     failed = 0
-    for engine in ENGINE_DRIVER:
-        images = {yaml.safe_load(path.read_text(encoding="utf-8"))["image"]
-                  for path in sorted(TEMPLATES.glob(f"{engine}-*.yaml"))}
-        for image in sorted(images):
-            asks = image_settings(image).get("NVIDIA_REQUIRE_CUDA", "")
-            wrong = [f"{driver} on a {card}" for cuda, driver in CUDA_DRIVER.items()
-                     for brand, card in (("tesla", "A100"), ("geforcertx", "RTX4090"))
-                     if starts_with(asks, cuda, driver, brand)
-                     == bool(driver_refuses(engine, cuda, card))]
-            if wrong or not asks:
-                print(f"FAIL  {image} asks for {asks[:60] or 'nothing we can read'}..., and "
-                      f"ENGINE_DRIVER is wrong for driver {', '.join(wrong) or 'any'}")
-                failed += 1
-            else:
-                print(f"      {image} starts with the GPU drivers that we say")
+    images = {yaml.safe_load(path.read_text(encoding="utf-8"))["image"]
+              for path in TEMPLATES.glob("*.yaml")}
+    for image in sorted(images | {*IMAGE_DRIVER}):
+        asks = image_settings(image).get("NVIDIA_REQUIRE_CUDA", "")
+        wrong = [f"{driver} on a {card}" for cuda, driver in CUDA_DRIVER.items()
+                 for brand, card in (("tesla", "A100"), ("geforcertx", "RTX4090"))
+                 if (not asks or starts_with(asks, cuda, driver, brand))
+                 != starts_with_driver(image, driver, cuda, card)]
+        if wrong or image not in images:
+            print(f"FAIL  {image}: " + (
+                f"IMAGE_DRIVER is wrong for driver {', '.join(wrong)}" if wrong
+                else "no template has this image any more"))
+            failed += 1
+        else:
+            print(f"      {image} starts with the GPU drivers that we say")
     return failed
 
 

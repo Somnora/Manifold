@@ -105,14 +105,24 @@ ENGINE_MIN_CAPABILITY = {"vllm": 75, "sglang": 75}
 # The driver that each CUDA came out with (NVIDIA's table of releases).
 CUDA_DRIVER = {12.2: 535, 12.4: 550, 12.5: 555, 12.6: 560, 12.7: 565, 12.8: 570,
                12.9: 575, 13.0: 580, 13.1: 590, 13.2: 595, 13.3: 610, 13.4: 615}
-# What an engine's image asks of the GPU driver (NVIDIA_REQUIRE_CUDA in it): the
-# CUDA of the driver, and the older drivers that it starts with as well, on cards for
-# data centres and workstations. With any other one Docker does not start it:
-# "unsatisfied condition: cuda>=13.2", after the download (Phase 606).
-ENGINE_DRIVER = {
-    "vllm": (13.2, (535, 570, 580, 590)),
-    "sglang": (13.4, (535, 570, 580, 590, 595, 610)),
-    "llamacpp": (12.8, (535, 550, 560, 565)),
+# What the images of our templates ask of the GPU driver (NVIDIA_REQUIRE_CUDA in them):
+# the CUDA of the driver, and the older drivers that they start with as well, on cards
+# for data centres and workstations. With any other one Docker does not start them:
+# "unsatisfied condition: cuda>=13.2", after the download (Phase 606). An image that is
+# not here starts with every driver above, or nobody has looked.
+ENGINE_IMAGE = {"vllm": "vllm/vllm-openai:latest", "sglang": "lmsysorg/sglang:latest",
+                "llamacpp": "ghcr.io/ggml-org/llama.cpp:server-cuda"}
+_CUDA_12_8 = (12.8, (535, 550, 560, 565))
+_CUDA_13_0 = (13.0, (535, 550, 565, 570, 575))
+_CUDA_13_2 = (13.2, (535, 570, 580, 590))
+IMAGE_DRIVER = {
+    ENGINE_IMAGE["vllm"]: _CUDA_13_2,
+    "vllm/vllm-openai:v0.36.0": _CUDA_13_2,
+    ENGINE_IMAGE["sglang"]: (13.4, (535, 570, 580, 590, 595, 610)),
+    ENGINE_IMAGE["llamacpp"]: _CUDA_12_8,
+    "axolotlai/axolotl:main-latest": _CUDA_13_0,
+    "axolotlai/axolotl:main-py3.12-cu128-2.10.0": _CUDA_12_8,
+    "huggingface/lerobot-gpu:latest": _CUDA_13_0,
 }
 _GEFORCE = re.compile(r"\b[RG]TX ?\d0[5-9]0\b", re.I)
 
@@ -1906,18 +1916,23 @@ def _engine_block(engine: str, arch: str | None) -> str:
             f"{has / 10:.1f}): its image has code for {needs / 10:.1f} and newer")
 
 
-def driver_refuses(engine: str, cuda: float | None, *gpu: str | None) -> str:
-    """Why the engine's image would not start with the GPU driver of a machine whose
-    system image is one for `cuda`, or "" when it does or nobody knows. `gpu`: the
-    names of its card."""
-    needs, older = ENGINE_DRIVER.get(engine, (0, ()))
+def starts_with_driver(image: str, driver: int, cuda: float, *gpu: str | None) -> bool:
+    """Whether Docker starts the image with this GPU driver, which is one for `cuda`.
+    True as well when nobody has looked. `gpu`: the names of the card."""
+    needs, older = IMAGE_DRIVER.get(image, (0, ()))
+    return cuda >= needs or (
+        driver in older and not any(_GEFORCE.search(name) for name in gpu if name))
+
+
+def driver_refuses(image: str, cuda: float | None, *gpu: str | None) -> str:
+    """Why the image would not start with the GPU driver of a machine that is not
+    there yet, whose system image is one for `cuda`. "" when it does or nobody knows."""
     driver = CUDA_DRIVER.get(cuda)
-    geforce = any(_GEFORCE.search(name) for name in gpu if name)
-    if driver is None or cuda >= needs or (driver in older and not geforce):
+    if driver is None or starts_with_driver(image, driver, cuda, *gpu):
         return ""
     return (f"its system image is one for CUDA {cuda}, so its GPU driver should be "
-            f"{driver}, and {engine}'s image does not start with that one"
-            + (" on a GeForce card" if driver in older else ""))
+            f"{driver}, and the image {image} does not start with that one"
+            + (" on a GeForce card" if starts_with_driver(image, driver, cuda) else ""))
 
 
 def _busy_without_telemetry(mem: dict) -> dict:
@@ -2054,7 +2069,8 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
     if quant_note:
         notes.append(quant_note)
     quant_block = (quant_block or _engine_block(engine, arch) or driver_refuses(
-        engine, option.driver_cuda, option.description, option.instance_type))
+        ENGINE_IMAGE[engine], option.driver_cuda, option.description,
+        option.instance_type))
     if engine == "llamacpp":
         tp, tp_basis = (gpus or 1), (
             "llama.cpp splits layers across every GPU on the box")

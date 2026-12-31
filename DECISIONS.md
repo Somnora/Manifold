@@ -27203,3 +27203,27 @@ with driver 550, and not with 560.
 
 **Not measured:** no Shadeform machine was started. That an image named for CUDA 12.4 has driver 550 is how NVIDIA pairs them, Shadeform does
 not document it, so the reason says "should be".
+
+## 2026-12-31 - Phase 607: a job is not sent to a machine whose GPU driver its image refuses
+
+Phase 606 looks at a machine before it is rented, by the name of its system image, and only for the model servers. A job that was sent to a
+running machine still downloaded its image first, many gigabytes of paid time, and then heard from Docker that the driver was too old. A
+job for any machine had failed then as well, beside another machine that could have run it. The images of Axolotl and LeRobot refuse drivers
+too (560, and on a GeForce card every one before 580).
+
+**Decided:**
+- The first job on a machine asks `nvidia-smi -q` whether the GPU is ready. The driver, its CUDA and the card stand in the same answer, so
+  the dispatcher reads them there (`gpu_driver`), on every cloud and without another question.
+- A job for any machine goes back into the queue, is passed by others and starts on a machine that suits it. It says why it waits. A job
+  for that one machine ends at once with the reason, since waiting would not help it.
+- The table is by image now (`IMAGE_DRIVER`, before `ENGINE_DRIVER`), so it counts for every template with that image, also a person's own.
+  The form's list of machines uses it for the trainings as well. The weekly check compares it with the images of all bundled templates.
+
+**Alternatives:** reading the image's own rule from its registry before each job: right for every image, but one more thing that can be slow
+or gone at a start, for a rule that changes a few times a year. Refusing it when the job is queued: nobody knows the driver before the first
+job has run there.
+
+**Not changed:** what nobody knows refuses nothing: another image, a machine that does not say its driver, the first job after Manifold was
+opened again until it has asked. An image that asks for more than our table says is still explained by the job's error (Phase 606).
+
+**Not measured:** no machine with such a driver was started. That Docker refuses these is what the images' own rule says.

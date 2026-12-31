@@ -52,7 +52,7 @@ from .job_errors import LOOK_AT, what_the_log_says
 from .job_files import JobFiles, earlier_name, sha256_of_the_first
 from .job_results import JobResults
 from .model_compiler import (cannot_load, has_to_start_with, least_on_gpu_gb,
-                             longest_text, too_much_context)
+                             longest_text, starts_with_driver, too_much_context)
 from . import own_machine
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected, launch_progress,
                            Orchestrator, TerminationBlocked, TerminationRefused,
@@ -349,6 +349,18 @@ async def agent_readiness_probe(client, port: int, model_info: dict | None,
             out["probe_error"] = ("the model answered in text instead of "
                                   "calling the tool")
     return out
+
+
+def gpu_driver(output: str) -> tuple[int, float, str] | None:
+    """(570, 12.8, "NVIDIA A10") from `nvidia-smi -q`: the driver, its CUDA and the
+    card. None when it does not say all of them."""
+    said = [re.search(rf"^\s*{name}\s*: (\S.*)", output, re.M) for name in (
+        "Driver Version", r"CUDA (?:\w+ )?Version", "Product Name")]
+    try:
+        driver, cuda, card = (found[1].strip() for found in said)
+        return int(driver.split(".")[0]), float(cuda), card
+    except (TypeError, ValueError):
+        return None
 
 
 def gpu_readiness(exit_code: int, output: str) -> tuple[bool, str]:
@@ -1442,6 +1454,8 @@ class Dispatcher:
         # backend restart re-probes once, which costs seconds and re-covers
         # any instance that was mid-boot during the restart.
         self._gpu_ready: set[str] = set()
+        # The GPU driver of each, as that preflight read it (gpu_driver).
+        self._drivers: dict[str, tuple[int, float, str]] = {}
         # Task ids the user asked to stop: their completion is labeled
         # "cancelled by user" instead of a raw container exit code.
         self._cancel_requested: set[str] = set()
@@ -3291,7 +3305,8 @@ class Dispatcher:
             wrong = (self.orchestrator.wrong_processor(template, instance_id=iid)
                      or self.orchestrator.too_few_gpus(
                          template, task.get("parameters") or {}, iid))
-            if wrong:
+            if wrong := wrong or (None if self._has_its_machine(task)
+                                  else self._wrong_driver(iid, template)):
                 return wrong
             if not server:
                 if iid in busy_batch:
@@ -4048,8 +4063,24 @@ class Dispatcher:
         return (self._clock() - since >= MOUNT_WAIT_SECONDS
                 and self.awake.long_enough(MOUNT_WAIT_SECONDS))
 
+    @staticmethod
+    def _has_its_machine(task: dict) -> bool:
+        """Whether this job runs on one machine and on no other."""
+        return bool(task.get("target_instance_id") or task.get("target_launch_id")
+                    or task.get("auto_manage") or task.get("group_id"))
+
+    def _wrong_driver(self, instance_id: str, template: JobTemplate | None) -> str | None:
+        """Why Docker would not start the template's image there, once it had been
+        downloaded: the GPU driver of the machine (Phase 607). None while nobody
+        has read which one it has."""
+        driver = self._drivers.get(instance_id)
+        if not (template and driver) or starts_with_driver(template.image, *driver):
+            return None
+        return (f"{self.db.machine_name(instance_id)} has GPU driver {driver[0]}, and the "
+                f"image {template.image} does not start with that one")
+
     def _put_back(self, task_id: str, instance_id: str,
-                  conn: ManagedConnection, why: Exception) -> None:
+                  conn: ManagedConnection, why: Exception | str) -> None:
         """A job that was marked running and never sent goes back into the
         queue, where it can be cancelled, and is started when its machine
         answers again. It used to fail, and the jobs behind it were skipped."""
@@ -4295,8 +4326,13 @@ class Dispatcher:
         # initializable (fabric manager on SXM boxes), instead of burning
         # billed minutes on a container that dies with "No CUDA GPUs".
         await self._ensure_gpu_ready(conn, instance_id, task_id)
+        wrong = self._wrong_driver(instance_id, template)
+        if wrong and not self._has_its_machine(task):
+            self._put_back(task_id, instance_id, conn, wrong)   # for another machine
+            return
         try:
-            missing = (await self._bring_files(conn, task, instance_id, filesystem)
+            missing = (wrong and f"The job did not run: {wrong}. Run it on another machine."
+                       or await self._bring_files(conn, task, instance_id, filesystem)
                        or await self._what_is_missing(
                            conn, task_id, template, parameters, filesystem))
         except NothingSent as exc:
@@ -4593,6 +4629,8 @@ class Dispatcher:
         while True:
             try:
                 exit_code, stdout, _ = await conn.run(GPU_PROBE_COMMAND)
+                if driver := gpu_driver(stdout):
+                    self._drivers[instance_id] = driver
             except Exception as exc:
                 # A dead/flaky connection here will fail the job properly at
                 # dispatch; don't let the preflight be the thing that blocks.

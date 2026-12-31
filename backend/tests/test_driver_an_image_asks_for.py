@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.hf_lookup import FixtureInspector
 from app.job_errors import what_the_log_says
 from app.main import create_app
-from app.model_compiler import (HardwareOption, PlanRequest, compile_serving_plan,
+from app.model_compiler import (ENGINE_IMAGE, HardwareOption, PlanRequest, compile_serving_plan,
                                 driver_refuses)
 from app.providers.shadeform_provider import choose_os
 from tests.conftest import make_settings
@@ -42,9 +42,10 @@ Run 'docker run --help' for more information"""
 ])
 def test_what_the_images_for_cuda_13_start_with(cuda, card, runs):
     for engine in ("vllm", "sglang"):
-        assert bool(driver_refuses(engine, cuda, None, card)) is not runs
-    assert driver_refuses("llamacpp", cuda, card) == ""       # its image is for CUDA 12
-    assert driver_refuses("", cuda, card) == ""               # a job without an engine
+        assert bool(driver_refuses(ENGINE_IMAGE[engine], cuda, None, card)) is not runs
+    # The one of llama.cpp is for CUDA 12, and nobody has looked at the other.
+    for image in (ENGINE_IMAGE["llamacpp"], "somebody/image:1"):
+        assert driver_refuses(image, cuda, card) == ""
 
 
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
@@ -63,7 +64,7 @@ async def test_the_plan_says_why_and_takes_the_next_machine(engine):
     [old] = [c for c in plan["candidates"] if c["instance_type"] == "old"]
     assert old["blocked"] == (
         f"its system image is one for CUDA 12.4, so its GPU driver should be 550, and "
-        f"{engine}'s image does not start with that one")
+        f"the image {ENGINE_IMAGE[engine]} does not start with that one")
 
 
 def test_the_newest_cuda_comes_before_the_newest_ubuntu():
@@ -81,6 +82,7 @@ def test_the_list_of_machines_says_it_beside_the_machine(tmp_path):
                     if "does not start with" in machine.get("unsuitable", "")}
         assert refused("vllm-serve") == refused("sglang-serve") == {12.4}
         assert refused("llamacpp-serve") == refused("whisper-batch") == set()
+        assert refused("axolotl-finetune") == set()     # driver 550 is one that it names
         # Lambda does not say it, and then there is no such field.
         assert not any("driver_cuda" in machine
                        for machine in client.get("/instance-types").json().values())
