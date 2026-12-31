@@ -27,6 +27,44 @@ def test_every_bundled_job_has_a_goal_and_a_title():
     assert len({json.loads(t) for t in titles}) == len(listed)
 
 
+def _next() -> dict:
+    source = (REPO / "dashboard/lib/nextJobs.ts").read_text(encoding="utf-8")
+    return json.loads(source.split("NextStep[] }> = ")[1].split("\n};\n")[0] + "}")
+
+
+def test_the_button_for_the_next_job_fills_in_fields_that_it_has():
+    """Phase 619: the card of a finished job leads to the next one."""
+    fields = {t["name"]: {p["name"] for p in t.get("parameters") or []} for t in _templates()}
+    for job, after in _next().items():
+        assert after["named"] in fields[job], job
+        for step in after["steps"]:
+            assert step.get("job") or step.get("pulls"), step
+            assert set(step.get("fills") or {}) <= fields.get(step.get("job"), set()), step
+
+
+def test_the_next_job_is_given_the_name_that_the_last_one_wrote():
+    """Such a name is written once more in the page: a job that is changed to write
+    something else has to fail here, not on a machine that costs money."""
+    wrote = {
+        "llm-synthesize": 'f"/data/synthesized/{out_name}.jsonl"',
+        "llm-judge": 'f"/data/synthesized/kept-{stem}.jsonl"',
+        "axolotl-finetune": 'out = os.path.normpath("/data/output/" + sys.argv[2])',
+        "lora-merge": 'out = "/data/models/" + sys.argv[2]',
+        "gguf-quantize": 'final="/data/models/$out.gguf"',
+    }
+    after = _next()
+    assert set(after) == set(wrote)
+    missing = [job for job, line in wrote.items()
+               if line not in (REPO / f"templates/{job}.yaml").read_text(encoding="utf-8")]
+    assert missing == []
+    given = {job: [v for step in steps["steps"] for v in (
+        *(step.get("fills") or {}).values(), step.get("trainsOn"), step.get("pulls")) if v]
+        for job, steps in after.items()}
+    assert given["llm-synthesize"] == ["{}.jsonl", "{}.jsonl"]
+    assert given["llm-judge"] == ["kept-{}.jsonl"]
+    assert given["gguf-quantize"] == ["{}.gguf", "/data/models/{}.gguf", "{}"]
+
+
 def test_every_title_of_a_field_is_for_one_that_a_job_has():
     fields = {p["name"] for t in _templates() for p in t.get("parameters") or []}
     titled = _names("FIELDS")

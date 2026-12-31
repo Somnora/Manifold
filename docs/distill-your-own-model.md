@@ -464,6 +464,12 @@ No Ollama? The file is still yours. Manifold tells you where it is and the
 exact `ollama create` command; LM Studio can also open the .gguf directly
 from that folder.
 
+## From one job to the next
+
+The card of a job that has succeeded says **What next** on the Jobs page. The button there opens the form of
+the following job with the name of the file or folder that this one wrote. Look it over, choose where it
+runs, and queue it.
+
 ## Chaining it up front
 
 The four batch jobs chain with "Run after" (`depends_on`), so you can

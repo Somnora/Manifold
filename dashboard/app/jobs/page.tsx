@@ -43,6 +43,7 @@ import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 import { forget, keepFiles, type Along, type Picked } from "@/lib/jobFiles";
+import { nextSteps, type NextStep } from "@/lib/nextJobs";
 import {
   chosenFor,
   fieldTitle,
@@ -109,6 +110,11 @@ export default function JobsPage() {
   // The panel in which a model writes a training config.
   const [drafting, setDrafting] = useState(false);
   const draftRef = useRef<HTMLDivElement>(null);
+  // What a job that has succeeded left for the next one: a training file or a model for
+  // the panels below the form, and the filesystem it is on. `at`: which click it was.
+  const [trainsOn, setTrainsOn] = useState({ file: "", at: 0 });
+  const [pulls, setPulls] = useState({ file: "", at: 0 });
+  const [filesOn, setFilesOn] = useState("");
   const [showGraph, setShowGraph] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -233,7 +239,32 @@ export default function JobsPage() {
     setSelected(name);
     setSeed(null);
     setTraining(null);
+    setFilesOn("");
   }
+  function goOn(step: NextStep, filesystem: string) {
+    const at = Date.now();
+    if (step.pulls) setPulls({ file: step.pulls, at });
+    if (!step.job) return;
+    setSelected(step.job);
+    setSeed(null);
+    setTraining({ values: step.fills ?? {}, files: { fields: {}, more: [] }, at });
+    // A new GPU for it is looked for anew, where these files are.
+    setFilesOn(filesystem);
+    setAuto((before) => ({ ...before, region: "", filesystem: "" }));
+    if (step.trainsOn) {
+      setTrainsOn({ file: step.trainsOn, at });
+      setDrafting(true);
+    } else formRef.current?.scrollIntoView({ behavior: "smooth" });
+  }
+  const cardOf = (t: Task) => {
+    const template = templates.find((one) => one.name === t.template);
+    return {
+      task: t,
+      template,
+      next: nextSteps(t, template, connected.some((i) => i.id === t.instance_id)),
+      onNext: goOn,
+    };
+  };
   const fillIn = (p: ModelPreset) =>
     setSeed((s) => ({
       model_id: p.model_id,
@@ -663,6 +694,7 @@ export default function JobsPage() {
                 <AutoManageControls
                   value={auto}
                   template={selected}
+                  filesOn={filesOn}
                   isServer={serverTemplates.has(selected)}
                   deploy={deploy}
                   onChange={setAuto}
@@ -837,6 +869,8 @@ export default function JobsPage() {
         <div className="space-y-3">
           <div ref={draftRef}>
             <DistillConfigPanel
+              key={trainsOn.at}
+              trainsOn={trainsOn.file}
               open={drafting}
               onOpen={setDrafting}
               connected={connected}
@@ -849,6 +883,8 @@ export default function JobsPage() {
             />
           </div>
           <OwnItLocallyPanel
+            key={pulls.at}
+            pulls={pulls.file}
             instances={instances}
             onStarted={() => router.push("/models")}
           />
@@ -888,8 +924,7 @@ export default function JobsPage() {
             {active.map((t) => (
               <TaskCard
                 key={t.id}
-                task={t}
-                template={templates.find((one) => one.name === t.template)}
+                {...cardOf(t)}
                 servesApi={apiServerTemplates.has(t.template)}
                 onRemove={removeTask}
                 onCancel={cancelTask}
@@ -925,8 +960,7 @@ export default function JobsPage() {
             {history.map((t) => (
               <TaskCard
                 key={t.id}
-                task={t}
-                template={templates.find((one) => one.name === t.template)}
+                {...cardOf(t)}
                 servesApi={apiServerTemplates.has(t.template)}
                 onRemove={removeTask}
                 onCancel={cancelTask}
@@ -1169,6 +1203,8 @@ const CANCELLABLE = ["queued", "waiting", "launching", "ready"];
 function TaskCard({
   task,
   template,
+  next,
+  onNext,
   servesApi,
   onRemove,
   onCancel,
@@ -1177,6 +1213,9 @@ function TaskCard({
   task: Task;
   // Undefined: it is not loaded yet, or somebody deleted it.
   template: Template | undefined;
+  // What can be done with what it wrote.
+  next: NextStep[];
+  onNext: (step: NextStep, filesystem: string) => void;
   // This job's template is a server that publishes a model API.
   servesApi: boolean;
   onRemove: (id: string) => void;
@@ -1466,6 +1505,21 @@ function TaskCard({
             .
           </p>
         ))}
+      {next.length > 0 && (
+        <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+          <span>What next:</span>
+          {next.map((step) => (
+            <button
+              key={step.label}
+              type="button"
+              onClick={() => onNext(step, wroteTo(task.output_paths)[0]?.filesystem ?? "")}
+              className="rounded border border-zinc-300 px-2 py-0.5 text-zinc-700 hover:bg-zinc-100"
+            >
+              {step.label}
+            </button>
+          ))}
+        </p>
+      )}
       {task.results && <ResultsLine results={task.results} status={task.status} />}
 
       {showLogs && (

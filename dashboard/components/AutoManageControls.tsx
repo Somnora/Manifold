@@ -73,6 +73,7 @@ export type AutoManageState = {
 export function AutoManageControls({
   value,
   template,
+  filesOn = "",
   isServer,
   deploy,
   onChange,
@@ -80,6 +81,8 @@ export function AutoManageControls({
   value: AutoManageState;
   // The chosen job: not every machine is large enough for it.
   template: string;
+  // The filesystem with the files of the job before, when this one goes on from it.
+  filesOn?: string;
   // The chosen job runs until it is stopped. The backend refuses one here:
   // its machine would never be given back. Said before it is sent.
   isServer: boolean;
@@ -170,17 +173,19 @@ export function AutoManageControls({
       chosen && !chosen.unsuitable ? value.gpu_type : cheapestGpu(types);
     const avail = launchRegions(types[gpu_type]);
     const priced = types[gpu_type]?.price_basis_region;
+    const before = filesystems.find((f) => f.usable && f.name === filesOn);
     const region =
       avail.length === 0 || avail.includes(value.region)
         ? value.region
-        : (avail.find((r) => fsRegions.has(r)) ??
+        : (avail.find((r) => r === before?.region) ??
+          avail.find((r) => fsRegions.has(r)) ??
           regions.find((r) => r.usual && avail.includes(r.code))?.code ??
           avail.find((r) => regionOfZone(r) === priced) ??
           avail[0]);
     const usable = filesystems.filter((f) => f.region === region && f.usable);
     const filesystem = usable.some((f) => f.name === value.filesystem)
       ? value.filesystem
-      : (usable[0]?.name ?? "");
+      : ((usable.find((f) => f.name === filesOn) ?? usable[0])?.name ?? "");
     const next = { enabled: true, provider: cloud, gpu_type, region, filesystem };
     if (
       cloud !== value.provider ||
@@ -189,7 +194,7 @@ export function AutoManageControls({
       filesystem !== value.filesystem
     )
       onChange(next);
-  }, [value, cloud, offered, places, types, regions, filesystems, fsRegions, onChange]);
+  }, [value, cloud, offered, places, types, regions, filesystems, fsRegions, filesOn, onChange]);
 
   const field =
     "w-full min-w-0 max-w-full rounded border border-zinc-300 bg-white px-2 py-1 text-xs";
@@ -207,7 +212,9 @@ export function AutoManageControls({
         ? `No ${storage} in this ${place}. Pick a ${place} where you have one.`
         : noFs
           ? `You have no ${storage} there yet. Make one on the Storage page: the job's files have to be somewhere when its machine is gone.`
-          : "";
+          : filesOn && value.filesystem && value.filesystem !== filesOn
+            ? `The job before wrote its files to ${filesOn}. A machine only sees the ${storage} that is chosen here.`
+            : "";
 
   return (
     <fieldset className="rounded border border-sky-200 bg-sky-50/60 p-3">

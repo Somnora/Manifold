@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { api, ApiError, type Instance, type LocalModel } from "@/lib/api";
+import { useIntoView } from "@/lib/useIntoView";
 import { usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
 import { MachineSelect, useMachine } from "@/components/MachineSelect";
@@ -17,14 +18,17 @@ import { formatBytes } from "@/lib/format";
 export function OwnItLocallyPanel({
   instances,
   onModelsPage = false,
+  pulls = "",
   onStarted,
 }: {
   instances: Instance[] | null;
   // There it starts open, with the download from Hugging Face above it.
   onModelsPage?: boolean;
+  // A model on a machine that somebody wants here: open, with its name filled in.
+  pulls?: string;
   onStarted: () => void;
 }) {
-  const [open, setOpen] = useState(onModelsPage);
+  const [open, setOpen] = useState(onModelsPage || pulls !== "");
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
       <div className="flex items-center justify-between gap-3">
@@ -59,6 +63,7 @@ export function OwnItLocallyPanel({
         <Library
           instances={instances}
           onModelsPage={onModelsPage}
+          pulls={pulls}
           onStarted={onStarted}
         />
       )}
@@ -69,10 +74,12 @@ export function OwnItLocallyPanel({
 function Library({
   instances,
   onModelsPage,
+  pulls,
   onStarted,
 }: {
   instances: Instance[] | null;
   onModelsPage: boolean;
+  pulls: string;
   onStarted: () => void;
 }) {
   const {
@@ -84,7 +91,8 @@ function Library({
   } = usePolling(() => api.localModels(), 5000);
   const { data: runners } = usePolling(() => api.localRunners(), 5000);
   const [toRun, setToRun] = useState<string | null>(null);
-  const [pullName, setPullName] = useState("");
+  const [pullName, setPullName] = useState(pulls);
+  const all = useIntoView<HTMLDivElement>(pulls !== "", library !== null);
   const machine = useMachine(instances);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -149,7 +157,7 @@ function Library({
     "shrink-0 rounded border border-zinc-300 px-2 py-0.5 text-[11px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-50";
 
   return (
-    <div className="mt-3 space-y-3">
+    <div ref={all} className="mt-3 space-y-3">
       <PollErrorBanner
         error={libraryError}
         stale={stale}

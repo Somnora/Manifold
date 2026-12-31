@@ -27410,3 +27410,24 @@ does not know yet.
 
 **Alternatives:** the panel inside the form: it has fields of its own, a model to choose and a text to read, and would push the rest of the form away. The
 panel above the form: most jobs do not need it.
+
+## 2026-12-31 - Phase 619: a finished job leads to the next one
+
+From training data to a model on one's own computer it takes up to six jobs. After each of them somebody had to know which one comes next, find it among 22,
+and type the name of the file or folder that the last one had written: `kept-mails.jsonl`, `mails-lora`, `/data/models/mails-8b`.
+
+**Decided:**
+- The card of a job that has succeeded says **What next:** with a button for each way on. It opens the form of that job with those names in it. Nothing is
+  queued by it: where the job runs, and what that costs, is still read and confirmed in the form.
+- Two of the buttons open a panel instead: the one in which a model writes the training config, with the training file in it, and the one that brings a model
+  to this computer. The second needs the machine that the job ran on, so it stands there only while that machine is connected.
+- The list is in `dashboard/lib/nextJobs.ts`. These jobs always write under the name that they were given and move an earlier result aside (Phase 281), so the
+  name is known without a look at the filesystem. A test compares the list with the templates.
+- A new GPU for the next job is looked for where the filesystem of the last one is. With another filesystem the form says what that means: the job would
+  end with "no such file" after its machine had started and cost money.
+- Jobs from templates that somebody wrote get no button, also not a changed copy of ours: it may write something else.
+
+**Alternatives:** a key in the templates that names the next job: agents have the recipes of the playbook for this, and nobody else would read it. One button
+that queues all six jobs: a person looks at the training data and at the config in between, and `depends_on` chains the rest already.
+
+**Not changed:** `llm-eval` still asks for the file with the held-back questions. Which one belongs to a model is not written down anywhere.

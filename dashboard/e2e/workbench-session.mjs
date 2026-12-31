@@ -86,6 +86,7 @@ await check({ files, models: [MODEL], answer, docker }, async (place) => {
     if (r.url().includes("/events?stream=true")) streams.push(new URL(r.url()));
   });
   await page.addInitScript(() => {
+    if (location.protocol === "about:") return;   // where visit() begins: nothing can be stored there
     const real = window.fetch;
     window.breakStream = () => {};
     let limit = sessionStorage.getItem("ended") ? "" : "&max_seconds=3";

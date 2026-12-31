@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import {
   api,
@@ -10,6 +10,7 @@ import {
 } from "@/lib/api";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { uploadFile } from "@/lib/uploads";
+import { useIntoView } from "@/lib/useIntoView";
 import { BringAlong } from "@/components/BringAlong";
 import { GuideLink } from "@/components/GuideLink";
 import type { Along, Picked } from "@/lib/jobFiles";
@@ -25,12 +26,15 @@ import type { Along, Picked } from "@/lib/jobFiles";
 export function DistillConfigPanel({
   open,
   onOpen,
+  trainsOn = "",
   connected,
   onTrain,
 }: {
   // Kept by the page: the form of the training job opens it as well.
   open: boolean;
   onOpen: (open: boolean) => void;
+  // The training file that stands in it from the start.
+  trainsOn?: string;
   connected: Instance[];
   // Puts the config into the form of the training job.
   onTrain: (
@@ -40,7 +44,7 @@ export function DistillConfigPanel({
 }) {
   const [picked, setPicked] = useState<{ ref: string; label: string } | null>(null);
   const [spec, setSpec] = useState("");
-  const [dataset, setDataset] = useState("");
+  const [dataset, setDataset] = useState(trainsOn);
   const [data, setData] = useState<Picked>();
   const [student, setStudent] = useState("");
   const [result, setResult] = useState<DistillConfig | null>(null);
@@ -73,11 +77,7 @@ export function DistillConfigPanel({
   const offer = brains && presets ? { brains, presets } : null;
   const offerError = brainsError || presetsError;
   // It opens below the edge of the window, and grows when the models are there.
-  const section = useRef<HTMLElement>(null);
-  const loaded = offer !== null;
-  useEffect(() => {
-    if (open) section.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [open, loaded]);
+  const section = useIntoView<HTMLElement>(open, offer !== null);
   // The first is proposed, and stays (Phase 515): the next can be a paid API.
   if (!picked && offer?.brains[0]) setPicked(offer.brains[0]);
   const brain = picked?.ref ?? "";

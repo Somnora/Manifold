@@ -568,14 +568,69 @@ const install = async (status) => {
   ok(await page.getByText("Training config file: distill-kept-tags.yaml").waitFor().then(() => true, () => false),
      "its card says in words what was chosen");
   // The model that wrote the draft takes all of that GPU, so the job waits for it.
-  const served = (await call("/tasks")).tasks.filter((t) => t.template === "vllm-serve" && t.status === "running");
-  for (const { id } of served) await call(`/tasks/${id}/cancel`, {});
+  const servers = (await call("/tasks")).tasks.filter((t) => t.template === "vllm-serve" && t.status === "running");
+  for (const { id } of servers) await call(`/tasks/${id}/cancel`, {});
   // On the card of this job: others may have run before.
   const left = page.locator("div.rounded-lg", { has: page.getByText("Training config file: distill-kept-tags.yaml") })
     .last().getByText(/^Its files are on /);
   await left.waitFor({ timeout: 60000 }).catch(() => {});
   const where = await left.count() ? await left.innerText() : "nothing";
   ok(/, in outputs\.$/.test(where), `and where its files are, without the folder for downloads (${where})`);
+
+  // What comes after a job: its card fills in the form of the next one. Three more that
+  // have succeeded are made up, on a second filesystem in another region.
+  const field = (name) => page.locator(`[name="${name}"]`);
+  const next = async (id, label, ...fields) => {
+    await page.locator("div.rounded-lg", { has: page.getByText(id, { exact: true }) }).last()
+      .getByRole("button", { name: label, exact: true }).click();
+    await field(fields[0]).waitFor();
+    return String([await page.getByLabel("Template", { exact: true }).inputValue(),
+      ...await Promise.all(fields.map((name) => field(name).inputValue()))]);
+  };
+  const joined = await next(job.id, "Join it with its model", "adapter_dir", "output_name");
+  ok(joined === "lora-merge,kept-tags-lora,kept-tags-lora-merged",
+     `a finished training leads to the job that joins it with its model (${joined})`);
+
+  const made = (id, template, parameters) => ({ ...job, id, template, parameters, status: "succeeded",
+    auto_manage: false, lifecycle: null, depends_on: [], deps: [], files: undefined, results: undefined,
+    instance_id: box.id, output_paths: ["/lambda/nfs/second-data/models"] });
+  await page.route((url) => url.pathname === "/tasks", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const { tasks } = await (await route.fetch()).json();
+    return route.fulfill({ json: { tasks: [...tasks,
+      made("made-judge", "llm-judge", { input_name: "mails.jsonl", criteria: "short" }),
+      made("made-merge", "lora-merge", { adapter_dir: "mails-lora", output_name: "mails-8b" }),
+      made("made-small", "gguf-quantize", { model_dir: "mails-8b", output_name: "mails-8b" })] } });
+  });
+  await page.route((url) => url.pathname === "/filesystems", async (route) => {
+    const said = await (await route.fetch()).json();
+    said.filesystems.push({ ...said.filesystems[0], id: "second", name: "second-data", region: "us-west-2" });
+    return route.fulfill({ json: said });
+  });
+  await visit(page, `${BASE}/jobs`, "/templates");
+  const small = await next("made-merge", "Make a small copy (GGUF)", "model_dir", "output_name");
+  ok(small === "gguf-quantize,mails-8b,mails-8b", `a joined model to the one that makes it small (${small})`);
+  await page.getByText("On a new GPU, only for this job", { exact: true }).click();
+  const place = page.locator("fieldset", { hasText: "Where it runs" }).locator("select");
+  ok(await until(async () => await place.count() === 4 && await place.nth(3).inputValue() !== "")
+       && await place.nth(3).inputValue() === "second-data",
+     `and its new machine gets the filesystem that the model is on (${await place.nth(3).inputValue()})`);
+  await place.nth(2).selectOption("us-east-1");
+  ok(await page.getByText("The job before wrote its files to second-data.").waitFor().then(() => true, () => false),
+     "another one is possible, and it says what that means");
+  const served = await next("made-merge", "Run it on a GPU", "model_id");
+  ok(served === "vllm-serve,/data/models/mails-8b", `or to a server for it (${served})`);
+
+  const button = (id, name) => page.locator("div.rounded-lg", { has: page.getByText(id, { exact: true }) }).last()
+    .getByRole("button", { name, exact: true });
+  await button("made-judge", "Train a model on the good part").click();
+  await teach.waitFor();
+  ok(await page.getByLabel("Training file").inputValue() === "kept-mails.jsonl" && await until(inView),
+     "scored training data leads to the config of a training on its good part");
+  await button("made-small", "Put it on this computer").click();
+  const pull = page.getByPlaceholder("my-student.gguf");
+  await pull.waitFor();
+  ok(await pull.inputValue() === "mails-8b.gguf", "and a small copy to this computer, with its name filled in");
   await page.close();
 }
 
