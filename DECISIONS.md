@@ -26568,3 +26568,29 @@ forgotten. Leaving the terminal's state out altogether: it explains why much out
 
 **Why:** The log is read when something froze, and half of its lines were about nothing.
 The words were ours, not the reader's.
+
+## 2026-12-30 - Phase 578: a session does not read its whole folder for each step
+
+**Decided:** A run on this computer remembers which files its snapshots have read (`seen`:
+the open file's device, number, size, mtime and ctime, and the id its bytes were stored
+under). The next checkpoint, and the note on what changed before each model turn, open each
+file as before and read only what is another one now. A file that changed within the last 3
+seconds is not remembered: two changes within one tick of the disk's clock carry the same
+time. When git no longer has what was stored (`git prune`), everything is read again. A
+folder also stays open for the next file in it, instead of being walked to again.
+
+The copy before a rollback, a merge of a private copy and a model comparison read
+everything, as before: there a missed change would be lost for good.
+
+**Alternatives:** Keeping git's own index between snapshots, with its stat data: git then
+opens workspace files by name, which review round 21 took away from it. Trusting the names
+from the first look instead of opening each file: faster by a third, and the same hole.
+Remembering beyond the run: a new message reads everything once, which corrects whatever a
+clock or a disk got wrong. The same for a GPU machine: git hashes there without copying,
+which is the smaller part, and the list of facts would have to come over the line.
+
+**Why:** Measured with 4,000 files in five levels of folders: about 2 seconds for each look,
+two looks a step, and the time grows with the number of files. At that rate (not tried with
+so many) one look at 60,000 files takes longer than the 20 seconds that the note may take,
+and the model is never told what changed. With 4,000 it is now 0.7 to 0.8 seconds. What git misses is missed here as well: a program that goes on
+writing to a file through memory it mapped, without the system noting a new time yet.

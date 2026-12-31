@@ -64,6 +64,7 @@ import secrets
 import shutil
 import stat
 import tempfile
+import time
 from dataclasses import dataclass, field
 
 from app.db import HARNESS_CHECKPOINT_KINDS
@@ -95,6 +96,10 @@ RESTORE_BATCH_BYTES = 32 * 1024 * 1024
 # folder; a single larger file is a batch of its own (_read_into_store).
 SNAPSHOT_COPY_BATCH_BYTES = 64 * 1024 * 1024
 SNAPSHOT_COPY_BATCH_FILES = 1000
+# A file is remembered as read (`seen`) only when it had not been changed for
+# this long: a change right after the reading could carry the same time. FAT
+# counts in steps of 2 seconds.
+SETTLED_SECONDS = 3.0
 
 # Reasons path_coverage and create_checkpoint use, verbatim, so the
 # approval preview can say exactly why a write is not undoable.
@@ -327,10 +332,26 @@ async def temp_index(adapter: WorkspaceAdapter):
                 pass
 
 
-async def _snapshot_tree(adapter: WorkspaceAdapter, *,
-                         max_file_bytes: int) -> _Snapshot:
+async def _snapshot_tree(adapter: WorkspaceAdapter, *, max_file_bytes: int,
+                         seen: dict | None = None) -> _Snapshot:
     """Write the current working tree into a tree object, through a temp
-    index. Never touches the real index, HEAD or any file in the tree."""
+    index. Never touches the real index, HEAD or any file in the tree.
+
+    `seen` (local workspaces, Phase 578): what the caller's earlier snapshots
+    read, {path: (_identity, sha)}, added to here. A file that is still the
+    same is opened but not read again."""
+    if not seen:
+        return await _take_snapshot(adapter, max_file_bytes=max_file_bytes, seen=seen)
+    try:
+        return await _take_snapshot(adapter, max_file_bytes=max_file_bytes, seen=seen)
+    except CheckpointError:
+        # What was stored then can be gone: `git prune` takes what no commit has.
+        seen.clear()
+        return await _take_snapshot(adapter, max_file_bytes=max_file_bytes, seen=seen)
+
+
+async def _take_snapshot(adapter: WorkspaceAdapter, *, max_file_bytes: int,
+                         seen: dict | None) -> _Snapshot:
     async with temp_index(adapter) as env:
         base = await _head_commit(adapter)
         await _git(adapter, ["read-tree", base] if base else ["read-tree", "--empty"],
@@ -411,7 +432,7 @@ async def _snapshot_tree(adapter: WorkspaceAdapter, *,
             # decided again by the open that reads it (review round 21).
             capped = set(untracked)        # the size limit is for untracked files
             for path, got in await _read_into_store(adapter, regular, infos,
-                                                    capped=capped,
+                                                    capped=capped, seen=seen,
                                                     max_file_bytes=max_file_bytes):
                 if got["t"] == "file":
                     records.append((got["mode"], got["sha"], path))
@@ -498,65 +519,85 @@ async def _hash_by_name(adapter: WorkspaceAdapter,
 _NO_FILE_HERE = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 
 
-def _copy_one(root_fd: int, rel: str, dest: str, cap: int | None) -> dict:
-    """Copy the file at root-relative `rel` to `dest` (a new file in our
-    private temp folder), reaching it from the root one folder at a time
-    with O_NOFOLLOW, so no symlink anywhere on the way is ever followed.
+def _identity(info: os.stat_result) -> tuple:
+    """What changes whenever a file's bytes do. The system sets the ctime by
+    itself, and no program can put it back."""
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
-    Returns what the open found: {"t": "file", "x"} (copied),
+
+def _open_parent(root_fd: int, parts: list[str]) -> int | None:
+    """The folder that holds parts[-1], reached from the root one folder at
+    a time with O_NOFOLLOW, so no symlink anywhere on the way is ever
+    followed. None when there is no such folder (git's own view of what is
+    beyond a symlink: deleted). The caller closes it."""
+    dir_fd = os.dup(root_fd)
+    for part in parts[:-1]:
+        try:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                              dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno in _NO_FILE_HERE:
+                return None
+            raise
+        finally:
+            os.close(dir_fd)
+        dir_fd = next_fd
+    return dir_fd
+
+
+def _copy_one(dir_fd: int, part: str, dest: str, cap: int | None,
+              known: tuple | None = None) -> dict:
+    """Copy the file `part` of the open folder `dir_fd` to `dest` (a new file
+    in our private temp folder), never following a symlink.
+
+    Returns what the open found: {"t": "file", "x", "identity"} (copied;
+    `identity` None when it must be read again next time),
+    {"t": "file", "x", "sha"} (not copied: the open file is still the one of
+    `known`, an earlier (identity, sha)),
     {"t": "link", "target": bytes}, {"t": "too_large"} (only when `cap` is
     set) or {"t": "gone"} (no regular file or symlink there)."""
-    parts = rel.split("/")
-    if any(part in ("", ".", "..") for part in parts):
-        raise CheckpointError(f"git listed an unexpected path: {display_name(rel)}")
-    dir_fd = os.dup(root_fd)
+    name = os.fsencode(part)
     try:
-        for part in parts[:-1]:
-            try:
-                next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                                  dir_fd=dir_fd)
-            except OSError as exc:
-                if exc.errno in _NO_FILE_HERE:
-                    return {"t": "gone"}   # git's own view beyond a symlink: deleted
-                raise
-            os.close(dir_fd)
-            dir_fd = next_fd
-        name = os.fsencode(parts[-1])
-        try:
-            # O_NONBLOCK: a FIFO swapped in must not hang the snapshot.
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                # A symlink now: record it as one, by its target text.
-                return {"t": "link", "target": os.readlink(name, dir_fd=dir_fd)}
-            if exc.errno in _NO_FILE_HERE:
-                return {"t": "gone"}
-            raise
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
-                return {"t": "gone"}       # a folder, FIFO or device now: no file
-            if cap is not None and info.st_size > cap:
-                return {"t": "too_large"}
-            copied = 0
-            with open(dest, "xb") as out:
-                while True:
-                    chunk = os.read(fd, 1 << 20)
-                    if not chunk:
-                        break
-                    copied += len(chunk)
-                    if cap is not None and copied > cap:
-                        return {"t": "too_large"}  # it grew while being read
-                    out.write(chunk)
-            return {"t": "file", "x": bool(info.st_mode & 0o111)}
-        finally:
-            os.close(fd)
+        # O_NONBLOCK: a FIFO swapped in must not hang the snapshot.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            # A symlink now: record it as one, by its target text.
+            return {"t": "link", "target": os.readlink(name, dir_fd=dir_fd)}
+        if exc.errno in _NO_FILE_HERE:
+            return {"t": "gone"}
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return {"t": "gone"}       # a folder, FIFO or device now: no file
+        if cap is not None and info.st_size > cap:
+            return {"t": "too_large"}
+        identity, now = _identity(info), time.time_ns()
+        if known and known[0] == identity:
+            return {"t": "file", "x": bool(info.st_mode & 0o111), "sha": known[1]}
+        copied = 0
+        with open(dest, "xb") as out:
+            while True:
+                chunk = os.read(fd, 1 << 20)
+                if not chunk:
+                    break
+                copied += len(chunk)
+                if cap is not None and copied > cap:
+                    return {"t": "too_large"}  # it grew while being read
+                out.write(chunk)
+        settled = (_identity(os.fstat(fd)) == identity
+                   and now - max(info.st_mtime_ns, info.st_ctime_ns)
+                   > SETTLED_SECONDS * 1e9)
+        return {"t": "file", "x": bool(info.st_mode & 0o111),
+                "identity": identity if settled else None}
     finally:
-        os.close(dir_fd)
+        os.close(fd)
 
 
 def _copy_batch(root: str, root_id: tuple[int, int], batch: list[str],
-                folder: str, capped: set[str], cap: int) -> list[dict]:
+                folder: str, capped: set[str], cap: int,
+                seen: dict | None = None) -> list[dict]:
     """_copy_one for each path of `batch`, into `folder`/<index>. Runs in a
     thread: it is all blocking file I/O. The root opened must be the pinned
     folder `root_id`: O_NOFOLLOW alone missed a folder above the root
@@ -566,12 +607,25 @@ def _copy_batch(root: str, root_id: tuple[int, int], batch: list[str],
     except OSError as exc:
         raise CheckpointError(f"could not open the workspace root: "
                               f"{exc.strerror or exc}") from exc
+    parent, inside = None, None     # the open folder of the path before, and its parts
     try:
         found = []
         for i, rel in enumerate(batch):
+            parts = rel.split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                raise CheckpointError(f"git listed an unexpected path: {display_name(rel)}")
             try:
-                found.append(_copy_one(root_fd, rel, os.path.join(folder, str(i)),
-                                       cap if rel in capped else None))
+                if parent is None or parts[:-1] != inside:
+                    if parent is not None:
+                        os.close(parent)
+                        parent = None
+                    parent, inside = _open_parent(root_fd, parts), parts[:-1]
+                if parent is None:
+                    found.append({"t": "gone"})
+                    continue
+                found.append(_copy_one(parent, parts[-1], os.path.join(folder, str(i)),
+                                       cap if rel in capped else None,
+                                       (seen or {}).get(rel)))
             except PermissionError:
                 # macOS refuses some folders that os.access calls readable.
                 found.append({"t": "closed"})
@@ -581,6 +635,8 @@ def _copy_batch(root: str, root_id: tuple[int, int], batch: list[str],
                                       f"checkpoint: {exc.strerror or exc}") from exc
         return found
     finally:
+        if parent is not None:
+            os.close(parent)
         os.close(root_fd)
 
 
@@ -606,7 +662,7 @@ def _copy_batches(paths: list[str], infos: dict[str, dict]) -> list[list[str]]:
 async def _read_into_store(adapter: LocalWorkspaceAdapter,
                            regular: list[tuple[str, str]], infos: dict[str, dict], *,
                            capped: set[str], max_file_bytes: int,
-                           ) -> list[tuple[str, dict]]:
+                           seen: dict | None = None) -> list[tuple[str, dict]]:
     """Store the files the lstat judged regular, each read through a
     descriptor opened without following any symlink (_copy_one), and say
     per path what the open found. A stored file comes back as
@@ -619,8 +675,9 @@ async def _read_into_store(adapter: LocalWorkspaceAdapter,
         folder = tempfile.mkdtemp(prefix="manifold-checkpoint-")
         try:
             found = await asyncio.to_thread(_copy_batch, adapter.root, root_id,
-                                            batch, folder, capped, max_file_bytes)
-            copied = [i for i, got in enumerate(found) if got["t"] == "file"]
+                                            batch, folder, capped, max_file_bytes, seen)
+            copied = [i for i, got in enumerate(found)
+                      if got["t"] == "file" and "sha" not in got]
             if copied:
                 hashed = await _git(
                     adapter, ["hash-object", "-w", "--no-filters", "--stdin-paths"],
@@ -631,8 +688,12 @@ async def _read_into_store(adapter: LocalWorkspaceAdapter,
                     raise CheckpointError(f"git hash-object returned {len(shas)} ids "
                                           f"for {len(copied)} files")
                 for i, sha in zip(copied, shas):
-                    found[i] = {"t": "file", "sha": sha,
-                                "mode": "100755" if found[i]["x"] else "100644"}
+                    found[i]["sha"] = sha
+                    if seen is not None and found[i]["identity"]:
+                        seen[batch[i]] = (found[i]["identity"], sha)
+            for got in found:
+                if got["t"] == "file":
+                    got["mode"] = "100755" if got["x"] else "100644"
             out += list(zip(batch, found))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
@@ -681,8 +742,8 @@ async def create_checkpoint(adapter: WorkspaceAdapter, session_id: str,
                             step_index: int, *, kind: str = "auto",
                             previous_commit: str | None = None,
                             max_file_bytes: int = DEFAULT_CHECKPOINT_MAX_FILE_BYTES,
-                            ) -> dict:
-    """Snapshot the working tree under a shadow ref.
+                            seen: dict | None = None) -> dict:
+    """Snapshot the working tree under a shadow ref. `seen`: _snapshot_tree.
 
     Returns {git_ref, base_commit, commit_sha, files_changed,
     not_checkpointed, kind}. `files_changed` is relative to
@@ -694,7 +755,7 @@ async def create_checkpoint(adapter: WorkspaceAdapter, session_id: str,
     _check_ids(session_id, step_index)
     if kind not in HARNESS_CHECKPOINT_KINDS:
         raise CheckpointError(f"unknown checkpoint kind {kind!r}")
-    snapshot = await _snapshot_tree(adapter, max_file_bytes=max_file_bytes)
+    snapshot = await _snapshot_tree(adapter, max_file_bytes=max_file_bytes, seen=seen)
     return await store_checkpoint(adapter, snapshot, session_id, step_index, kind=kind,
                                   previous_commit=previous_commit)
 
@@ -1324,11 +1385,11 @@ async def _empty_tree(adapter: WorkspaceAdapter) -> str:
 
 async def changes_since(adapter: WorkspaceAdapter, commit: str, *,
                         max_file_bytes: int = DEFAULT_CHECKPOINT_MAX_FILE_BYTES,
-                        ) -> list[dict]:
+                        seen: dict | None = None) -> list[dict]:
     """[{status, path}] between a checkpoint commit and the working tree now
     (untracked files included). For the per-step reminder's git delta.
-    Costs a full snapshot hash, like a checkpoint, minus the ref."""
+    Costs a snapshot, like a checkpoint, minus the ref (`seen`: _snapshot_tree)."""
     if not _SHA.fullmatch(commit or ""):
         raise CheckpointError(f"not a commit id: {commit!r}")
-    snapshot = await _snapshot_tree(adapter, max_file_bytes=max_file_bytes)
+    snapshot = await _snapshot_tree(adapter, max_file_bytes=max_file_bytes, seen=seen)
     return await _names_between(adapter, commit, snapshot.tree)

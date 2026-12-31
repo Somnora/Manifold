@@ -1546,8 +1546,12 @@ their turns, and `get_run_capsule` reads one.
   on Linux, but not against Docker Desktop on a Mac.
 - Local workspaces are not supported on Windows.
 - Model API token costs are not counted toward `spend_limit_usd`.
-- Checkpoints hash the whole working tree each time; they have not been
-  measured on a very large repository.
+- A checkpoint looks at every file of the folder that git does not ignore.
+  A run on this computer reads each of them once, and again only after it
+  changed: with 4,000 files that takes about 1.5 to 2.5 seconds the first time
+  and 0.7 after that, for each step twice (measured on a busy Mac). On a GPU
+  machine every file is read each time. A folder with far more files is slow
+  to work in: put data and build results into `.gitignore`.
 - A process that leaves a command's process session (`setsid`, a daemon)
   is reported when it still holds the output (`escaped`), never stopped;
   one that lets go of the output is not seen at all. A GPU box with neither

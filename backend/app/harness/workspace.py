@@ -3639,16 +3639,6 @@ def _git_refusal(root, parts, writing):
     return None
 
 
-def _stat_one(root, parts, root_id=None):
-    parent, why = _parent_dir(root, parts, False, root_id)
-    if parent is None:
-        return {"t": why}
-    try:
-        return _stat_at(parent, parts[-1])
-    finally:
-        os.close(parent)
-
-
 def _stat_at(parent, name):
     # What `name` in the open folder `parent` is, never following it.
     try:
@@ -3697,22 +3687,35 @@ def _has_git_entry(parent, name):
 def op_stat(root, paths, root_id=None):
     # Each answer also carries "git_dir": the root-relative git directory
     # the path is in (or is), when there is one.
+    # The folder of one path stays open for the next one: a long list comes
+    # folder by folder, and walking to it again took most of the time.
     out = []
     cache = {}
-    for rel in paths:
-        try:
-            parts = _parts(rel)
-        except ValueError as exc:
-            out.append({"t": "invalid", "detail": str(exc)})
-            continue
-        try:
-            item = _stat_one(root, parts, root_id)
-        except PermissionError:
-            item = {"t": "closed"}      # a folder on the way may not be entered
-        inside = git_dir_ancestor(root, parts, cache)
-        if inside is not None:
-            item["git_dir"] = inside
-        out.append(item)
+    folder, parent = None, None
+    try:
+        for rel in paths:
+            try:
+                parts = _parts(rel)
+            except ValueError as exc:
+                out.append({"t": "invalid", "detail": str(exc)})
+                continue
+            try:
+                if parent is None or parts[:-1] != folder:
+                    if parent is not None:
+                        os.close(parent)
+                        parent = None
+                    folder = parts[:-1]
+                    parent, why = _parent_dir(root, parts, False, root_id)
+                item = {"t": why} if parent is None else _stat_at(parent, parts[-1])
+            except PermissionError:
+                item = {"t": "closed"}      # a folder on the way may not be entered
+            inside = git_dir_ancestor(root, parts, cache)
+            if inside is not None:
+                item["git_dir"] = inside
+            out.append(item)
+    finally:
+        if parent is not None:
+            os.close(parent)
     return out
 
 

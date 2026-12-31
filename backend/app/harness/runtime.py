@@ -951,6 +951,8 @@ class _Run:
     # generated when the call ends with no usage.
     generated_bytes: int = 0
     checkpointed_steps: set[int] = field(default_factory=set)
+    # What this run's snapshots read already (checkpoints._snapshot_tree).
+    seen_files: dict = field(default_factory=dict)
     approval_ids: dict[str, str] = field(default_factory=dict)
     repairs_in_row: int = 0
     force_compact: bool = False
@@ -4360,7 +4362,7 @@ class HarnessRuntime:
         try:
             if rows:
                 changes = await _within(
-                    changes_since(run.adapter, rows[-1]["commit_sha"],
+                    changes_since(run.adapter, rows[-1]["commit_sha"], seen=run.seen_files,
                                   max_file_bytes=self.hs.checkpoint_max_file_bytes),
                     GIT_DELTA_TIMEOUT_SECONDS)
                 return ([f"{c['status']} {ce.display_name(c['path'])}" for c in changes],
@@ -5702,7 +5704,7 @@ class HarnessRuntime:
         merged = self._merged_here(self._session_or_404(run.sid))
         try:
             result = await create_checkpoint(run.adapter, run.sid, step, kind="auto",
-                                             previous_commit=previous,
+                                             previous_commit=previous, seen=run.seen_files,
                                              max_file_bytes=self.hs.checkpoint_max_file_bytes)
         except asyncio.CancelledError:
             raise
