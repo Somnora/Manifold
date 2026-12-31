@@ -2940,6 +2940,12 @@ class Dispatcher:
         has = self.orchestrator.gpus_of(iid)
         return has is not None and engine_options.gpus(template.name, values) >= has
 
+    def _who_answers(self, server: dict) -> dict:
+        """The task whose port this server's questions go to. Of a server across a
+        cluster it is the one on the first machine; the others have none (Phase 614)."""
+        group = server.get("group_id")
+        return self.db.group_tasks(group)[0] if group else server
+
     async def _look_at_the_gpus(self) -> None:
         """Ask the machines whose server takes all GPU memory what is left there, once
         a minute while a job needs some (Phase 406). A server that gives embeddings
@@ -2950,7 +2956,9 @@ class Dispatcher:
         async def look(task: dict, iid: str, conn: ManagedConnection) -> None:
             left = None
             try:
-                ready = await self.model_ready(iid, task["id"], self._server_port(task))
+                head = self._who_answers(task)
+                ready = await self.model_ready(
+                    head["instance_id"], head["id"], self._server_port(head))
                 if ready["ready"]:
                     _, out, _ = await asyncio.wait_for(conn.run(
                         "nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits"),
@@ -2991,7 +2999,8 @@ class Dispatcher:
         after = {task["id"]}
         for _ in queued:
             after |= {job["id"] for job in queued if after & set(job["depends_on"])}
-        slots = self._server_slots(server)
+        head = self._who_answers(server)
+        slots, iid = self._server_slots(head), head.get("instance_id") or iid
         for job in [*self.db.running_tasks(), *queued]:
             if (job["id"] not in after and self._model_slot(job) in slots
                     and iid == (job.get("instance_id") or job.get("target_instance_id") or iid)):

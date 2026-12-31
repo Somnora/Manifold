@@ -123,3 +123,7 @@ volumes:
     container: /root/.cache/huggingface
   - host: "{persistent}/data"
     container: /data
+
+# The same program as axolotl-finetune. All GPUs of a machine count together.
+gpu:
+  min_vram_gib: 24

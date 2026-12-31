@@ -27319,3 +27319,21 @@ The check holds the list back until the field is in use. Every other text field 
 
 **Alternatives:** the field locked until the list is there: a slow answer would keep somebody from typing a name that they know. Selecting the
 suggestion when it arrives: the next letter replaces it, but only if none was typed yet.
+
+## 2026-12-31 - Phase 614: a model across a cluster has all of the GPUs too
+
+Since Phase 406 a job that needs GPU memory waits while a server takes all of it. That was known of `vllm-serve` and `sglang-serve` only. `vllm-cluster`
+and `sglang-cluster` start the same programs, on one machine or on every machine of a cluster. A training sent to one of those machines started beside
+the model and ran out of memory, and on a cluster the model could go down with it, on all machines. `deepspeed-cluster` had the same fault the other
+way round: its template did not say that it needs GPU memory, so it started beside any server.
+
+**Decided:**
+- Both cluster servers count as taking all of it. The one for vLLM has no field for a share; for SGLang `mem_fraction_static` counts, as in `sglang-serve`.
+- Only the first machine of a cluster has a port. Whether the model answers, and which jobs ask it, is looked up there; how much memory is free is asked of
+  the machine that the job is for. Otherwise a job with `stop_server` on another machine would never have had its server stopped, and nobody would have been told.
+- `deepspeed-cluster` names 24 GB, as `axolotl-finetune` does, which runs the same program. All GPUs of a machine count together. The figure
+  also keeps it off machines that Manifold rents for one job and that have less.
+
+**Alternatives:** `ray-cluster` as well. It starts Ray, and what runs on that is not known here.
+
+**Not measured:** with a real model across machines.

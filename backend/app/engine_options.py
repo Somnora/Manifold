@@ -133,11 +133,13 @@ def gpus(template: str, values: dict) -> int:
 
 def takes_all_memory(template: str, values: dict) -> bool:
     """Whether this server keeps the memory of its GPUs for itself (Phase 406): vLLM
-    takes all that is left unless it is told a share, SGLang is told 88 percent."""
-    if template not in COPIES:
+    takes all that is left unless it is told a share, SGLang is told 88 percent.
+    Their cluster templates are the same programs (Phase 614); the one for vLLM
+    has no field for a share."""
+    if template not in (*COPIES, "vllm-cluster", "sglang-cluster"):
         return False
     options = dict(pairs(str(values.get("extra_args") or "")))
-    share = (options.get("--gpu-memory-utilization") if template == "vllm-serve"
+    share = (options.get("--gpu-memory-utilization") if template.startswith("vllm")
              else values.get("mem_fraction_static"))
     try:
         return float(share or 1.0) > 0.8
