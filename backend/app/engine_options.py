@@ -104,10 +104,25 @@ def pairs(extra_args: str) -> list[tuple[str, str | None]]:
     return found
 
 
+# Which parameter says how many GPUs a job takes, for whoever has too few of them.
+GPUS_COME_FROM = {
+    **dict.fromkeys(COPIES, "tensor_parallel says how many the model is shared out over"),
+    **dict.fromkeys(("vllm-cluster", "sglang-cluster"),
+                    "tensor_parallel times pipeline_parallel, shared out over all machines"),
+    "deepspeed-cluster": "nproc_per_node says how many",
+}
+
+
 def gpus(template: str, values: dict) -> int:
-    """How many GPUs of its machine a job of this template takes. Both servers
-    end at their start when there are fewer. 1 for every other template: what a
-    program does with a machine's GPUs is not known here."""
+    """How many GPUs of its machine a job of this template takes. The servers and
+    torchrun end at their start when there are fewer. 1 for every other template:
+    what a program does with a machine's GPUs is not known here."""
+    if template == "deepspeed-cluster":
+        return _count(values.get("nproc_per_node"))
+    if template in ("vllm-cluster", "sglang-cluster"):
+        # As vLLM 0.36.0 (local_world_size) and SGLang 1.0.1 (engine.py) share out.
+        whole = _count(values.get("tensor_parallel")) * _count(values.get("pipeline_parallel"))
+        return max(1, whole // _count(values.get("nnodes")))
     if template not in COPIES:
         return 1
     parameter, option = COPIES[template]

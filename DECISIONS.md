@@ -27242,3 +27242,22 @@ A link to Hugging Face that is given as a model for this computer is refused wit
 
 **Alternatives:** the label of the model from the list of what runs: a session whose model is gone would have none, and that is when somebody
 reads it. A name without the place: the same model can run here and on a machine.
+
+## 2026-12-31 - Phase 609: a job across a cluster is held against its machines before it is queued
+
+A job for one machine is refused when that machine can never run it: its image has no code for the GPU (Phase 604), it is to use more GPUs than
+there are (Phase 312), or it keeps its files on a filesystem that the machine does not have (Phase 432). A job across a cluster met none of the
+three when it was queued. The dispatcher asks two of them when it looks for work, and passed such a group over at every look: it stayed queued
+for ever, while all machines of the cluster cost money. The third ended it after its start. And the templates `vllm-cluster` and
+`sglang-cluster`, whose images are those of `vllm-serve` and `sglang-serve`, had been forgotten in Phase 604.
+
+**Decided:** `never_there` in orchestrator.py asks the three questions for both kinds of job, before anything is queued. The two templates say
+`not_for: [volta]`, and a test holds every template with one of these images to it. The number of GPUs is now known for the cluster templates as
+well: tensor_parallel times pipeline_parallel, divided by the number of machines (read in the code of vLLM 0.36.0 and SGLang 1.0.1), and
+nproc_per_node for `deepspeed-cluster`, whose default is 8. On a single machine they are refused by the same rule. A group whose machines say
+only later how many GPUs they have (Google's names do not say it) ends with the reason, as one does whose cluster is gone.
+
+**Alternatives:** changing tensor_parallel or nproc_per_node to what the machines have: the numbers say how a model is shared out, and a run that
+was planned for eight GPUs is another run on two. Letting the group wait for other machines: it can run on this cluster only.
+
+**Not measured:** no multi-machine run on real GPUs.

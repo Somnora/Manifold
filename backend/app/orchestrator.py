@@ -2147,8 +2147,8 @@ class Orchestrator:
 
     def too_few_gpus(self, template, parameters: dict,
                      instance_id: str) -> str | None:
-        """Why a model server would end at its start on this machine: it shares
-        its model out over more GPUs than there are (Phase 312)."""
+        """Why a job would end at its start on this machine: it is to use more
+        GPUs than there are (Phase 312, across a cluster since 609)."""
         if template is None:
             return None
         needed = engine_options.gpus(
@@ -2157,8 +2157,8 @@ class Orchestrator:
         if has is None or has >= needed:
             return None
         return (f"{self.db.machine_name(instance_id)} has {has} GPU{'s' * (has != 1)}, "
-                f"and {template.name} is to use {needed} (tensor_parallel says how many the model is "
-                f"shared out over)")
+                f"and {template.name} is to use {needed} "
+                f"({engine_options.GPUS_COME_FROM[template.name]})")
 
     def no_place_for_files(self, template, instance_id: str) -> str | None:
         """Why a job cannot keep its files on this machine: it was launched
@@ -2169,15 +2169,19 @@ class Orchestrator:
             return None
         return f"{self.db.machine_name(instance_id)} {templates_mod.NO_FILESYSTEM}"
 
+    def never_there(self, template, parameters: dict, instance_id: str) -> str | None:
+        """Why this machine can never run a job, however long it waits."""
+        return (self.wrong_processor(template, instance_id=instance_id)
+                or self.too_few_gpus(template, parameters, instance_id)
+                or self.no_place_for_files(template, instance_id))
+
     def guard_job_target(self, instance_id: str, template=None,
                          parameters: dict | None = None) -> None:
         """Refuse a job for one instance that can never run there: it waited
         in the queue for ever. One that is still booting, or whose connection
         is down just now, is fine: the job waits for it."""
         launch = self.db.find_launch_by_instance(instance_id)
-        why = (self.wrong_processor(template, instance_id=instance_id)
-               or self.too_few_gpus(template, parameters or {}, instance_id)
-               or self.no_place_for_files(template, instance_id))
+        why = self.never_there(template, parameters or {}, instance_id)
         if why:
             raise LaunchRejected(409, why)
         if instance_id in self.db.auto_managed_instance_ids():

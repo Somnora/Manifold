@@ -3592,6 +3592,14 @@ class Dispatcher:
                 return f"its cluster {cluster_id} is being torn down"
             lost = [n.get("node_index") for n in cluster.get("nodes") or []
                     if launch_gone(self.db.get_launch(n["instance_id"]))]
+            # Refused when it is queued, where that was known by then: how many
+            # GPUs a machine of Google's has, only the machine says (Phase 609).
+            for member in () if lost else members:
+                why = self.orchestrator.never_there(
+                    self._template_for_task(member), member.get("parameters") or {},
+                    member.get("target_instance_id") or "")
+                if why:
+                    return why
         except Exception:   # noqa: BLE001 - "cannot tell" means wait
             logger.exception("could not read the cluster of a queued group")
             return None

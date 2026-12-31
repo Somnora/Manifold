@@ -58,7 +58,12 @@ def test_an_image_of_pytorch_says_what_its_cuda_does_not_know():
 def test_what_is_built_with_cuda_13_stays_off_a_v100():
     assert {name for name, job in BUNDLED.items() if job.gpu.get("not_for") == ["volta"]} == {
         "vllm-serve", "sglang-serve", "axolotl-finetune", "lora-merge", "llm-eval",
-        "lerobot-act", "smolvla-finetune"}
+        "lerobot-act", "smolvla-finetune", "vllm-cluster", "sglang-cluster"}
+    # The two for a cluster were forgotten at first (Phase 609).
+    engines = {name for name, job in BUNDLED.items()
+               if job.image.startswith(("vllm/vllm-openai:", "lmsysorg/sglang:"))}
+    assert len(engines) >= 4
+    assert all(BUNDLED[name].gpu["not_for"] == ["volta"] for name in engines)
     assert "not_for" not in BUNDLED["llamacpp-serve"].gpu     # CUDA 12: it runs on all
 
 

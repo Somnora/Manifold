@@ -24,6 +24,12 @@ MODEL = {"model_id": "org/m"}
     ("vllm-serve", {"tensor_parallel": "many"}, 1),        # refused elsewhere
     ("sglang-serve", {"tensor_parallel": 2, "extra_args": "--dp-size=2"}, 4),
     ("sglang-serve", {"tensor_parallel": 2, "extra_args": "--attn-dp-size 2"}, 2),
+    # Across a cluster each machine has its share (Phase 609).
+    ("vllm-cluster", {"tensor_parallel": 8, "pipeline_parallel": 2, "nnodes": 2}, 8),
+    ("sglang-cluster", {"tensor_parallel": 8, "pipeline_parallel": 1, "nnodes": 2}, 4),
+    ("vllm-cluster", {"tensor_parallel": 2, "pipeline_parallel": 2, "nnodes": 1}, 4),
+    ("deepspeed-cluster", {"nproc_per_node": 8, "nnodes": 4}, 8),
+    ("ray-cluster", {"nnodes": 2}, 1),
     # It may mean something else in a template of one's own.
     ("mine", {"tensor_parallel": 8}, 1),
 ])
@@ -71,3 +77,8 @@ def test_it_is_refused_where_the_machine_is_named(tmp_path):
         assert client.get("/tasks").json()["tasks"] == []
         said = client.post("/tasks", json={**job, "parameters": MODEL})
         assert said.status_code < 300, said.text
+        # Eight processes are its default.
+        said = client.post("/tasks", json={
+            "template": "deepspeed-cluster", "target_instance_id": iid, "parameters": {}})
+        assert said.status_code == 409 and said.json()["detail"].endswith(
+            "has 1 GPU, and deepspeed-cluster is to use 8 (nproc_per_node says how many)")

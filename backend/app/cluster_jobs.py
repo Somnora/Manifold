@@ -150,6 +150,10 @@ async def submit_group(*, orchestrator, queue, db, templates: dict,
             params = coerce_parameters(frozen, values)
         except ParameterError as exc:
             raise LaunchRejected(422, str(exc)) from None
+        # It would wait in the queue for ever (Phase 609).
+        why = orchestrator.never_there(frozen, params, m["instance_id"])
+        if why:
+            raise LaunchRejected(409, why)
         orchestrator.guard_remote_code(
             template_name=template.name, parameters=params,
             created_by=created_by, stage=stage)

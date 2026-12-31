@@ -275,6 +275,10 @@ volumes:
     read_only: true
     optional_persistent: true
 
+# Its image is built with CUDA 13, which has no code for a V100 (Phase 604).
+gpu:
+  not_for: [volta]
+
 ports:
   # On one machine: published on 127.0.0.1. Across nodes: not published
   # (host networking), bound on 127.0.0.1 by node 0's server itself, and
