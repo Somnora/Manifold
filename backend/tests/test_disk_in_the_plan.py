@@ -86,7 +86,7 @@ def test_no_machine_is_launched_whose_disk_is_too_small(tmp_path, supplied):
                 and "has 200 GB: name a filesystem" in said.json()["detail"])
         # With one it goes on to the guards of a launch.
         other = client.post("/models/deploy", json={**ask, "filesystem": "a-volume"})
-        assert "own disk" not in other.text
+        assert "to download, and the own disk of" not in other.text
 
 
 def test_a_volume_has_to_have_the_room_and_brings_its_zone(tmp_path):

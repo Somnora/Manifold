@@ -324,6 +324,8 @@ await page.getByText("Still watching: somebody else was faster", { exact: true }
 ok(true, "a watch whose launch got no machine says that it goes on");
 await page.getByText("Not launched: One instance runs already.", { exact: true }).waitFor();
 ok(true, "one whose launch was refused says why");
+// The names of the regions come with an answer of their own.
+await page.getByText(/free on .* in Virginia, USA/).waitFor();
 const anywhere = await page.locator("li", { hasText: "in any region" }).innerText();
 ok(/free on .* in Virginia, USA \(us-east-1\), California, USA \(us-west-1\)/.test(anywhere.replace(/\s+/g, " ")),
    `one for any region says where it was free (${anywhere.replace(/\s+/g, " ")})`);
