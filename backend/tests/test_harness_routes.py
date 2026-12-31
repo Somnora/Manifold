@@ -664,6 +664,8 @@ async def test_the_bridge_drives_a_session_over_http_and_every_call_is_audited(b
     assert "not running" in not_running["error"]
     nothing = await mcp_server.harness_resume(sid)
     assert "nothing to resume" in nothing["error"]
+    changed = await mcp_server.harness_set_model(sid, "n")
+    assert (changed["model_ref"], changed["previous_model_ref"]) == ("n", "m")
     missing = await mcp_server.harness_rollback(sid, "ckpt_missing")
     assert "error" in missing
     forked = await mcp_server.harness_fork(sid, from_step=1)
