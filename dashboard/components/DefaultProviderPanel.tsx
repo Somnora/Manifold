@@ -114,7 +114,7 @@ export function DefaultProviderPanel({
               <span className="min-w-0">
                 <span className="text-sm text-zinc-800">
                   {cloudName(name)}
-                </span>
+                </span>{" "}
                 {ready === false && (
                   <span className="ml-1.5 text-xs text-amber-700">
                     not set up yet:{" "}
