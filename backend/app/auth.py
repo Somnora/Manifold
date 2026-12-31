@@ -172,6 +172,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/subagents/swarm/status"): "viewer",
     ("GET", "/model-presets"): "viewer",
     ("GET", "/model-presets/machines"): "viewer",
+    ("GET", "/local-presets"): "viewer",
     # Phase 86: the hardware ladder is reading the menu, nothing more.
     ("GET", "/gpu-guide"): "viewer",
     # Phase 87: reading your own GCP quota is a viewer act.

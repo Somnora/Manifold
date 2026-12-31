@@ -26791,3 +26791,25 @@ Two faults of the planner came out while the new models were checked:
 over the real configs; that they start is what vLLM's recipes and the makers' cards say.
 
 **Why:** the first model somebody tries decides what they think of all of this, and it should be this year's.
+
+## 2026-12-31 - Phase 587: what is offered for this computer fits it, and is of this year
+
+The forms that run or download a model on this computer offered Qwen2.5-Coder, of 2024, in two sizes, on a Mac
+with 8 GB as on one with 64. "Serve a model on this workspace" began with Qwen2.5-72B filled in.
+
+**Decided:** The models for this computer stand beside the shelf in `model_catalog.py` (`LOCAL_PRESETS`), with
+what is downloaded and the memory a computer needs for it. `GET /local-presets` hands them out with the memory
+of this computer, and the forms show what fits, for the program that is chosen. The weekly shelf check looks
+whether each file is still there, as large as we say, and leaves room for a conversation. The form of a
+workspace begins empty: which model is worth several machines is not ours to guess.
+
+**Alternatives:**
+- Showing the ones that are too large in grey: a list of what one cannot have. Any model can still be typed.
+- Qwen4-35B-A3B for 48 GB: 33.5 GB of files, and a Mac of that size lends about 34. It is offered from 64 GB.
+  Here it needs no Python from its repo, as llama.cpp has its own code for it.
+- Leaving the list in the page: the weekly check could not read it, and nobody saw it grow old.
+
+**Not measured:** none of these files was started by us for this phase. That llama.cpp 1.1.1 knows their kinds
+was read from the installed program, and that mlx-lm reads Qwen3.5 (without its vision part) from its source.
+
+**Why:** a first model that does not fit ends in a computer that stands still, and that is what is remembered.

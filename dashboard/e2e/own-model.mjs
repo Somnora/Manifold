@@ -50,6 +50,9 @@ await answer("/local-runners", () => ({
 await answer("/local-runners/start", () => ({}), { runner: {} });
 await answer("/local-runners/lr_1", () => ({}), { removed: "lr_1" });
 await answer("/brains", () => ({ brains }));
+// What is offered goes by the memory of this computer: 16 GB here.
+await page.route(`${BASE}/local-presets`, async (route) =>
+  route.fulfill({ json: { ...(await (await route.fetch()).json()), memory_gb: 17.2 } }));
 
 const files = page.getByTestId("hub-files");
 const row = files.locator("li", { hasText: FILE });
@@ -123,6 +126,20 @@ const mine = page.getByTestId("local-models").locator("li", { hasText: FILE });
 await mine.getByRole("button", { name: "Run" }).click();
 const form = page.getByRole("dialog");
 ok((await form.getByLabel(/^Model/).inputValue()) === FILE, "Run needs no typing");
+// Two models of 2024 were offered to everybody, on whatever computer (Phase 587).
+const offered = form.getByRole("listitem");
+await form.getByText("Downloaded at the first start: what fits the 16 GB of memory of this computer").waitFor();
+const names = (await offered.allInnerTexts()).join(" | ");
+ok(names.includes("MiniCPM5 15B 9.1 GB") && !names.includes("35B-A3B"),
+   "what is offered fits this computer", names);
+await offered.getByRole("button", { name: /^MiniCPM5 15B/ }).click();
+ok((await form.getByLabel(/^Model/).inputValue()) === "openbmb/MiniCPM5-15B-A2.5B-GGUF:Q4_K_M",
+   "a click fills in its name and its file");
+await form.getByLabel("Program that runs it").selectOption("mlx");
+ok(await until(async () => (await offered.allInnerTexts()).join().includes("Qwen3.5 9B")),
+   "MLX has models of its own");
+await form.getByLabel("Program that runs it").selectOption("llamacpp");
+await form.getByLabel(/^Model/).fill(FILE);
 const runner = { id: "lr_1", engine: "llamacpp", model: FILE, served_model: FILE,
   endpoint_name: "x", host: "127.0.0.1", port: 18100, base_url: "http://127.0.0.1:18100/v1",
   brain_ref: "local:x/m", context_length: 32768, status: "running", pid: 1,

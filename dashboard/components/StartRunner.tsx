@@ -12,38 +12,6 @@ export type RunnerChoice = {
   ctxSize?: number;
 };
 
-const PRESETS: {
-  label: string;
-  engine: "mlx" | "llamacpp";
-  model: string;
-  ctx: number;
-}[] = [
-  {
-    label: "Qwen2.5-Coder 3B GGUF (~2 GB)",
-    engine: "llamacpp",
-    model: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M",
-    ctx: 32768,
-  },
-  {
-    label: "Qwen2.5-Coder 7B GGUF (~4.7 GB)",
-    engine: "llamacpp",
-    model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M",
-    ctx: 32768,
-  },
-  {
-    label: "Qwen3 8B MLX 4-bit",
-    engine: "mlx",
-    model: "mlx-community/Qwen3-8B-4bit",
-    ctx: 32768,
-  },
-  {
-    label: "Qwen2.5-Coder 7B MLX 4-bit",
-    engine: "mlx",
-    model: "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
-    ctx: 32768,
-  },
-];
-
 const chip = (active: boolean) =>
   `rounded-full border px-2.5 py-0.5 font-mono text-[11px] transition-colors ${
     active
@@ -65,6 +33,11 @@ export function StartRunner({
   const [model, setModel] = useState(choice.model ?? "");
   const [ctxSize, setCtxSize] = useState(choice.ctxSize ?? 32768);
   const { data: library } = usePolling(() => api.localModels(), ONCE);
+  const { data: offer } = usePolling(() => api.localPresets(), ONCE);
+  // Null where it cannot be told. Counted in 10^9 bytes, as the sizes of files are.
+  const memory = offer?.memory_gb ?? null;
+  const offered = (offer?.presets ?? []).filter((p) => p.engine === engine);
+  const fitting = offered.filter((p) => memory == null || p.memory_gb <= memory);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
@@ -131,30 +104,6 @@ export function StartRunner({
             </div>
           </div>
         )}
-        <div className="space-y-1">
-          <span className="font-medium text-zinc-500">
-            Downloaded at the first start
-          </span>
-          <div className="flex flex-wrap gap-1.5">
-            {PRESETS.map((p) => {
-              const active = engine === p.engine && model === p.model;
-              return (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => {
-                    setEngine(p.engine);
-                    setModel(p.model);
-                    setCtxSize(p.ctx);
-                  }}
-                  className={chip(active)}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
         <label className="block space-y-1">
           <span className="font-medium text-zinc-700">Program that runs it</span>
           <select
@@ -166,6 +115,43 @@ export function StartRunner({
             <option value="mlx">MLX, for Macs with Apple Silicon</option>
           </select>
         </label>
+        {offered.length > 0 && (
+          <div className="space-y-1">
+            <span className="font-medium text-zinc-500">
+              {fitting.length > 0
+                ? "Downloaded at the first start"
+                : "None of the models offered here"}
+              {memory != null &&
+                fitting.length < offered.length &&
+                `${fitting.length > 0 ? ": what" : ""} fits the ${Math.round(memory / 1.0737)} GB of memory of this computer`}
+            </span>
+            <ul className="space-y-1">
+              {fitting.map((p) => (
+                <li key={p.model}>
+                  <button
+                    type="button"
+                    aria-pressed={model === p.model}
+                    title={p.model}
+                    onClick={() => {
+                      setModel(p.model);
+                      setCtxSize(32768);
+                    }}
+                    className={`w-full rounded border px-2.5 py-1.5 text-left ${
+                      model === p.model
+                        ? "border-zinc-900"
+                        : "border-zinc-200 hover:border-zinc-900"
+                    }`}
+                  >
+                    <span className="font-medium text-zinc-800">{p.label}</span>{" "}
+                    <span className="text-zinc-500">
+                      {p.size_gb} GB. {p.note}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <label className="block space-y-1">
           <span className="font-medium text-zinc-700">
             {engine === "mlx"
@@ -176,8 +162,8 @@ export function StartRunner({
             required
             placeholder={
               engine === "mlx"
-                ? "mlx-community/Qwen3-8B-4bit"
-                : "bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
+                ? "mlx-community/Qwen3.5-9B-MLX-4bit"
+                : "openbmb/MiniCPM5-2B-GGUF:Q4_K_M"
             }
             value={model}
             onChange={(e) => setModel(nameFromLink(e.target.value))}

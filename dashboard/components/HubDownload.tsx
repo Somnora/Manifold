@@ -3,15 +3,11 @@
 import { useState } from "react";
 import Link from "next/link";
 import { api, ApiError, type HubFiles, type ModelPullJob } from "@/lib/api";
-import { usePolling } from "@/lib/usePolling";
+import { ONCE, usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { formatBytes } from "@/lib/format";
 
-const EXAMPLES = [
-  "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
-  "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
-];
 const GB = 1e9; // the unit of size_gb and memory_gb
 const STATE = {
   running: "downloading",
@@ -29,6 +25,12 @@ export function HubDownload() {
   const [found, setFound] = useState<HubFiles | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const { data: offer } = usePolling(() => api.localPresets(), ONCE);
+  // The repositories of what this computer can run, without the name of a file.
+  const examples = (offer?.presets ?? [])
+    .filter((p) => p.engine === "llamacpp")
+    .filter((p) => offer?.memory_gb == null || p.memory_gb <= offer.memory_gb)
+    .map((p) => p.model.split(":")[0]);
   const {
     data: pulls,
     error: pullsError,
@@ -134,7 +136,7 @@ export function HubDownload() {
           <span className="text-zinc-600">Repository, or a link to it</span>
           <input
             required
-            placeholder={EXAMPLES[0]}
+            placeholder="openbmb/MiniCPM5-2B-GGUF"
             value={address}
             onChange={(e) => setAddress(e.target.value)}
             className="w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono"
@@ -151,7 +153,7 @@ export function HubDownload() {
       {!found && (
         <p className="mt-2 flex flex-wrap items-center gap-1.5 text-zinc-500">
           For example:
-          {EXAMPLES.map((repo) => (
+          {examples.map((repo) => (
             <button
               key={repo}
               type="button"

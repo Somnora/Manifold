@@ -969,7 +969,7 @@ function ServeOnClusterModal({
   onQueued: (message: string) => void;
 }) {
   const gpu = useGpuWords();
-  const [modelId, setModelId] = useState("Qwen/Qwen2.5-72B-Instruct");
+  const [modelId, setModelId] = useState("");
   const [purpose, setPurpose] = useState("A model for agents");
   const [engine, setEngine] = useState<"auto" | "vllm" | "sglang">("auto");
   const [targetContext, setTargetContext] = useState("65536");
@@ -1033,7 +1033,7 @@ function ServeOnClusterModal({
               onChange={(e) => setModelId(nameFromLink(e.target.value))}
               required
               className="mt-1 w-full rounded border border-zinc-300 px-2.5 py-1.5 font-mono text-xs"
-              placeholder="e.g. deepseek-ai/DeepSeek-R1 or Qwen/Qwen2.5-72B-Instruct"
+              placeholder="e.g. zai-org/GLM-5.3-Flash"
             />
           </div>
           <div>

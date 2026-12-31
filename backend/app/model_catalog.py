@@ -373,3 +373,87 @@ STUDENT_PRESETS = [
                 "and micro_batch_size 1-2, and OOMs if you push either.",
     },
 ]
+
+
+# Models that run on this computer (Phase 587). The forms suggested Qwen2.5-Coder, two
+# years old, whatever the computer was. The GGUF files are from whoever made the model or
+# from ggml-org, which makes llama.cpp; the MLX ones from mlx-community, where Apple's
+# own example files are. mlx-lm reads no pictures yet.
+#
+# `size_gb` is what is downloaded. `memory_gb` is the computer it needs: a Mac lends
+# about two thirds of its memory to a model, and one conversation of 32768 tokens has to
+# fit beside the files. scripts/check-shelf.py looks after both every Monday.
+LOCAL_PRESETS = [
+    {
+        "label": "MiniCPM5 2B",
+        "engine": "llamacpp",
+        "model": "openbmb/MiniCPM5-2B-GGUF:Q4_K_M",
+        "size_gb": 1.6,
+        "memory_gb": 8,
+        "released": "2026-09",
+        "note": "The smallest here that calls tools.",
+    },
+    {
+        "label": "Qwen3.5 4B",
+        "engine": "llamacpp",
+        "model": "ggml-org/Qwen3.5-4B-GGUF:Q4_K_M",
+        "size_gb": 3.4,
+        "memory_gb": 8,
+        "released": "2026-02",
+        "note": "Reads pictures too.",
+    },
+    {
+        "label": "MiniCPM5 15B",
+        "engine": "llamacpp",
+        "model": "openbmb/MiniCPM5-15B-A2.5B-GGUF:Q4_K_M",
+        "size_gb": 9.1,
+        "memory_gb": 16,
+        "released": "2026-11",
+        "note": "Fast for what it can do: 2.5B of its 15B work on each word.",
+    },
+    {
+        "label": "Gemma 4 12B",
+        "engine": "llamacpp",
+        "model": "google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0",
+        "size_gb": 7.2,
+        "memory_gb": 16,
+        "released": "2026-06",
+        "note": "Google's own 4-bit files. Reads pictures too.",
+    },
+    {
+        "label": "Qwen3.6 35B-A3B",
+        "engine": "llamacpp",
+        "model": "ggml-org/Qwen3.6-35B-A3B-GGUF:Q4_K_M",
+        "size_gb": 21.2,
+        "memory_gb": 32,
+        "released": "2026-04",
+        "note": "Good at code, and fast: 3B of its 35B work on each word.",
+    },
+    {
+        "label": "Qwen4 35B-A3B",
+        "engine": "llamacpp",
+        "model": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+        "size_gb": 33.5,
+        "memory_gb": 64,
+        "released": "2026-12",
+        "note": "The newest and strongest here.",
+    },
+    {
+        "label": "MiniCPM5 2B",
+        "engine": "mlx",
+        "model": "mlx-community/MiniCPM5-2B-mlx-4Bit",
+        "size_gb": 1.4,
+        "memory_gb": 8,
+        "released": "2026-09",
+        "note": "The smallest here that calls tools.",
+    },
+    {
+        "label": "Qwen3.5 9B",
+        "engine": "mlx",
+        "model": "mlx-community/Qwen3.5-9B-MLX-4bit",
+        "size_gb": 6.0,
+        "memory_gb": 16,
+        "released": "2026-03",
+        "note": "An all-rounder, here without its eyes.",
+    },
+]

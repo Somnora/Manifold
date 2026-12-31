@@ -120,7 +120,7 @@ def validate_model_spec(model: str) -> str:
         raise LocalRunnerError(
             422,
             f"invalid model identifier {model!r}: expected a HuggingFace repo "
-            f"id (e.g. mlx-community/Qwen3-8B-4bit) or a bare .gguf filename "
+            f"id (e.g. mlx-community/Qwen3.5-9B-MLX-4bit) or a bare .gguf filename "
             f"in the local model library",
         )
     return val

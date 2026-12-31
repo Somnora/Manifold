@@ -4,7 +4,8 @@
 app/model_catalog.py promises that: no token, and it fits the card that it is
 listed under. Nobody noticed when that stopped being true. This script asks
 HuggingFace about each model and lets our own planner judge it, at the context
-that the preset fills in.
+that the preset fills in. Of the models for this computer it looks whether the file is
+there, as large as we say, and leaves room for a conversation (Phase 587).
 
 Reads public model pages, never weights. Costs nothing.
 
@@ -19,7 +20,7 @@ HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent.parent / "backend"))
 
 from app.hf_lookup import inspect_model  # noqa: E402
-from app.model_catalog import STUDENT_PRESETS, presets  # noqa: E402
+from app.model_catalog import LOCAL_PRESETS, STUDENT_PRESETS, presets  # noqa: E402
 from app.model_compiler import HardwareOption, PlanRequest, compile_serving_plan  # noqa: E402
 
 # Each tier as Lambda sells it: machine, cards, memory a card, generation, RAM.
@@ -31,6 +32,7 @@ TIERS = {
     "8x B200 1.4TB": ("gpu_8x_b200_sxm6", 8, 180.0, "blackwell", 2900),
 }
 DEFAULT_CONTEXT = 32768     # vllm-serve's own
+LENT = 0.7                  # what a Mac lends to a model of its memory, at most
 
 
 def what_is_wrong(preset: dict, model: dict, serves: bool) -> list[str]:
@@ -63,12 +65,36 @@ def what_is_wrong(preset: dict, model: dict, serves: bool) -> list[str]:
     return wrong
 
 
+def what_is_wrong_here(preset: dict, model: dict) -> list[str]:
+    """The same for a model that runs on this computer."""
+    if model["refused"]:
+        return [f"is not given without a token: {model['refused']}"]
+    if not model["reachable"]:
+        raise OSError(model["error"])
+    size = model["weights_gb"]
+    if preset["engine"] == "llamacpp":
+        tag = preset["model"].split(":")[1]
+        file = next((f for f in model["gguf_files"] if f["tag"] == tag), None)
+        if file is None:
+            return [f"has no file {tag}"]
+        size = file["size_gb"] + (file["projector"] or {}).get("size_gb", 0)
+    if abs(size - preset["size_gb"]) > 0.1:
+        return [f"is {size:.1f} GB, not {preset['size_gb']}"]
+    if size * 1.08 > preset["memory_gb"] * 1.0737 * LENT:
+        return [f"leaves no room for a conversation in {preset['memory_gb']} GB"]
+    return []
+
+
 async def main() -> int:
     shelf = [(p, True) for p in presets()] + [(p, False) for p in STUDENT_PRESETS]
+    shelf += [({**p, "model_id": p["model"].split(":")[0], "tier": "this computer"}, None)
+              for p in LOCAL_PRESETS]
     failed = unread = 0
     for preset, serves in shelf:
         try:
-            wrong = what_is_wrong(preset, await inspect_model(preset["model_id"]), serves)
+            model = await inspect_model(preset["model_id"])
+            wrong = (what_is_wrong_here(preset, model) if serves is None
+                     else what_is_wrong(preset, model, serves))
         except OSError as exc:
             unread += 1
             print(f"      {preset['model_id']} could not be read: {exc}")

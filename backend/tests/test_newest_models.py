@@ -5,8 +5,11 @@ import re
 
 import pytest
 
+from app import localmodels
 from app.hf_lookup import normalize_quantization
-from app.model_catalog import MODEL_PRESETS, SIZES, STUDENT_PRESETS, machines_for, presets
+from app.local_runners import validate_model_spec
+from app.model_catalog import (
+    LOCAL_PRESETS, MODEL_PRESETS, SIZES, STUDENT_PRESETS, machines_for, presets)
 from app.model_compiler import (
     RECIPES, HardwareOption, PlanRequest, compile_serving_plan, match_recipe)
 from tests.test_provider_toggle import use_mock_gcp
@@ -87,6 +90,26 @@ def test_the_page_is_told_for_the_cloud_that_it_asks_about(client):
     use_mock_gcp(client)
     of_google = client.get("/model-presets/machines?provider=gcp").json()
     assert of_google["cheapest"] and not set(of_google["largest"]) & set(of_lambda["largest"])
+
+
+# -- models for this computer (Phase 587) -------------------------------------------
+
+
+def test_what_is_offered_here_can_be_started_and_fits_a_computer():
+    for preset in LOCAL_PRESETS:
+        assert validate_model_spec(preset["model"]) == preset["model"]
+        assert (preset["engine"] == "llamacpp") == (":" in preset["model"])
+        assert preset["memory_gb"] in (8, 16, 32, 64) and len(preset["note"]) <= 80
+        # A Mac lends about two thirds of its memory to a model.
+        assert preset["size_gb"] < preset["memory_gb"] * 1.0737 * 0.7
+    for engine in ("llamacpp", "mlx"):      # there is one for the smallest Mac
+        assert min(p["memory_gb"] for p in LOCAL_PRESETS if p["engine"] == engine) == 8
+
+
+def test_the_forms_are_told_how_much_memory_there_is(client, monkeypatch):
+    monkeypatch.setattr(localmodels, "memory_gb", lambda: None)
+    assert client.get("/local-presets").json() == {
+        "presets": LOCAL_PRESETS, "memory_gb": None}
 
 
 # -- a KV cache that the GPU cannot do ----------------------------------------------

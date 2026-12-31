@@ -6382,6 +6382,12 @@ def create_app(
         from .model_catalog import SIZES, presets
         return {"presets": presets(), "sizes": SIZES}
 
+    @app.get("/local-presets")
+    async def local_presets():
+        """Models for this computer, and how much memory it has (null: cannot tell)."""
+        from .model_catalog import LOCAL_PRESETS
+        return {"presets": LOCAL_PRESETS, "memory_gb": localmodels.memory_gb()}
+
     @app.get("/model-presets/machines")
     async def model_presets_machines(provider: str = "lambda"):
         """The cheapest machine of one cloud for each group of the shelf, and the

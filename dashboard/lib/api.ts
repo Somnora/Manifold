@@ -356,6 +356,16 @@ export type ModelPreset = {
   parameters?: Record<string, unknown>;
 };
 
+// A model that runs on this computer.
+export type LocalPreset = {
+  label: string;
+  engine: "mlx" | "llamacpp";
+  model: string; // for llama.cpp with the file: "owner/repo:Q4_K_M"
+  size_gb: number; // what is downloaded
+  memory_gb: number; // what the computer needs at least
+  released: string;
+  note: string;
+};
 export type ShelfSize = { tier: string; gpus: number; gpu_gb: number; like: string };
 export type ModelShelf = { presets: ModelPreset[]; sizes: ShelfSize[] };
 // What one cloud has for the shelf: the cheapest machine for each group, and the
@@ -1687,6 +1697,8 @@ export const api = {
   policy: () => request<PolicyDoc>("/policy"),
 
   modelShelf: () => request<ModelShelf>("/model-presets"),
+  localPresets: () =>
+    request<{ presets: LocalPreset[]; memory_gb: number | null }>("/local-presets"),
   presetMachines: (provider: string) =>
     request<PresetMachines>(
       `/model-presets/machines?provider=${encodeURIComponent(provider)}`,
