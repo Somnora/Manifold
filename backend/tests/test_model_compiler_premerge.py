@@ -717,6 +717,7 @@ def test_a_quant_method_with_no_recorded_minimum_says_it_was_not_checked():
     ({"quant_method": "gptq", "bits": 4}, "vllm", v100, None),
     ({"quant_method": "compressed-tensors", "format": "pack-quantized"}, "vllm", t4, v100),
     ({"quant_method": "compressed-tensors", "format": "pack-quantized"}, "sglang", a10, t4),
+    ({"quant_method": "compressed-tensors", "format": "mxfp4-pack-quantized"}, "vllm", a10, t4),
     ({"quant_method": "modelopt", "quant_algo": "NVFP4"}, "vllm", t4, v100),
 ])
 def test_four_bit_files_are_checked_against_the_gpu(raw, engine, runs, refuses):
@@ -729,6 +730,19 @@ def test_four_bit_files_are_checked_against_the_gpu(raw, engine, runs, refuses):
     if refuses:
         refused = compile_serving_plan(model, req, [refuses()])["candidates"][0]["blocked"]
         assert f"{engine} cannot load" in refused
+
+
+def test_fp8_inputs_beside_packed_weights_are_not_taken_for_plain_int4():
+    """vLLM's kernels for them want a Hopper card, and what it does on others was not
+    read: said to be unchecked, and counted as packed files all the same."""
+    folded = normalize_quantization({
+        "quant_method": "compressed-tensors", "format": "pack-quantized", "config_groups": {
+            "group_0": {"weights": {"num_bits": 4, "type": "int"},
+                        "input_activations": {"num_bits": 8, "type": "float"}}}})
+    assert folded["method"] == "int4-fp8"
+    plan = compile_serving_plan(dict(quantized("x"), quantization_config=folded),
+                                PlanRequest(model_id="someone/small", workload="chat"), [a10()])
+    assert any("not checked" in w for w in plan["warnings"])
 
 
 @pytest.mark.parametrize("engine, why", [("auto", "a plugin that its image does not have"),

@@ -279,8 +279,8 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # element (int4 packed into I32, fp4 packed into U8). HuggingFace has counted
 # them both ways: by element, which is too few parameters, and since some time
 # in 2026 by parameter, which is too many bytes. The file size tells which.
-_PACKED_METHODS = frozenset({"awq", "gptq", "bnb-4bit", "mxfp4", "nvfp4",
-                             "int4"})
+_PACKED_METHODS = frozenset({"awq", "gptq", "bnb-4bit", "mxfp4", "mxfp6", "nvfp4",
+                             "int4", "int4-fp8"})
 
 _GGUF_QUANT_RE = re.compile(
     r"(?:^|[-_./])((?:UD-)?(?:IQ[1-4]_(?:XXS|XS|S|M|NL)"
@@ -735,9 +735,16 @@ def normalize_quantization(raw: Any) -> dict | None:
                   "fp8" if "FP8" in algo else "modelopt")
     elif qm == "compressed-tensors":
         fmt = str(raw.get("format") or "").lower()
-        method = ("nvfp4" if "nvfp4" in fmt else
-                  "fp8" if "float" in fmt else
-                  "int4" if "pack" in fmt else "compressed-tensors")
+        # What the GPU is asked for differs by format, and also when the inputs of
+        # a layer are FP8 numbers beside packed 4-bit weights (Phase 598).
+        groups = raw.get("config_groups")
+        inputs = [group.get("input_activations") for group in groups.values()
+                  if isinstance(group, dict)] if isinstance(groups, dict) else []
+        method = next((name for name in ("nvfp4", "mxfp4", "mxfp6") if name in fmt), None) or (
+            "fp8" if "float" in fmt else
+            "compressed-tensors" if "pack" not in fmt else
+            "int4-fp8" if any(isinstance(i, dict) and i.get("type") == "float" for i in inputs)
+            else "int4")
     kv = raw.get("kv_cache_scheme") or raw.get("kv_cache_quant_algo")
     if isinstance(kv, dict):
         kv = "fp8" if kv.get("num_bits") == 8 and kv.get("type") == "float" else None

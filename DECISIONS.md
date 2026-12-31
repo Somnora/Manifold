@@ -27010,7 +27010,8 @@ amber "whether this GPU can load it was not checked". The table of what each eng
 
 **Decided:** the table (`QUANT_MIN_CAPABILITY`) has AWQ, GPTQ, packed 4-bit and NVFP4 files too, read in the source of vLLM
 0.36.0 and SGLang 1.0.1. The two differ: packed 4-bit files run on a T4 with vLLM and need an A10 with SGLang.
-`scripts/check-engine-names.py` reads the same classes every Monday, so the numbers do not age.
+`scripts/check-engine-names.py` reads the same classes every Monday, so the numbers do not age. "Packed" is not one thing:
+MXFP4 files in that packing ask for more (8.0), and packed 4-bit weights with FP8 inputs stay "not checked".
 
 Reading them showed that vLLM took bitsandbytes out in August 2026 (PR 43529): it needs a plugin that the image does not
 have. SGLang wants `--load-format bitsandbytes`, which Manifold does not pass. Models named `...-bnb-4bit` are among the most

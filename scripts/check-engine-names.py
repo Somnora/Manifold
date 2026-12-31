@@ -60,6 +60,7 @@ MINIMUMS = {
         "compressed-tensors/fp8": (_SCHEMES + "w8a16_fp8.py", "CompressedTensorsW8A16Fp8"),
         "compressed-tensors/int4": (_SCHEMES + "wNa16.py", "CompressedTensorsWNA16"),
         "compressed-tensors/nvfp4": (_SCHEMES + "w4a4_nvfp4.py", "CompressedTensorsW4A4Fp4"),
+        "compressed-tensors/mxfp4": (_SCHEMES + "w4a4_mxfp4.py", "CompressedTensorsW4A4Mxfp4"),
         "modelopt/fp8": ("modelopt.py", "ModelOptFp8Config"),
         "modelopt/nvfp4": ("modelopt.py", "ModelOptNvFp4Config")}),
     "sglang": ("python/sglang/srt/layers/quantization/", {
@@ -68,6 +69,7 @@ MINIMUMS = {
         "awq": ("awq/awq.py", "AWQConfig"),
         "gptq": ("gptq/gptq.py", "GPTQConfig"),
         "compressed-tensors/int4": (_SCHEMES + "wNa16.py", "CompressedTensorsWNA16"),
+        "compressed-tensors/mxfp4": (_SCHEMES + "w4a16_mxfp4.py", "CompressedTensorsW4A16Mxfp4"),
         "modelopt/fp8": ("modelopt_quant.py", "ModelOptFp8Config"),
         "modelopt/nvfp4": ("modelopt_quant.py", "ModelOptFp4Config")}),
 }

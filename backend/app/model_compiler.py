@@ -74,10 +74,10 @@ FP8_KV_ARCHES = frozenset({"hopper", "ada", "blackwell"})
 QUANT_MIN_CAPABILITY: dict[str, dict[str, int]] = {
     "vllm": {"fp8": 75, "fbgemm_fp8": 80, "mxfp4": 80, "awq": 75, "gptq": 60,
              "compressed-tensors/fp8": 75, "compressed-tensors/int4": 75,
-             "compressed-tensors/nvfp4": 75,
+             "compressed-tensors/nvfp4": 75, "compressed-tensors/mxfp4": 80,
              "modelopt/fp8": 80, "modelopt/nvfp4": 75},
     "sglang": {"fp8": 80, "mxfp4": 80, "awq": 75, "gptq": 60,
-               "compressed-tensors/int4": 80,
+               "compressed-tensors/int4": 80, "compressed-tensors/mxfp4": 80,
                "modelopt/fp8": 89, "modelopt/nvfp4": 80},
 }
 # What an engine cannot read at all as Manifold starts it. Files of bitsandbytes
