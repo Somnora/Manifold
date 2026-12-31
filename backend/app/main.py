@@ -8201,6 +8201,18 @@ def create_app(
             allow_remote_code=req.allow_remote_code,
             max_num_seqs=req.max_num_seqs)
 
+    async def _model_for(model_ref: str, filesystem: str | None,
+                         instance_id: str | None) -> dict:
+        """The same for a machine that runs already (Phase 629): a model of one's own
+        is on the filesystem that it has. That the storage does not show it there
+        refuses nothing, because the machine is asked before the server starts."""
+        if instance_id and model_ref.startswith("/"):
+            filesystem = db.filesystem_of(instance_id) or filesystem
+        model = await _model_metadata(model_ref, filesystem)
+        if instance_id and model.get("source") == "local" and model.get("refused"):
+            model |= {"refused": None, "unread": model["refused"]}
+        return model
+
     async def _lambda_disks() -> list[str]:
         return [fs.name for fs in await lambda_client.list_filesystems()]
 
@@ -8720,7 +8732,7 @@ def create_app(
         if all_clouds:
             plan_req.prefer_persistent = bool(
                 getattr(req, "persistent", False))
-        model = await _model_metadata(req.model_id, req.filesystem)
+        model = await _model_for(req.model_id, req.filesystem, instance_id)
         its_disk = req.filesystem or model.get("filesystem")
         registered = [n for n, _ in orchestrator.providers.items()]
         if provider and provider not in registered:
@@ -9013,7 +9025,7 @@ def create_app(
         # run. For a supplied plan this is where the model is looked up,
         # and where a local path outside /data/models is refused (422).
         model_meta = (plan.get("model") or {}) if req.plan is None else \
-            (await _model_metadata(served_ref, req.filesystem))
+            (await _model_for(served_ref, req.filesystem, req.target_instance_id))
         if model_meta.get("refused"):
             raise HTTPException(409, f"not deployable: {model_meta['refused']}")
         revision = parameters.get("revision") or None

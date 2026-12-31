@@ -261,6 +261,36 @@ def test_a_model_that_is_not_there_costs_no_machine(tmp_path, machine):
         assert counts(client) == before
 
 
+def test_for_a_machine_that_runs_its_own_filesystem_counts(tmp_path):
+    """Phase 629: the same name was on two of them, and somebody had to say which."""
+    from tests.test_reconcile import launch_connected
+    disks = {"manifold-data": merged(), "west": small(QWEN)}
+    disks["west"].files.update(merged().files)
+    app = create_app(make_settings(tmp_path), mock=True, env_path=tmp_path / ".env",
+                     lambda_client=TwoDisks(), storage_factory=lambda fs: disks[fs.name])
+    with TestClient(app) as client:
+        _launch, box = launch_connected(client)
+        said = client.post("/models/plan", json={"model_id": MINE}).json()
+        assert any("say which one is meant" in w for w in said["warnings"])
+        said = client.post("/models/plan", json={"model_id": MINE, "instance_id": box}).json()
+        assert said["model"]["filesystem"] == "manifold-data" and said["weights_gb"] == 8.2
+        assert said["deployable"] and said["hardware"]["instance_id"] == box
+
+
+def test_a_machine_that_runs_is_asked_itself_what_it_has(tmp_path):
+    from tests.test_model_deploy import deploy_client
+    from tests.test_reconcile import launch_connected
+    asked = {"model_id": "/data/models/a-link"}
+    with deploy_client(tmp_path) as client:
+        _launch, box = launch_connected(client)
+        said = client.post("/models/plan", json={**asked, "instance_id": box}).json()
+        assert "Lambda's storage shows no models/a-link on manifold-data." in said["warnings"]
+        assert said["deployable"]
+        said = client.post("/models/deploy", json={
+            **asked, "purpose": "try it", "target_instance_id": box})
+        assert said.status_code == 202, said.text
+
+
 def test_its_download_is_not_held_against_a_small_disk(on_west):
     made = on_west.post("/models/plan", json={"model_id": MINE, "provider": "all"}).json()
     assert not any("download" in str(c["notes"]) + c["blocked"] for c in made["candidates"])

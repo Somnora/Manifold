@@ -27576,3 +27576,13 @@ Google, the file cannot be read before a machine runs, and the server starts wit
 sentences beside it, about its family and its size, were guesses from the name of something that does not exist.
 
 **Alternatives:** none worth writing down.
+
+## 2026-12-31 - Phase 629: for a machine that runs, its own filesystem counts
+
+A plan for a running machine looked for a model of one's own on every filesystem of Lambda. With the same name on two of them it asked which one was meant, and
+a tool of an agent has no field to say it. And where Lambda's storage did not show the model, the deploy was refused, though the machine may well have it.
+
+**Decided:** the filesystem of the named machine is the one that is read. That the model is not seen there is a warning and no refusal: the machine is asked
+before its server starts (Phase 313), and that costs nothing new. For a machine that has yet to be rented it stays a refusal.
+
+**Alternatives:** a `filesystem` argument for the agents' `plan_model_deployment`: the short list of tools has no room left, and `deploy_model` has one.

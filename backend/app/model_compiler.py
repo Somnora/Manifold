@@ -2593,7 +2593,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         and (repo_code is not True or request.allow_remote_code)
         and any(c["kind"] == "launch" and c["verdict"] != "no" and not c["blocked"]
                 and c["capacity"] != "none" for c in fitted))
-    if choose_machine and model.get("unread"):
+    if model.get("unread") and (choose_machine or not require_fit):
         warnings.append(model["unread"])
     if best is not None:
         # Said once more where it will be read: the chosen machine was not
