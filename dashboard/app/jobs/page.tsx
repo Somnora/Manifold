@@ -9,6 +9,7 @@ import {
   downloadRunCapsule,
   type Instance,
   type ModelFit,
+  type ModelPreset,
   type ModelStatus,
   type ShelfEngine,
   type Task,
@@ -230,6 +231,14 @@ export default function JobsPage() {
     setSeed(null);
     setTraining(null);
   }
+  const fillIn = (p: ModelPreset) =>
+    setSeed((s) => ({
+      model_id: p.model_id,
+      parameters: Object.fromEntries(
+        Object.entries(p.parameters ?? {}).map(([name, value]) => [name, String(value)]),
+      ),
+      at: (s?.at ?? 0) + 1,
+    }));
   const offersToStop =
     !auto.enabled &&
     targetInstance !== "" &&
@@ -598,14 +607,11 @@ export default function JobsPage() {
                   machineType={fitInstanceType}
                   // What stands in the form: typing another name chooses none of them.
                   chosen={seed && fitModel === seed.model_id ? seed.model_id : ""}
-                  onChoose={(p) =>
-                    setSeed((s) => ({
-                      model_id: p.model_id,
-                      parameters: Object.fromEntries(
-                        Object.entries(p.parameters ?? {}).map(([name, value]) => [name, String(value)]),
-                      ),
-                      at: (s?.at ?? 0) + 1,
-                    }))}
+                  onChoose={fillIn}
+                  onLlamaCpp={(p) => {
+                    choose("llamacpp-serve");
+                    fillIn(p);
+                  }}
                 />
               )}
 

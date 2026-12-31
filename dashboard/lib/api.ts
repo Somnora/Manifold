@@ -371,7 +371,12 @@ export type ShelfSize = { tier: string; gpus: number; gpu_gb: number; like: stri
 export type ShelfEngine = "vllm" | "sglang" | "llamacpp";
 // "auto": Manifold is to choose the program for the model.
 export type EngineChoice = ShelfEngine | "auto";
-export type ModelShelf = { presets: ModelPreset[]; sizes: ShelfSize[] };
+export type ModelShelf = {
+  presets: ModelPreset[];
+  sizes: ShelfSize[];
+  // What this program does not run, and llama.cpp does.
+  only_llamacpp: ModelPreset[];
+};
 // What one cloud has for the shelf: the cheapest machine for each group, and the
 // largest group that each of its machines can run.
 export type PresetMachines = {

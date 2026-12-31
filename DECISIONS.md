@@ -27337,3 +27337,15 @@ way round: its template did not say that it needs GPU memory, so it started besi
 **Alternatives:** `ray-cluster` as well. It starts Ray, and what runs on that is not known here.
 
 **Not measured:** with a real model across machines.
+
+## 2026-12-31 - Phase 615: a list of models says what only another program runs
+
+Each serving job has models of its own to start with. Qwen4 35B-A3B, one of the newest for a single GPU, runs only with llama.cpp as it is, so on the Jobs page
+it stood under that job alone. Most people take `vllm-serve`, and whoever looked for it there had to think that Manifold does not know it. Since Phase 611 the
+form that rents a machine shows it, but only to those who leave the program to Manifold.
+
+**Decided:** the lists for vLLM and SGLang name it below their own models, at the GPU size that it needs: "Only llama.cpp runs it", with a button
+that changes the job (in the other form: the program) to llama.cpp and fills in the model. `GET /model-presets` says it as `only_llamacpp`.
+
+**Alternatives:** a card among the others: a click on those keeps the job, and here it would change it without a word. A line on every size: it is of no use where
+the model does not fit.

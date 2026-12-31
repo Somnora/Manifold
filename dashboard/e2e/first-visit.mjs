@@ -665,9 +665,26 @@ const install = async (status) => {
   await tab(/^40 GB/).click();
   ok(await offered.count() === 0 && await asked.inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
      "for vLLM it is not offered, and what stands in the form stays");
+  await asked.fill("somebody/else");
+  // It is one of the newest: whoever looks for it is told what runs it (Phase 615).
+  const other = { name: "Use llama.cpp for Qwen4 35B-A3B", exact: true };
+  await form.getByRole("button", other).click();
+  await form.getByRole("button", { name: /^Qwen4 35B-A3B recommended/, pressed: true }).waitFor();
+  ok(await program.inputValue() === "llamacpp" &&
+     await asked.inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+     "but it is named there, and a click takes it with the program that runs it");
   // The same for llama.cpp, whose field has another name (Phase 603).
   await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
-  await page.getByLabel("Template", { exact: true }).selectOption("llamacpp-serve");
+  const job = page.getByLabel("Template", { exact: true });
+  await job.selectOption("vllm-serve");
+  await model(/^MiniCPM5 15B/).waitFor();
+  ok(await page.getByRole("button", other).count() === 0, "at a size where it does not run it is not named");
+  await size(/^40 GB/).click();
+  await page.getByRole("button", other).click();
+  await model(/^Qwen4 35B-A3B recommended/).waitFor();
+  ok(await job.inputValue() === "llamacpp-serve" &&
+     await page.locator('[name="model"]').inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+     "on the Jobs page the click goes to the job of llama.cpp, with the model filled in");
   await size(/^40 GB/).click();
   await model(/^Qwen4 35B-A3B recommended/).click();
   const file = page.locator('[name="model"]');

@@ -6385,8 +6385,9 @@ def create_app(
             engine: Literal["auto", "vllm", "sglang", "llamacpp"] = "vllm"):
         """Curated, ungated models for one engine, in groups by the GPU they need.
         "auto" is for whoever leaves the engine to /models/plan (Phase 611)."""
-        from .model_catalog import presets, sizes
-        return {"presets": presets(engine), "sizes": sizes(engine)}
+        from .model_catalog import only_llamacpp, presets, sizes
+        return {"presets": presets(engine), "sizes": sizes(engine),
+                "only_llamacpp": only_llamacpp(engine)}
 
     @app.get("/local-presets")
     async def local_presets():

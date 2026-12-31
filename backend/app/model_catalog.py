@@ -353,7 +353,7 @@ def presets(engine: str = "vllm") -> list[dict]:
     llama.cpp runs."""
     if engine == "auto":
         return presets("vllm") + [{**preset, "recommended": False}
-                                  for preset in presets("llamacpp") if preset.get("only_here")]
+                                  for preset in only_llamacpp("vllm")]
     if engine == "llamacpp":        # it reads the parsers out of the file itself
         return [{**preset, "parameters": {}} for preset in GGUF_PRESETS]
     shelf = []
@@ -368,6 +368,13 @@ def presets(engine: str = "vllm") -> list[dict]:
             **(_shares_experts(listed) if engine == "vllm" else {}),
             **listed.get("parameters", {})}})
     return shelf
+
+
+def only_llamacpp(engine: str) -> list[dict]:
+    """What the shelf of another engine lacks because only llama.cpp runs it. Whoever
+    looks for the newest model there is told where it is (Phase 615)."""
+    return ([preset for preset in presets("llamacpp") if preset.get("only_here")]
+            if engine in ("vllm", "sglang") else [])
 
 
 def sizes(engine: str = "vllm") -> list[dict]:

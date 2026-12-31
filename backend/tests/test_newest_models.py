@@ -144,6 +144,12 @@ def test_whoever_leaves_the_program_to_manifold_sees_what_only_llama_cpp_runs(cl
     names = {p["label"].split(" (")[0].split(",")[0] for p in presets()}
     assert not names & {p["label"].split(",")[0] for p in added}
     assert whole["sizes"] == client.get("/model-presets").json()["sizes"]
+    # The shelf of one program says what it lacks because only llama.cpp runs it (Phase 615).
+    for engine, lacks in (("vllm", 2), ("sglang", 2), ("llamacpp", 0), ("auto", 0)):
+        shelf = client.get(f"/model-presets?engine={engine}").json()
+        assert len(shelf["only_llamacpp"]) == lacks
+        # Each stands below a group of that shelf, or nobody would see it.
+        assert {p["tier"] for p in shelf["only_llamacpp"]} <= {s["tier"] for s in shelf["sizes"]}
     machines = "/model-presets/machines?provider=lambda&engine="
     assert client.get(f"{machines}auto").json() == client.get(f"{machines}vllm").json()
 

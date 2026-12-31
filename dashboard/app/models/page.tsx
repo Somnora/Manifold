@@ -930,6 +930,10 @@ function DeployModelWizard({
                 machineType=""
                 chosen={modelName(modelId)}
                 onChoose={(p) => setModelId(p.model_id)}
+                onLlamaCpp={(p) => {
+                  setEnginePref("llamacpp");
+                  setModelId(p.model_id);
+                }}
                 renting
               />
             )}

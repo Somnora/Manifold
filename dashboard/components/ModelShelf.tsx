@@ -45,6 +45,7 @@ export function ModelShelf({
   machineType,
   chosen,
   onChoose,
+  onLlamaCpp,
   renting = false,
 }: {
   shelf: Shelf;
@@ -55,6 +56,8 @@ export function ModelShelf({
   machineType: string;
   chosen: string;
   onChoose: (preset: ModelPreset) => void;
+  // One that only llama.cpp runs: the form has to change to that program for it.
+  onLlamaCpp: (preset: ModelPreset) => void;
   // It stands in the form that rents a machine: no way there, and in two columns, so
   // that the rest of that form stays in view.
   renting?: boolean;
@@ -174,6 +177,22 @@ export function ModelShelf({
             </li>
           ))}
       </ul>
+      {shelf.only_llamacpp
+        .filter((p) => p.tier === size.tier)
+        .map((p) => (
+          <p key={p.model_id} className="mt-2 text-xs text-zinc-600">
+            Also for this GPU: <span className="font-medium">{p.label}</span> (
+            {month(p.released)}). Only llama.cpp runs it.{" "}
+            <button
+              type="button"
+              title={p.model_id}
+              onClick={() => onLlamaCpp(p)}
+              className="font-medium text-teal-600 hover:underline"
+            >
+              Use llama.cpp for {p.label}
+            </button>
+          </p>
+        ))}
       <p className="mt-2 text-xs text-zinc-500">
         A click fills in the form. None of them needs a Hugging Face token. Any other
         model: type its name {renting ? "above" : "below"}.
