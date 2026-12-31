@@ -8191,14 +8191,18 @@ def create_app(
             launch_id, caller=current_principal(), confirm_owner=confirm_owner)
 
     @app.get("/launches/{launch_id}/wait")
-    async def wait_launch(launch_id: str, timeout: FiniteFloat = 120.0):
+    async def wait_launch(launch_id: str, timeout: FiniteFloat = 120.0,
+                          until: Literal["settled", "answered"] = "settled"):
         """Long-poll: block until the launch settles (active/failed/terminated)
-        or `timeout` seconds pass, then return the (enriched) record. Replaces
+        or `timeout` seconds pass, then return the (enriched) record. With
+        until=answered only until the cloud gave it a machine or did not. Replaces
         a poll loop of get_launch_status calls while a slow instance boots. The
         per-call wait is capped so the HTTP request never hangs indefinitely; a
         caller that is still booting simply calls again."""
         timeout = max(1.0, min(float(timeout), 300.0))
-        launch = await orchestrator.wait_until_settled(launch_id, timeout)
+        launch = await (
+            orchestrator.first_answer(launch_id, timeout) if until == "answered"
+            else orchestrator.wait_until_settled(launch_id, timeout))
         if launch is None:
             raise HTTPException(404, f"launch {launch_id} not found")
         return _launch_record(

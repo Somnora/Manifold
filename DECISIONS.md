@@ -26931,3 +26931,20 @@ The note itself says two sizes and what to do, without fp16, KV cache and OOM: w
 never have run one.
 
 **Alternatives:** the page reads `basis` and chooses a sentence: the same knowledge in a second place.
+
+## 2026-12-31 - Phase 594: a launch answers with what the cloud said
+
+On the owner's Mac Lambda refused two launches within a second. The agent had a launch id, looked at the spending and at
+the other machines, and asked `wait_for_launch` after that: it heard "no capacity" 52 seconds and two minutes later. A
+free machine is often gone by then.
+
+**Decided:** `launch_gpu` waits up to ten seconds for the cloud's first answer and hands over the launch as it is then:
+`failed` with the reason and what is free instead, or `booting`. So do Autopilot and the agent sessions
+(`orchestrator.first_answer`). For the MCP bridge it is a second request, `GET /launches/{id}/wait?until=answered`: if
+that one fails, the launch still counts and the answer is the one from before.
+
+**Alternatives:** `POST /instances` waits itself: a connection that breaks in those seconds leaves the caller without the
+id of a machine that costs money. A tool that waits for a free GPU: after all eight refusals in the database the agent
+took what the list offered next, within three minutes.
+
+**Not changed:** the Machines page, which shows a failed launch by itself.

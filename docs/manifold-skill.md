@@ -90,7 +90,8 @@ comes from a real incident:
    say what the box is for), and optionally a `name` (the label humans see).
    Filesystems attach only at launch, so one you leave out here means
    relaunching. If the run also needs data from a second one, name it in
-   `extra_filesystems`.
+   `extra_filesystems`. Status `failed`: `error` says why and often what is
+   free.
 3. Give a run that nobody watches one of the two ceilings, or both. Only
    Manifold keeps them: while it is closed, the box runs on.
 4. If the box needs setup (a clone, a pip install), hand it over in the same

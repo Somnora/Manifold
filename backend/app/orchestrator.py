@@ -504,6 +504,10 @@ class _MeshOutcome:
 
 # A launch a poller can stop watching: nothing further will change on its own.
 SETTLED_LAUNCH_STATUSES = frozenset({"active", "failed", "terminated"})
+# The cloud has said neither yes nor no yet. It mostly does within two seconds,
+# and whoever launches for somebody waits this long to hear it (Phase 594).
+UNANSWERED_LAUNCH_STATUSES = frozenset({"launching", "retrying"})
+FIRST_ANSWER_SECONDS = 10.0
 
 # Coarse, stable phase label + one-line human summary for each launch status,
 # so a client shows a real step (and, while booting, a countdown) instead of
@@ -8181,13 +8185,27 @@ class Orchestrator:
         MCP wait tool: one blocking call replaces dozens of get_launch_status
         round-trips (and the tokens they burn) while a slow SXM4 instance boots.
         """
-        loop = asyncio.get_event_loop()
+        return await self._launch_when(
+            launch_id, lambda status: status in SETTLED_LAUNCH_STATUSES, timeout, poll)
+
+    async def first_answer(self, launch_id: str,
+                           timeout: float | None = None) -> dict | None:
+        """The launch's record once the cloud gave it a machine or did not, or
+        after `timeout` seconds. An agent that got the id alone did other things
+        first and heard two minutes later that nothing had been free."""
+        return await self._launch_when(
+            launch_id, lambda status: status not in UNANSWERED_LAUNCH_STATUSES,
+            FIRST_ANSWER_SECONDS if timeout is None else timeout, poll=0.25)
+
+    async def _launch_when(self, launch_id: str, over: Callable[[str], bool],
+                           timeout: float, poll: float) -> dict | None:
+        loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0.0, timeout)
         while True:
             launch = self.db.get_launch(launch_id)
             if launch is None:
                 return None
-            if launch["status"] in SETTLED_LAUNCH_STATUSES:
+            if over(launch["status"]):
                 return launch
             remaining = deadline - loop.time()
             if remaining <= 0:

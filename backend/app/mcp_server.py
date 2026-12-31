@@ -234,7 +234,7 @@ _INSTRUCTIONS = (
     "fine-tuning, clusters, harness sessions) to read when you need one. "
     "Core rules: go through Manifold, never around it (no raw Lambda "
     "API calls, no hand-rolled SSH for long work). Launches are "
-    "asynchronous: launch_gpu returns a launch id immediately; then "
+    "asynchronous: launch_gpu returns a launch id within seconds; then "
     "call wait_for_launch to block until it is 'active' or 'failed' "
     "(one call, not a poll loop - large GPU instances can take 15-40 "
     "min to boot). Termination may be blocked by a safety hook if "
@@ -436,6 +436,8 @@ def _seconds(asked: float | None, least: float = 0.0) -> float:
 
 # One request of a longer wait. The backend holds it up to 300 seconds.
 PARK_SECONDS = 240.0
+# How long launch_gpu waits to hear whether the cloud gave it a machine.
+FIRST_ANSWER_SECONDS = 10.0
 
 
 async def _wait(tool: str, path: str, over, *, note: str, args: dict,
@@ -962,8 +964,8 @@ async def launch_gpu(
 ) -> dict:
     """Launch a GPU instance, through ALL backend guards (budget,
     concurrency, region-filesystem match); a refusal comes back as `error`.
-    Returns a launch record: give its `id` to wait_for_launch until the status
-    is 'active' (SSH up) or 'failed'.
+    Returns a launch record. Status 'failed': no machine, `error` says why.
+    Else give its `id` to wait_for_launch until 'active' (SSH up) or 'failed'.
 
     Call list_launch_options FIRST and pass one of its targets: those have
     capacity right now and sit next to your data. A guessed region usually
@@ -1022,10 +1024,23 @@ async def launch_gpu(
     args = {k: v for k, v in body.items() if k != "bootstrap"}
     if bootstrap:
         args["bootstrap_bytes"] = len(bootstrap.encode())
-    return await _call(
+    result = await _call(
         "launch_gpu", "POST", "/instances",
         note=note, args=args, body=body,
     )
+    launch = result.get("launch")
+    if not launch or "error" in result:
+        return result
+    # The cloud mostly answers within two seconds. What it said belongs to this
+    # call: with the id alone an agent went on to other things, and nothing had
+    # been started. No row in the audit log, and no harm if it does not come.
+    said = await _call(
+        "wait_for_launch", "GET", f"/launches/{launch['id']}/wait", note=note,
+        params={"timeout": FIRST_ANSWER_SECONDS, "until": "answered"},
+        request_timeout=FIRST_ANSWER_SECONDS + 5.0, refused_at_most=1.0, audit_to=[])
+    if said.get("id") == launch["id"]:
+        result["launch"] = {key: said.get(key, launch[key]) for key in launch}
+    return result
 
 
 @mcp.tool()

@@ -978,7 +978,9 @@ class Autopilot:
             # The type that was asked for, and whose price the card named.
             allow_fallback_types=False,
         )
-        return {"launch": {k: launch[k] for k in ("id", "status")}}
+        launch = await self.orchestrator.first_answer(launch["id"]) or launch
+        return {"launch": {k: launch[k] for k in ("id", "status", "error")
+                           if k != "error" or launch["status"] == "failed"}}
 
     async def _act_get_launch_status(self, args: dict) -> dict:
         launch = self.db.get_launch(str(args["launch_id"]))

@@ -1137,6 +1137,16 @@ async def test_launch_goes_through_request_launch_tagged_with_the_session(ops):
         {"session": SID, "tool": "manifold_ops", "ok": True, "op": "launch_gpu"}]
 
 
+async def test_a_session_hears_at_once_that_nothing_is_free(ops, mock_client):
+    """It was told to poll a launch that the cloud had refused (Phase 594)."""
+    from tests.test_the_first_answer import nothing_free
+    nothing_free(mock_client)
+    _prepared, out = await op(ops, "launch_gpu", A10)
+    said = json.loads(out.text)
+    assert said["launch"]["status"] == "failed" and "next" not in said
+    assert said["launch"]["error"].startswith("No capacity after 1 attempt")
+
+
 async def test_a_session_is_told_the_cloud_it_forgot(ops, monkeypatch):
     """Nobody is asked about it, and nothing is launched (Phase 571)."""
     from app.preferences import PreferenceStore

@@ -593,8 +593,11 @@ async def _launch_gpu(ctx, args, principal):
         name=args.get("name") or "", created_by=principal,
         purpose=f"{session_purpose_prefix(session_id(ctx))} {purpose}",
         allow_fallback_types=False)
-    return {"launch": _present(launch, ("id", "status", "provider", "region",
-                                        "requested_type")),
+    launch = await orchestrator.first_answer(launch["id"]) or launch
+    said = _present(launch, ("id", "status", "provider", "region", "requested_type"))
+    if launch["status"] == "failed":
+        return {"launch": {**said, "error": launch["error"]}}
+    return {"launch": said,
             "next": "poll get_launch_status with this launch id until its status is "
                     "active or failed; large GPUs can take 15-40 minutes to boot"}
 
