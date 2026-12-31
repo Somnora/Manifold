@@ -27431,3 +27431,13 @@ and type the name of the file or folder that the last one had written: `kept-mai
 that queues all six jobs: a person looks at the training data and at the config in between, and `depends_on` chains the rest already.
 
 **Not changed:** `llm-eval` still asks for the file with the held-back questions. Which one belongs to a model is not written down anywhere.
+
+## 2026-12-31 - Phase 620: Ctrl-C in the terminal here, however Manifold was started
+
+A shell starts a program with `&` from a script so that it ignores Ctrl-C (SIGINT). Whatever that program starts takes this over. With Manifold started in
+this way, Ctrl-C did nothing in its terminal on this computer. The test suite found it, when its files ran beside each other from such a script.
+
+**Decided:** the process that becomes the shell first gives every signal its usual meaning, as a terminal program does. That also covers `nohup`: a closed tab
+ended its programs only after the wait for those that ignore the hangup.
+
+**Not changed:** the jobs and tools that Manifold starts without a terminal. It ends them with SIGTERM and SIGKILL, which nobody starts them ignoring.

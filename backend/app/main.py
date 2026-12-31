@@ -4285,6 +4285,11 @@ def create_app(
             # database handles. _exit skips all of that - no unwinding, no
             # atexit, no shared-state teardown.
             try:
+                # What we ignore, every program in the shell would ignore too: started
+                # with "&" from a script we ignore SIGINT, and Ctrl-C did nothing here.
+                for one in signal.valid_signals():
+                    with contextlib.suppress(OSError, ValueError):   # SIGKILL has no other
+                        signal.signal(one, signal.SIG_DFL)
                 with contextlib.suppress(OSError):
                     os.chdir(folder)
                 os.execvpe(shell, [shell, "-l"], env)

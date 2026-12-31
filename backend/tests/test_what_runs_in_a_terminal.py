@@ -3,6 +3,7 @@ when something runs there (Phase 520). A real shell, like the other tests of
 the local terminal; the one on a machine is the mock's."""
 
 import os
+import signal
 import time
 
 import pytest
@@ -50,6 +51,21 @@ def test_a_shell_here_says_what_runs_in_front(client, monkeypatch):
         assert until(client, NOTHING) == NOTHING
         ws.send_json({"type": "close"})
     assert runs(client) == NOTHING                      # there is no such shell
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX pty only")
+def test_ctrl_c_works_here_also_when_manifold_itself_ignores_it(client, monkeypatch):
+    """Phase 620. `manifold-backend &` in a script: such a program is started with SIGINT
+    ignored, and so was everything in its terminal."""
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        with local_terminal(client, "?session=s1") as ws:
+            ws.send_json({"type": "input", "data": "sh -c 'kill -INT $$; echo al''\"\"''ive'; echo en''ded\r"})
+            assert "alive" not in read_until(ws, "ended")
+            ws.send_json({"type": "close"})
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
 def test_of_a_shell_on_a_machine_nobody_can_tell(client):
