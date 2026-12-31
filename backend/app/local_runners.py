@@ -48,6 +48,9 @@ from typing import Any, Callable, Iterable
 from . import localmodels
 from .brains import which_with_fallback
 from .config import for_programs
+from .data_safety import describe_size
+from .disk import keep_room
+from .hf_lookup import gguf_of_tag, least_download_gb, split_model_ref
 
 logger = logging.getLogger("manifold.local_runners")
 
@@ -56,6 +59,9 @@ PORT_RANGE_START = 18100
 PORT_RANGE_END = 18999
 LOG_TAIL_LINES = 200
 STOP_GRACE_SECONDS = 5.0
+# How long a start waits to hear how large a model is. Without an answer it goes
+# on: there may be no network, and the model may be on this computer already.
+SIZE_SECONDS = 15.0
 
 # Model identifiers accepted for MLX repos or llama-server `-hf` specs.
 # Rejects leading dashes (option injection), spaces, quotes, and traversal.
@@ -293,6 +299,34 @@ def why_it_failed(lines: Iterable[str]) -> str | None:
     return why
 
 
+def downloads_folder(engine: str, env: dict[str, str]) -> Path:
+    """Where this program keeps what it brings from Hugging Face. Both go by the
+    same variables; llama-server has one more, before the others."""
+    whole = ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE")
+    for name in ("LLAMA_CACHE", *whole) if engine == "llamacpp" else whole:
+        if env.get(name):
+            return Path(env[name]).expanduser()
+    if env.get("HF_HOME"):
+        return Path(env["HF_HOME"]).expanduser() / "hub"
+    cache = env.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(cache) / "huggingface" / "hub"
+
+
+def already_here(folder: Path, repo: str, names: Iterable[str] | None) -> int:
+    """How many bytes of these files of a repo are in that folder; without names,
+    of its weights. What is there in part counts: the download goes on with it."""
+    ours = folder / f"models--{repo.replace('/', '--')}"
+    sizes: dict[str, int] = {}
+    for path in ours.glob("snapshots/*/**/*"):
+        name = "/".join(path.relative_to(ours).parts[2:])
+        wanted = name.endswith(".safetensors") if names is None else name in names
+        if wanted and path.is_file():
+            sizes[name] = path.stat().st_size
+    return sum(sizes.values()) + sum(
+        path.stat().st_size for path in ours.glob("blobs/*")
+        if path.suffix in (".incomplete", ".downloadInProgress"))
+
+
 def stable_id(engine: str, served_model: str) -> str:
     """The same for the same model, so that its name is, too."""
     return "lr_" + hashlib.sha256(f"{engine} {served_model}".encode()).hexdigest()[:8]
@@ -414,6 +448,7 @@ class LocalRunnerManager:
         apple_silicon: bool | None = None,
         mlx_module_probe: Callable[[], bool] | None = None,
         db: Any = None,
+        look_up: Callable[[str], Any] | None = None,
     ):
         self._library_dir_fn = library_dir_fn
         self._which = which
@@ -423,6 +458,7 @@ class LocalRunnerManager:
         self._runners: dict[str, ManagedRunner] = {}
         self._db = db                   # None: nothing is known after a restart
         self._ending: asyncio.Task | None = None
+        self._look_up = look_up         # a model's metadata, as hf_lookup.py gives it
 
     def recall(self) -> None:
         """At the start: list what ran when Manifold was closed, so that it can be
@@ -486,6 +522,53 @@ class LocalRunnerManager:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
+
+    async def _refuse_what_cannot_fit(self, engine: str, model: str,
+                                      on_gpu: bool) -> None:
+        """The program downloads the model by itself, and looks at neither the disk
+        nor the memory first. So a name was enough to fill the disk (Phase 600)."""
+        if self._look_up is None or "/" not in model:
+            return
+        try:
+            meta = await asyncio.wait_for(self._look_up(model), SIZE_SECONDS)
+        except asyncio.TimeoutError:
+            return
+        size_gb = least_download_gb(meta, model)
+        if size_gb is None or bool(meta.get("is_gguf")) != (engine == "llamacpp"):
+            return                      # the program says itself what is wrong
+        repo, tag = split_model_ref(model)
+        names = None
+        if engine == "llamacpp":
+            entry = gguf_of_tag(meta["gguf_files"], tag)
+            names = {*entry["files"], *([entry["projector"]["file"]]
+                                        if entry.get("projector") else [])}
+        folder = downloads_folder(engine, for_programs())
+        size = int(size_gb * 1e9)
+
+        def look() -> str | None:
+            coming = size - already_here(folder, repo, names)
+            if coming < max(size / 100, 1e7):       # the sizes are rounded to 10 MB
+                return None
+            memory = localmodels.memory_gb()
+            apple = is_apple_silicon() if self._apple_silicon is None else self._apple_silicon
+            if apple and on_gpu and memory and size > memory * 1e9:
+                return (f"it is {describe_size(size)}, and this computer has "
+                        f"{describe_size(int(memory * 1e9))} of memory. Take a smaller "
+                        "one, or run it on a GPU machine")
+            there = next(p for p in (folder, *folder.parents) if p.is_dir())
+            try:
+                keep_room(there, coming)
+            except OSError as exc:
+                return f"{exc.strerror}. Free some space, or take a smaller one"
+            return None
+
+        try:
+            why = await asyncio.to_thread(look)
+        except OSError as exc:
+            logger.warning("could not look for %s in %s: %s", model, folder, exc)
+            return
+        if why:
+            raise LocalRunnerError(409, f"{model} was not downloaded: {why}.")
 
     def detect(self) -> dict[str, dict]:
         """Truthful availability check of local workstation inference engines."""
@@ -568,6 +651,7 @@ class LocalRunnerManager:
 
         if self._ending is not None:    # it has the memory, and maybe the port
             await asyncio.wait({self._ending})
+        await self._refuse_what_cannot_fit(eng, (model or "").strip(), n_gpu_layers > 0)
         used_ports = {
             r.port for r in self._runners.values() if r.status == "running"
         }

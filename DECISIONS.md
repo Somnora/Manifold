@@ -27050,3 +27050,26 @@ may have the model before our table says so. Naming the maker's fork as an image
 the user's token.
 
 **Not measured:** no model of Mistral was started for this.
+
+## 2026-12-31 - Phase 600: a model that does not fit this computer is not downloaded
+
+"Run a model on this computer" takes any name on Hugging Face, and `llama-server` or MLX downloads it by itself. Neither looks at the
+disk or the memory first, and nor did we: only the models we offer were filtered. A link to `unsloth/GLM-5.3-GGUF` would have begun to
+download 801 GB to a Mac with 7 GB free and 8 GB of memory. A full disk harms everything else on that computer, our database too.
+
+**Decided:** before the program starts, the size of what it would load is asked of the Hub, as for a GPU machine: the one GGUF file that
+`llama-server` takes, with its vision part, or the weights that MLX loads. What is in the download folder already is taken off. What
+is left has to fit on the disk, with the 0.5 GB that every long copy leaves free. On a Mac with Apple Silicon the model has to fit into
+the memory as well. Otherwise the start is refused with both numbers, for the page and for agents.
+
+- Tried with the real `llama-server` 1.1.1 and a 19 MB model: it keeps its files where we look, and with a disk that is said to be full
+  the model that is here starts, while another file of the same repo is refused.
+- Without an answer from the Hub within 15 seconds the program starts as before. There may be no network, and the model may be here.
+- A model in our own library is not looked at: nothing is downloaded.
+
+**Alternatives:** a warning in the form with a button "anyway": a download that cannot fit has no use. Refusing by memory on other
+computers: a graphics card has its own memory, which we do not know, and without one llama.cpp reads the file as it goes. Downloading
+the model ourselves first: MLX and `llama-server` have a folder that other programs share.
+
+**Not covered:** `llama-server` from before it kept its files in the Hugging Face folder. A model of its old folder counts as not
+here, which matters only while the disk is nearly full or the model is larger than a Mac's memory.

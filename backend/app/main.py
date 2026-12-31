@@ -1655,7 +1655,8 @@ def create_app(
                           cancel_task=dispatcher.cancel_task)
     from .brains import BrainRegistry
     from .local_runners import LocalRunnerError, LocalRunnerManager
-    local_runners = LocalRunnerManager(library_dir_fn=lambda: _library(), db=db)
+    local_runners = LocalRunnerManager(library_dir_fn=lambda: _library(), db=db,
+                                       look_up=lambda ref: _model_metadata(ref))
     pull_manager = localmodels.PullManager()
     brains = BrainRegistry(
         settings, orchestrator, queue, templates,
