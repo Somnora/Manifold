@@ -18,6 +18,7 @@ in a terminal passes on settings that hide it when it does not.
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,10 +76,10 @@ class App:
 class Bridge:
     """An MCP client that asks for the instances."""
 
-    def __init__(self, env: dict, log: Path):
+    def __init__(self, env: dict, log: Path, program: list[str] = PROGRAM):
         self.log = log
         self.process = subprocess.Popen(
-            [*PROGRAM, "--mcp"], env=env, text=True, encoding="utf-8",
+            [*program, "--mcp"], env=env, text=True, encoding="utf-8",
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log.open("a"))
         self.asked = 0
         self.ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -170,6 +171,32 @@ def check_what_it_starts(app: App, folder: Path, data: Path) -> None:
        "the terminal knows what it is, opens at home and finds that program", said[-600:])
 
 
+def check_an_update_of_the_app(folder: Path, env: dict, log: Path) -> None:
+    """A coding agent's session stays open while the app is updated. The program
+    reads its modules from its own file, and another one is there afterwards:
+    every tool of such a session failed until it was reconnected (Phase 596)."""
+    installed = folder / "installed"
+    shutil.copytree(Path(PROGRAM[0]).parent, installed, symlinks=True)
+    program = installed / Path(PROGRAM[0]).name
+    bridge = Bridge(env, log, [str(program), *PROGRAM[1:]])
+    limit = threading.Timer(60, bridge.process.kill)    # a broken one may never answer
+    limit.start()
+    try:
+        size = program.stat().st_size
+        program.unlink()
+        program.write_bytes(bytes(size))
+        said = bridge.instances()
+        ok('"instances"' in said, "an agent's open session works on after an update", said)
+        program.unlink()
+        said = bridge.ask("tools/call", {"name": "get_skill", "arguments": {}})
+        ok("Manifold" in said["content"][0]["text"] and not said.get("isError"),
+           "and when the app was moved away", said)
+    finally:
+        limit.cancel()
+        bridge.process.kill()
+        bridge.process.wait(30)
+
+
 def check(folder: Path) -> None:
     data, log = folder / "data", folder / "log.txt"
     data.mkdir()
@@ -206,6 +233,7 @@ def check(folder: Path) -> None:
         ok('"instances"' in said, "the agent finds it, with its token", said)
         if not WINDOWS:
             check_what_it_starts(app, folder, data)
+            check_an_update_of_the_app(folder, env, log)
         again = start()
         ok(again.said == f"manifold: already serving on {app.url}" and again.process.wait(30) == 0,
            "opened twice, the second says where the first one is", again.said)

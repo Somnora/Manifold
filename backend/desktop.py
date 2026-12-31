@@ -164,6 +164,20 @@ def _token() -> str:
             "MANIFOLD_API_TOKEN") or "")
 
 
+def _load_what_comes_late() -> None:
+    """What the bridge would load at its first call, or later. The packed
+    program reads its modules from its own file, and an update of the app puts
+    another file there: in a session that was open meanwhile every tool failed,
+    for 30 hours, with "incorrect header check" (Phase 596). The test
+    test_an_update_in_an_open_session.py names what is missing here."""
+    import concurrent.futures.thread  # noqa: F401 - asyncio.to_thread
+    import encodings.idna  # noqa: F401 - a host that is a name
+    import httpcore._backends.anyio  # noqa: F401 - the first connection
+
+    from app import mcp_server
+    mcp_server.load_now()
+
+
 def run_mcp() -> None:
     """Run the MCP stdio bridge in place of the server.
 
@@ -177,6 +191,7 @@ def run_mcp() -> None:
     from app import mcp_server
     url = os.environ.get("MANIFOLD_API_URL")
     mcp_server.the_app = lambda: (url or _where_the_app_is(), _token())
+    _load_what_comes_late()
     mcp_server.main()
     # The library has closed stdout with its last answer. The packaged program
     # flushes it once more when it ends, and that left a traceback in the

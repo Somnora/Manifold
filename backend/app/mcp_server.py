@@ -223,7 +223,13 @@ class _Bridge(FastMCP):
             # dry run, was told "ok" (Phase 191).
             raise ValueError(f"{name} has no argument {', '.join(unknown)}, so nothing "
                              f"was done. It takes: {', '.join(takes)}.")
-        return [_on_one_line(block) for block in await super().call_tool(name, arguments)]
+        try:
+            blocks = await super().call_tool(name, arguments)
+        except Exception as exc:
+            if hint := _after_an_update():
+                raise ValueError(f"{str(exc).rstrip('.')}.{hint}") from exc
+            raise
+        return [_on_one_line(block) for block in blocks]
 
 
 _INSTRUCTIONS = (
@@ -304,9 +310,46 @@ class _TokenForManifold(httpx.Auth):
         self._heard = time.monotonic()
 _drift_note: str | None = None
 _drift_asked = 0.0
+# Which program this is: its version, and the file it was started from. Both are
+# read at the start (load_now), because after an update of the app the new one
+# is there, and the old bridge took itself for the new one.
+_my_version = ""
+_my_file: tuple[int, int, int] | None = None
+
+
+def _program_file() -> tuple[int, int, int] | None:
+    try:
+        at = os.stat(sys.executable)
+    except OSError:
+        return None
+    return at.st_dev, at.st_ino, at.st_mtime_ns
+
+
+def load_now() -> None:
+    """Called by the packed program before it answers anybody (desktop.py)."""
+    global _my_version, _my_file
+    _my_version, _my_file = _bridge_version(), _program_file()
+    httpx.AsyncClient()                 # loads what it connects with
+    if the_app is not None:
+        try:
+            the_app()
+        except Exception:   # noqa: BLE001 - the first call says what is wrong
+            pass
+
+
+def _after_an_update() -> str:
+    """For an error in a session that was open while the app was updated."""
+    if _my_file is None or _program_file() == _my_file:
+        return ""
+    return (" The Manifold app was updated or moved while this session was open, and "
+            "this connection is still the program from before. If this error makes no "
+            "sense, ask the user to reconnect Manifold: in Claude Code with /mcp, "
+            "elsewhere by starting the session again.")
 
 
 def _bridge_version() -> str:
+    if _my_version:
+        return _my_version
     try:
         from importlib.metadata import version
         return version("manifold-backend")
@@ -325,7 +368,8 @@ def _drift_between(mine: str, backend: str) -> str:
                 f"if it was updated already.")
     return (f"your MCP bridge is v{mine} but the backend is v{backend}: tools "
             f"added since your session started are invisible to you. Restart "
-            f"your session to refresh the tool schema.")
+            f"your session to refresh the tool schema; in Claude Code it is "
+            f"enough that the user reconnects Manifold with /mcp.")
 
 
 async def _version_drift() -> str:

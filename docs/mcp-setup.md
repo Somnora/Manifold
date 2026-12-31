@@ -276,6 +276,13 @@ Cursor and other clients take the same two fields (command plus
 and that client still times out, the deadline belongs to the client and
 its logs are the next place to look.
 
+## After an update of the app
+
+A session that was open during the update works on, with the tools of the version it
+started with. To get the new ones, reconnect Manifold: in Claude Code with `/mcp`,
+elsewhere by starting the session again. A session from version 0.3.5 or older has to be
+reconnected: there every tool can fail with "incorrect header check".
+
 ## Showing an agent only some of the tools
 
 An agent reads the definition of every tool it is given, in every session.

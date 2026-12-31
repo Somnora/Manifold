@@ -26962,3 +26962,29 @@ the first of them is the nearest.
 
 **Alternatives:** a button that lists them: nobody can use one of them for this model, and `/models/plan` still returns
 all for an agent.
+
+## 2026-12-31 - Phase 596: the app is updated while a coding agent has a session open
+
+The owner's app was updated on 2026-12-28. A Claude Code session that was open meanwhile got "Error -3 while decompressing
+data: incorrect header check" from every tool, also from `get_skill`, for 30 hours, until it was reconnected. Its agent
+wrote a script that started a fresh bridge for each question, and worked through that.
+
+The packed program does not load all its modules at the start. PyInstaller's loader opens the program's own file for each
+module it needs later and reads at the place it noted at the start. After an update another file is there. The bridge had
+loaded 600 modules when it was ready and wanted 79 more for its first call: the HTTP client connects only then, and
+`desktop.py` reads the app's address with `app.config`. A session that had used Manifold before the update only lost
+uploads. The check of the packed program keeps a bridge open too, but nothing had ever replaced the file under it. For an
+app that was moved away the loader ends the program.
+
+**Decided:** `--mcp` loads all of it before it answers anybody (about 0.1 seconds more). The bridge keeps the version it was
+started with; it had read that late too and took itself for the new one, so the note about two versions never came. Any
+error after an update ends with what happened and how the user reconnects. Measured over all 89 tools: 80 modules after the
+start before, none now. A test runs the bridge with every later import refused; the check of the packed program, which every
+release build runs, replaces the program's file under an open session.
+
+**Alternatives:** the bridge starts itself again when its file has changed: the client's session would have to be carried
+over, and the tools it knows are the old ones anyway. One file per module instead of an archive (`--debug noarchive`): the
+new version's modules would load into the old program.
+
+**Not changed:** who updates to the release with this change still has the old bridge in open sessions: the release notes
+say to reconnect them.
