@@ -61,6 +61,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from random import Random
 
+from .hf_fixtures import FIXTURES
 from .lambda_api import DEFAULT_MOCK_TYPES, InstanceInfo
 from .machine_names import gpu_of, short_gpu
 
@@ -446,7 +447,10 @@ def add_files(storage, now_iso: str) -> None:
     """What the invented jobs read and wrote, on the mock filesystem. The
     dates are those of the jobs, roughly."""
     now = _parse(now_iso)
-    for name, size, hours_ago in _FILES:
+    # Its config is really there, because a plan for the model reads it (Phase 630).
+    config = f"models/{_MODEL}/config.json"
+    storage.put(config, json.dumps(FIXTURES[_BASE_MODEL]["config"], indent=2).encode())
+    for name, size, hours_ago in (*_FILES, (config, storage.files[config], 67.7)):
         storage.files[name] = size
         storage.modified[name] = _iso(now - timedelta(hours=hours_ago))
 
@@ -458,6 +462,7 @@ _CREATED_BY = "demo"
 
 # The model that the invented jobs make: trained, merged, and served now.
 _MODEL = "support-8b"
+_BASE_MODEL = "Qwen/Qwen3-8B"
 
 # The A10 had too little memory for the training, an A100 did it, and then the
 # adapter was merged.

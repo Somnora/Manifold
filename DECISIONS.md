@@ -27586,3 +27586,13 @@ a tool of an agent has no field to say it. And where Lambda's storage did not sh
 before its server starts (Phase 313), and that costs nothing new. For a machine that has yet to be rented it stays a refusal.
 
 **Alternatives:** a `filesystem` argument for the agents' `plan_model_deployment`: the short list of tools has no room left, and `deploy_model` has one.
+
+## 2026-12-31 - Phase 630: the model of the demo can be served
+
+The demo has a model that its invented jobs trained, and it runs on the invented machine. Since a plan reads the files of a model (Phase 625), the deploy form
+said of the same model that it cannot be served, because there is no config.json: the demo's files were a name and a size.
+
+**Decided:** the demo's filesystem holds the config.json that such a model has, with its contents, taken from the made-up Qwen3 8B that the demo knows already.
+The plan is worked out by the same code as for a real model.
+
+**Alternatives:** saying nothing about models in the demo: then it would not show what the form does with them.

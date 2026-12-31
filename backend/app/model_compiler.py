@@ -1682,7 +1682,7 @@ def cannot_load(model: dict, engine: str) -> str | None:
                 f"{QUANT_NOT_READ[engine][method]}. Take the model that it was made from, "
                 f"or a version of it in AWQ, GPTQ, FP8 or GGUF")
     elif form in ("diffusers", "no config"):
-        why = (f"{_ENGINE_NAMES[engine]} starts from a config.json, and this repo has none"
+        why = (f"{_ENGINE_NAMES[engine]} starts from a config.json, and there is none"
                + (": it is a pipeline for the diffusers library" if form == "diffusers"
                   else ""))
     elif (task in _OTHER_TASKS and model.get("config_available")

@@ -357,6 +357,24 @@ def test_the_model_that_is_served_comes_from_the_jobs_before(mock_db, mock_db_pa
     assert len({i[:8] for i in tasks}) == JOBS
 
 
+def test_the_model_from_the_jobs_can_be_served(tmp_path):
+    """Phase 630: its files were a name and a size, so the form refused it: "vLLM starts
+    from a config.json, and this repo has none"."""
+    from app.main import create_app
+    from fastapi.testclient import TestClient
+    from tests.conftest import make_settings
+
+    app = create_app(make_settings(tmp_path), mock=True, mock_seed_days=30,
+                     env_path=tmp_path / ".env")
+    with TestClient(app) as client:
+        plan = client.post("/models/plan", json={
+            "model_id": "/data/models/support-8b", "filesystem": "manifold-data"}).json()
+    assert plan["deployable"] and plan["weights_gb"] == 16.38
+    assert plan["model"]["num_hidden_layers"] == 36
+    assert plan["parameters"]["tool_call_parser"] == "hermes"
+    assert not any("config.json" in warning for warning in plan["warnings"])
+
+
 def test_the_jobs_are_ones_that_the_templates_take(mock_db, mock_db_path):
     from app.dispatcher import coerce_parameters, output_paths_for
     from app.templates import load_templates
