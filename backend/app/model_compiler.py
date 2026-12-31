@@ -2568,6 +2568,16 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             f"Manifold does not launch a machine on that guess. Choose the "
             f"machine yourself (instance_type) once the real size is "
             f"checked, or run it on a machine that is connected already")
+    # A person may still name one: a model of one's own is on a filesystem, where
+    # nobody can read its size before a machine runs, and the form of the pages let
+    # nobody launch one for it (Phase 624).
+    choose_machine = (
+        require_fit and not deployable and (best is None or weights_from_name)
+        and not (cluster_refusal or model.get("refused") or no_engine)
+        and (repo_code is not True or request.allow_remote_code)
+        and (bool(weights_from_name) or weights_gb is None)
+        and any(c["kind"] == "launch" and c["verdict"] != "no" and not c["blocked"]
+                and c["capacity"] != "none" for c in fitted))
     if best is not None:
         # Said once more where it will be read: the chosen machine was not
         # checked against a quantized checkpoint's GPU requirement.
@@ -2762,6 +2772,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         "memory": (best or {}).get("memory"),
         "verdict": verdict,
         "deployable": deployable,
+        "choose_machine": choose_machine,   # not deployable, but for one that is named
         # None: the repo brings code, and we do not know who can do without.
         "requires_remote_code": repo_code,
         "revision_pinned": revision_pinned,

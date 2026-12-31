@@ -229,6 +229,10 @@ def validate_alias(raw, *, providers: Sequence[str],
         raise AutowakeConfigError(
             "'filesystem' must be a string (\"\" for scratch only)")
     out["filesystem"] = filesystem.strip()
+    if out["model_id"].startswith("/") and not out["filesystem"]:
+        raise AutowakeConfigError(
+            f"{out['model_id']} is on a filesystem, and a machine has only the one "
+            f"that it is launched with: say which one with 'filesystem'")
     out["max_active_seconds"] = _number(raw, "max_active_seconds",
                                         *active_bounds)
     out["idle_timeout_seconds"] = _number(raw, "idle_timeout_seconds",

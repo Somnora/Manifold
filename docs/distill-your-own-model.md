@@ -332,7 +332,10 @@ This folds the adapter into the base weights and writes a standalone
 HuggingFace model to `models/distill-v1-merged/`. The base repo is read from
 the adapter's own config, so you usually pass nothing else. From here you
 can serve it (`vllm-serve` with `model_id: /data/models/distill-v1-merged`)
-or download the folder and run it anywhere.
+or download the folder and run it anywhere. When no machine is running, the form
+of that job leads to the one that rents a machine for it, with the filesystem
+that the model is on. Manifold cannot read there how large your model is, so you
+choose the machine yourself.
 
 Ask it the way it was trained: one user message with the instruction from step
 3, word for word, an empty line, and then the record as JSON. (Qwen3 0.6B and 1.7B

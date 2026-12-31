@@ -348,8 +348,9 @@ export default function JobsPage() {
   }, [fitQuestion, fitModel, fitInstanceType, fitProvider]);
   // The wizard that rents a machine for a model, with the one that is typed here.
   const deploy = deployLink(
-    fitModel.trim() && !fitModel.startsWith("/") ? modelName(fitModel) : "",
+    modelName(fitModel),
     engine,
+    fitModel.startsWith("/") ? filesOn : "",
   );
   // Never the verdict on the model or the GPU before.
   const shownFit = fitQuestion && fit?.of === fitQuestion ? fit.answer : null;

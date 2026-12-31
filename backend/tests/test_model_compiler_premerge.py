@@ -557,7 +557,7 @@ def test_deploy_does_not_auto_launch_on_a_name_guessed_size(tmp_path):
         # Naming the machine is the caller's own decision: that launches.
         resp = client.post("/models/deploy", json={
             "model_id": path, "purpose": "p", "auto_launch": True,
-            "max_active_seconds": 3600,
+            "max_active_seconds": 3600, "filesystem": "manifold-data",
             "instance_type": "gpu_1x_h100_pcie"})
         assert resp.status_code == 202, resp.text
         assert counts(client) == (before[0] + 1, before[1] + 1)

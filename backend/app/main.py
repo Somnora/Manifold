@@ -711,6 +711,9 @@ class ModelPlanRequest(RequestModel):
     persistent: bool = False
     # Plan for exactly this connected instance instead of the catalog.
     instance_id: str | None = None
+    # The one that a model in /data/models is on (Phase 624): only machines that
+    # can have it are listed. Left out, those that can have any of yours.
+    filesystem: str | None = Field(default=None, max_length=128)
     enable_lora: bool = False
     # auto | none | fp8 (weight quantization at load) | a GGUF quant tag
     quant_preference: str = Field(default="auto", max_length=32,
@@ -8417,6 +8420,25 @@ def create_app(
             regions = priced or regions
         return regions[0]
 
+    async def _filesystem_region(provider: str | None, name: str | None) -> str | None:
+        """Where a filesystem is, for a launch that names no region."""
+        if not name or not provider:
+            return None
+        there = (await orchestrator.storage_for_launch(provider)).get("filesystems", [])
+        return next((fs["region"] for fs in there if fs["name"] == name), None)
+
+    async def _not_on_a_new_machine(path: str, provider: str) -> str:
+        """Why no machine is rented for a model that it could never read (Phase
+        624): it cost money until its server had failed."""
+        said = f"Nothing was launched: {path} is on a filesystem"
+        if not orchestrator.providers.get_provider(provider).filesystem_supported:
+            return (f"{said}, and machines from {cloud_name(provider)} have only "
+                    f"their own disk. Choose one from another cloud.")
+        there = (await orchestrator.storage_for_launch(provider)).get("filesystems", [])
+        names = ", ".join(f"{fs['name']} ({fs['region']})" for fs in there)
+        return (f"{said}, and a machine has only the one that it is launched with. "
+                f"Say which one with filesystem" + (f": {names}." if names else "."))
+
     def _price_phrase(provider: str | None, price, basis_region) -> str:
         """A price as it reads inside a sentence: ", $2.00/hr", and where
         the price is a dated list price for one region (GCP) the sentence
@@ -8586,7 +8608,9 @@ def create_app(
                         region: str | None = None, *,
                         check_budget: bool = False,
                         storage: dict[str, dict] | None = None,
-                        principal: str | None = None
+                        principal: str | None = None,
+                        reach: dict[str, dict] | None = None,
+                        filesystem: str | None = None,
                         ) -> list[HardwareOption]:
         """Catalog types a plan could launch. region is the one the caller
         asked to launch in, when it named one: policy is then judged THERE,
@@ -8599,7 +8623,10 @@ def create_app(
         limit's refusal (price alone) to `blocked`. label_storage sets
         each option's storage label: filesystem_regions is where the
         account's Lambda filesystems live, or None when they could not be
-        read, in which case a Lambda type is left unlabelled."""
+        read, in which case a Lambda type is left unlabelled.
+
+        reach is each cloud's storage when the model is on a filesystem
+        (Phase 624): a type counts only where a machine can have it."""
         options = []
         for provider, rows in specs.items():
             for spec in rows:
@@ -8627,6 +8654,13 @@ def create_app(
                         principal if principal is not None
                         else current_principal())
                     blocked = "; ".join(b for b in (blocked, over) if b)
+                if reach is not None:
+                    regions, away = placement.within_reach(
+                        regions, reach[provider], filesystem,
+                        filesystem_supported=orchestrator.providers.get_provider(
+                            provider).filesystem_supported)
+                    allowed = [r for r in allowed if r in regions]
+                    blocked = "; ".join(b for b in (away, blocked) if b)
                 near = "" if storage is None else _type_storage(
                     provider, allowed or regions, storage[provider])
                 options.append(HardwareOption(
@@ -8719,8 +8753,19 @@ def create_app(
                     timeout=PLACEMENT_READ_TIMEOUT_SECONDS)
             except TimeoutError as exc:
                 return {"filesystems_unknown": type(exc).__name__}
+
+        def without_the_model(iid: str) -> str:
+            has = db.filesystem_of(iid)     # None: nobody knows
+            if has == "":
+                return "it was launched without a filesystem, and the model is on one"
+            if has and req.filesystem and has != req.filesystem:
+                return f"it has the filesystem {has}, not {req.filesystem}"
+            return ""
+        # A machine that somebody named is judged by request_launch, which says
+        # what is wrong with its region.
+        needs_disk = not instance_type and model.get("source") == "local"
         storage: dict[str, dict] | None = None
-        if all_clouds:
+        if all_clouds or needs_disk:
             storage = dict(zip(launch_specs, await asyncio.gather(
                 *map(its_storage, launch_specs))))
         options: list[HardwareOption] = []
@@ -8728,12 +8773,18 @@ def create_app(
         chosen = bool(instance_id or instance_type)
         if not launch_only:
             existing, skipped = _existing_options(specs, instance_id)
-            options += existing
+            for option in existing:
+                why = without_the_model(option.instance_id) if needs_disk else ""
+                if why:
+                    skipped.append({"instance_id": option.instance_id, "reason": why})
+                else:
+                    options.append(option)
         if not instance_id:
             options += _launch_options(
                 launch_specs, instance_type, region,
                 check_budget=all_clouds,
-                storage=storage, principal=principal)
+                storage=storage if all_clouds else None, principal=principal,
+                reach=storage if needs_disk else None, filesystem=req.filesystem)
             if instance_type and not any(o.kind == "launch"
                                          for o in options):
                 unread = [e for e in catalog_errors
@@ -8830,6 +8881,10 @@ def create_app(
         """Compile a serving plan: hardware fit, engine, agent parsers,
         ranked machines (connected instances that fit come first). Pure
         planning - nothing is launched, queued, or written."""
+        if req.filesystem and not req.model_id.startswith("/"):
+            raise HTTPException(
+                422, "filesystem says where a model in /data/models is; "
+                     f"{req.model_id} is not a path there")
         if req.provider == placement.ALL_PROVIDERS:
             return await _plan(req, instance_id=req.instance_id,
                                all_clouds=True)
@@ -8980,6 +9035,9 @@ def create_app(
                                          "from instead of the plan")
             instance_type = req.instance_type or hardware.get("instance_type")
             provider = req.provider or hardware.get("provider")
+            if served_ref.startswith("/") and not req.filesystem:
+                raise HTTPException(422, await _not_on_a_new_machine(
+                    served_ref, orchestrator.resolve_provider(provider, instance_type)))
             disk_gb = (hardware.get("disk_gb")
                        if instance_type == hardware.get("instance_type") else None)
             size_gb = least_download_gb(await _model_metadata(served_ref), served_ref)
@@ -8996,6 +9054,7 @@ def create_app(
                     409, f"{served_ref} is {size_gb:.0f} GB to download, and the "
                          f"volume {req.filesystem} has {volume['size_gb']} GiB")
             region = req.region or volume.get("zone") or (
+                await _filesystem_region(provider, req.filesystem)) or (
                 _auto_launch_region(provider, instance_type, hardware,
                                     principal=principal)
                 if instance_type else None)

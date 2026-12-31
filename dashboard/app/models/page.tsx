@@ -83,6 +83,7 @@ export default function ModelsHubPage() {
   // The model that a link of the Jobs page names.
   const [deployModel, setDeployModel] = useState("");
   const [deployWith, setDeployWith] = useState("");
+  const [deployFrom, setDeployFrom] = useState("");
 
   const [actionErr, setActionErr] = useState("");
 
@@ -137,6 +138,7 @@ export default function ModelsHubPage() {
           },
           model: setDeployModel,
           engine: setDeployWith,
+          filesystem: setDeployFrom,
         }}
       />
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -591,15 +593,18 @@ export default function ModelsHubPage() {
         <DeployModelWizard
           asked={deployModel}
           engine={deployWith}
+          filesystem={deployFrom}
           onClose={() => {
             setShowDeploy(false);
             setDeployModel("");
             setDeployWith("");
+            setDeployFrom("");
           }}
           onDeployed={() => {
             setShowDeploy(false);
             setDeployModel("");
             setDeployWith("");
+            setDeployFrom("");
             remember("tab", "models");
             refreshServers();
             refreshBrains();
@@ -674,11 +679,14 @@ const PURPOSES = {
 function DeployModelWizard({
   asked: askedModel,
   engine: askedEngine,
+  filesystem: isOn,
   onClose,
   onDeployed,
 }: {
   asked: string;
   engine: string;
+  // Where the asked model is, when it is one of one's own.
+  filesystem: string;
   onClose: () => void;
   onDeployed: () => void;
 }) {
@@ -707,6 +715,8 @@ function DeployModelWizard({
   // A plan belongs to what it was asked for, and the launch sends the same.
   // It used to stay when the form was changed: 7B and $1.29 were on the page
   // while another model was sent.
+  // It is on one filesystem, and only a machine with that one can read it.
+  const own = modelName(modelId).startsWith("/");
   const asked: ModelPlanRequest = {
     model_id: modelName(modelId),
     workload,
@@ -715,6 +725,7 @@ function DeployModelWizard({
     provider: providerFilter,
     enable_lora: enableLora,
     allow_remote_code: allowCode,
+    ...(own && isOn && modelId === askedModel ? { filesystem: isOn } : {}),
   };
   const askedFor = JSON.stringify(asked);
   const [planned, setPlanned] = useState<{
@@ -770,7 +781,10 @@ function DeployModelWizard({
       : [];
   const storage = google
     ? ((volumes ?? []).find(
-        (v) => v.name === pickedFs && v.zone === pickedRegion && !volumeUnfit(v),
+        (v) =>
+          (v.name === pickedFs || (own && pickedFs === null)) &&
+          v.zone === pickedRegion &&
+          !volumeUnfit(v),
       )?.name ?? "")
     : pickedFs === "" || storageHere.some((fs) => fs.name === pickedFs)
       ? (pickedFs ?? "")
@@ -793,7 +807,7 @@ function DeployModelWizard({
         regions[0] ??
         "",
     );
-    setPickedFs(null);
+    setPickedFs(asked.filesystem ?? null);
   }
 
   async function compilePlan() {
@@ -812,18 +826,14 @@ function DeployModelWizard({
       setPlanned({ askedFor, model: asked.model_id, plan: res, usual });
       // Without a machine that can do it none is picked: the cheapest one that is
       // too small stood there chosen, with its price on top.
-      const matched =
-        (res.hardware
-          ? list.find(
-              (c) =>
-                c.provider === res.hardware?.provider &&
-                c.instance_type === res.hardware?.instance_type &&
-                c.instance_id === res.hardware?.instance_id,
-            )
-          : undefined) ??
-        res.hardware ??
-        null;
-      pickCandidate(matched, usual);
+      const best = res.choose_machine ? null : (res.hardware ?? null);
+      const listed = list.find(
+        (c) =>
+          c.provider === best?.provider &&
+          c.instance_type === best?.instance_type &&
+          c.instance_id === best?.instance_id,
+      );
+      pickCandidate(best && (listed ?? best), usual);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -831,7 +841,12 @@ function DeployModelWizard({
     }
   }
 
-  const chosen = selectedCand ?? plan?.hardware;
+  const chosen = selectedCand ?? (plan?.choose_machine ? null : plan?.hardware);
+  // Whether its button can be pressed. A machine that somebody chose counts also when
+  // how large the model is could only be guessed.
+  const canRun = plan?.choose_machine
+    ? selectedCand !== null && selectedCand.verdict !== "no" && !selectedCand.blocked
+    : plan?.deployable;
   // What the plan itself warns of is not said a second time about its machine.
   const notes = (chosen?.notes ?? []).filter(
     (note) => !plan?.warnings?.some((warning) => warning.includes(note)),
@@ -846,6 +861,8 @@ function DeployModelWizard({
   // filesystem, and one cannot be attached later.
   const askingForStorage =
     lambda && !runsAlready(chosen) && !filesystems && !filesystemsError;
+  const withoutItsDisk =
+    own && (lambda || google) && !runsAlready(chosen) && !askingForStorage && !storage;
 
   async function deploy() {
     if (!plan) return;
@@ -1241,14 +1258,16 @@ function DeployModelWizard({
                     {selectedCand.provider === "lambda" && (
                       <label className="space-y-1">
                         <span className="font-medium text-zinc-700">
-                          Filesystem (optional)
+                          {own ? "Filesystem that the model is on" : "Filesystem (optional)"}
                         </span>
                         <select
                           value={storage}
                           onChange={(e) => setPickedFs(e.target.value)}
                           className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
                         >
-                          <option value="">None: download the model each time</option>
+                          <option value="">
+                            {own ? "Choose it" : "None: download the model each time"}
+                          </option>
                           {storageHere.map((fs) => (
                             <option key={fs.name} value={fs.name}>
                               {fs.name} ({fs.region})
@@ -1269,7 +1288,7 @@ function DeployModelWizard({
                     {google && (
                       <label className="space-y-1">
                         <span className="font-medium text-zinc-700">
-                          Google volume (optional)
+                          {own ? "Google volume that the model is on" : "Google volume (optional)"}
                         </span>
                         <select
                           value={storage}
@@ -1281,7 +1300,9 @@ function DeployModelWizard({
                           }}
                           className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono"
                         >
-                          <option value="">None: download the model each time</option>
+                          <option value="">
+                            {own ? "Choose it" : "None: download the model each time"}
+                          </option>
                           {(volumes ?? []).map((v) => (
                             <option
                               key={v.name}
@@ -1297,7 +1318,9 @@ function DeployModelWizard({
                           className={`block ${!volumes && volumesError ? "text-red-700" : "text-zinc-500"}`}
                         >
                           {volumes
-                            ? "Keeps the model for the next launch. The zone follows it, because it attaches only there."
+                            ? own
+                              ? "The zone follows it, because it attaches only there."
+                              : "Keeps the model for the next launch. The zone follows it, because it attaches only there."
                             : volumesError
                               ? `Your volumes could not be loaded: ${volumesError}`
                               : "Asking Google for your volumes..."}
@@ -1312,6 +1335,12 @@ function DeployModelWizard({
                   <AddThisKey sshKeys={sshKeys} onAdded={askForKeys} />
                 )}
 
+              {plan.choose_machine && !selectedCand && (
+                <p className="font-medium text-zinc-700">
+                  How large this model is could not be read, so Manifold picks no machine
+                  for it. Choose one in the list.
+                </p>
+              )}
               <div className="flex flex-wrap items-end gap-3 pt-1">
                 <label className="flex-1 space-y-1">
                   <span className="font-medium text-zinc-700">
@@ -1325,7 +1354,7 @@ function DeployModelWizard({
                 </label>
                 <button
                   type="button"
-                  disabled={deploying || !plan.deployable || askingForStorage}
+                  disabled={deploying || !canRun || askingForStorage || withoutItsDisk}
                   onClick={deploy}
                   className="rounded bg-zinc-900 px-4 py-1.5 font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
                 >

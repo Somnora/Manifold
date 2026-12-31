@@ -647,7 +647,7 @@ const install = async (status) => {
      `it comes from the filesystem, without a machine (${JSON.stringify(pulled)})`);
   await from.selectOption(box.id);
   await page.getByRole("button", { name: "Pull", exact: true }).click();
-  await page.waitForTimeout(500);
+  await until(() => pulled.length === 2);
   ok(pulled[1]?.instance_id === box.id && !pulled[1].filesystem, "or over the connection of one that is chosen");
 
   // The same from the other side: a form that wants the name of something that a job
@@ -869,6 +869,44 @@ const install = async (status) => {
   ok(await asked.inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" &&
      await program.inputValue() === "llamacpp" && await tab(/GB/).count() === 3,
      "and the way to a machine takes that file along, to the models of llama.cpp");
+
+  // A model that a job wrote, when no machine is there any more (Phase 624): the link left
+  // it out, and the button of that form stayed grey, because nobody can read its size.
+  const at = new Date().toISOString();
+  await page.route((url) => url.pathname === "/tasks", (route) => route.fulfill({ json: { tasks: [{
+    id: "made-merge", template: "lora-merge", parameters: { adapter_dir: "mails-lora", output_name: "mails" },
+    status: "succeeded", instance_id: "gone", target_instance_id: null, exit_code: 0, error: null,
+    created_at: at, started_at: at, finished_at: at, depends_on: [], deps: [], created_by: "owner",
+    output_paths: ["/lambda/nfs/manifold-data/models"] }] } }));
+  let deployed = null;
+  await page.route((url) => url.pathname === "/models/deploy", (route) => {
+    deployed = route.request().postDataJSON();
+    return route.fulfill({ status: 503, json: { detail: "not today" } });
+  });
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Run it on a GPU", exact: true }).click();
+  await page.getByRole("link", { name: "deploy the model from the Models page", exact: true }).click();
+  await asked.waitFor();
+  ok(await asked.inputValue() === "/data/models/mails", "the way to a machine takes a model of one's own along");
+  await page.getByRole("button", { name: "Find machines that fit" }).click();
+  await plan.getByText(/^How large this model is could not be read/).waitFor();
+  const run = plan.getByRole("button", { name: "Launch and run it" });
+  ok(await plan.locator('input[type="radio"]:checked').count() === 0 && await run.isDisabled(),
+     "none is picked for a model whose size nobody can read");
+  const usable = plan.locator("tbody tr").filter({ hasText: "Lambda AI" })
+    .filter({ hasNotText: /, but |running already/ });
+  await usable.first().locator('input[type="radio"]').check();
+  const disk = plan.getByLabel("Filesystem that the model is on");
+  await disk.locator('option[value="manifold-data"]').waitFor({ state: "attached" });
+  ok(await disk.inputValue() === "manifold-data" && await run.isEnabled(),
+     "whoever chooses one can launch it, with the filesystem that the model is on");
+  await disk.selectOption("");
+  ok(await run.isDisabled(), "and not without it");
+  await disk.selectOption("manifold-data");
+  await run.click();
+  await form.getByText("not today").waitFor();
+  ok(deployed.model_id === "/data/models/mails" && deployed.filesystem === "manifold-data" &&
+     deployed.region === "us-east-1", `that is what is sent (${JSON.stringify(deployed)})`);
   await page.close();
 }
 

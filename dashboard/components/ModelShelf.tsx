@@ -29,11 +29,12 @@ const month = (released: string) =>
   });
 
 // To the form that rents a machine for a model. vLLM is what it takes by itself, and
-// what it shows then has a few models more.
-export const deployLink = (model: string, engine?: ShelfEngine) =>
+// what it shows then has a few models more. `filesystem`: the one that a model of
+// one's own is on.
+export const deployLink = (model: string, engine?: ShelfEngine, filesystem?: string) =>
   `/models?action=deploy${model && `&model=${encodeURIComponent(model)}`}${
     engine && engine !== "vllm" ? `&engine=${engine}` : ""
-  }`;
+  }${filesystem ? `&filesystem=${encodeURIComponent(filesystem)}` : ""}`;
 
 // The models that start with one click, by the GPU that they need (Phase 586). They
 // were a heap of eighteen chips: what each is good for stood in a tooltip, and what

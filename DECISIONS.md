@@ -27496,3 +27496,25 @@ for downloads into the library: a second step that somebody has to know about.
 **Not changed:** the volumes of Google Cloud. They cannot be read without a machine.
 
 **Not measured:** Lambda's real storage. The tests use the stand-in for it, and those of Phase 507 a small S3 server.
+
+## 2026-12-31 - Phase 624: a model of one's own gets a machine that can read it
+
+A model that a job wrote is in `/data/models` of one filesystem. When its machine has ended, "Run it on a GPU" led to the form that rents one, and there it
+ended. The link left the model out. How large such a model is nobody can read before a machine runs, so its plan counts as not deployable, and the button of the
+form stayed grey whichever machine was chosen. Whoever asks over the API or MCP names a machine, and that went wrong in the other direction: a machine was
+rented without the filesystem, in another region, or at a cloud that has none. Its server failed, and the machine went on costing money.
+
+**Decided:**
+
+- `POST /models/deploy` rents no machine for a path in `/data/models` unless the filesystem is named. The refusal lists the ones of that cloud. Without a region
+  the launch goes to the one of the filesystem. An alias that wakes by itself is refused when it is saved.
+- The plan for such a model lists only the regions where a machine can have a filesystem of the account, or the one that `filesystem` names. The others stay in
+  the list with the reason, and a running machine without it is set aside.
+- `choose_machine` in a plan says that it is not deployable by itself, but is for a machine that a person names: the size is unknown or comes from the model's
+  name. The form then picks none, says why, and its button counts the choice.
+- The link from the Jobs page takes the model and its filesystem along.
+
+**Alternatives:** launching on the guessed size: a name can be misread, and the machine is paid for (this is why the plan refuses it). Finding the filesystem by
+asking each one for the file: it needs Lambda's S3 keys, and Google's volumes cannot be asked at all.
+
+**Not changed:** the size stays a guess. With S3 keys it could be read from the filesystem.

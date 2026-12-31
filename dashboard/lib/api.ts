@@ -2910,6 +2910,8 @@ export type ModelPlanRequest = {
   persistent?: boolean;
   enable_lora?: boolean;
   allow_remote_code?: boolean;
+  // The one that a model in /data/models is on.
+  filesystem?: string;
 };
 
 export type ModelPlanCandidate = {
@@ -2945,6 +2947,8 @@ export type ModelPlanResponse = {
   memory?: Record<string, unknown> | null;
   verdict?: string | null; // null: there is no machine to judge
   deployable?: boolean;
+  // How large the model is nobody could read, so a person names the machine.
+  choose_machine?: boolean;
   // Whether the server needs the Python from the model's repo. null: the repo
   // brings some, and Manifold does not know.
   requires_remote_code?: boolean | null;

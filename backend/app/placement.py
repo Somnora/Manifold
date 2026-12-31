@@ -55,6 +55,30 @@ def row_storage(*, filesystem: str | None, lists_filesystems: bool,
     return STORAGE_UNKNOWN
 
 
+def within_reach(regions: list[str], said: dict, filesystem: str | None, *,
+                 filesystem_supported: bool) -> tuple[list[str], str]:
+    """(the regions where a machine can have the filesystem, why there is none).
+    For a model that is on one (Phase 624); `said` is what storage_for_launch
+    answers, and without `filesystem` any that the cloud has will do."""
+    if not filesystem_supported:
+        return [], "it has only its own disk, and the model is on a filesystem"
+    if "filesystems" not in said:
+        return regions, ""      # nobody could look
+    wanted = [fs for fs in said["filesystems"] if filesystem in (None, fs["name"])]
+    free = {fs["region"] for fs in wanted if "in_use_by" not in fs}
+    near = [region for region in regions if region in free]
+    if near or (free and not regions):
+        return near, ""
+    name = filesystem or "a filesystem"
+    if not wanted:
+        return [], (f"{filesystem} is not at this cloud" if filesystem else
+                    "you have no filesystem at this cloud, and the model is on one")
+    if not free:
+        return [], f"{name} is attached to another machine"
+    return [], (f"{name} is in {', '.join(sorted(free))}, and it is not there"
+                if filesystem else "none of your filesystems is where it is")
+
+
 def storage_beside(said: dict) -> dict:
     """What a list of targets says beside its rows about the storage of its
     cloud, from orchestrator.storage_for_launch: volumes that no row names,
