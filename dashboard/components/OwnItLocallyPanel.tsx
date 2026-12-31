@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { api, ApiError, type Instance, type LocalModel } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
@@ -34,6 +35,17 @@ export function OwnItLocallyPanel({
           <p className="mt-0.5 text-xs text-zinc-500">
             The models on this computer. They run here for $0 and can be picked
             wherever Manifold asks for a model.
+            {!onModelsPage && (
+              <>
+                {" "}
+                <Link
+                  href="/models?tab=local"
+                  className="font-medium text-teal-600 hover:underline"
+                >
+                  Get one from Hugging Face
+                </Link>
+              </>
+            )}
           </p>
         </div>
         <button

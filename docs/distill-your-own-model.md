@@ -67,9 +67,9 @@ competing model. Manifold labels this choice in the template descriptions
 and then gets out of the way: it is your project and your call, and it is
 not a technical limit, so nothing in the software will stop you.
 
-Read the licence of the STUDENT too. The bundled student shelf says which
-one each base carries, and the Qwen 3B is Qwen Research (non-commercial),
-not Apache. A model distilled from a non-commercial base is not a
+Read the licence of the STUDENT too. Every base on the bundled student shelf
+is Apache-2.0. Others are not: Qwen2.5-3B, for example, is Qwen Research
+(non-commercial), and a model distilled from a non-commercial base is not a
 commercial product.
 
 **Locality.** The teacher must be reachable FROM THE INSTANCE, not from your
@@ -256,7 +256,7 @@ the old ones when you no longer need them: they take up paid storage.
 You can also just write the config yourself. A working starting point:
 
 ```yaml
-base_model: Qwen/Qwen2.5-1.5B-Instruct   # from the student shelf, ungated
+base_model: openbmb/MiniCPM5-1B   # from the student shelf, ungated
 strict: false
 
 datasets:

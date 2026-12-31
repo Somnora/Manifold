@@ -15,7 +15,7 @@ Launch an instance **with a filesystem attached** (both jobs below keep their
 files there, and are refused without one) and start the model you want to
 synthesize with:
 
-- Jobs → `vllm-serve` with e.g. `Qwen/Qwen2.5-7B-Instruct`
+- Jobs → `vllm-serve` with e.g. `openai/gpt-oss-20b`
 - The first start downloads the engine and the weights, which can take many
   minutes. You need not wait for it: step 3 does.
 

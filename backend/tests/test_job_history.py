@@ -77,9 +77,9 @@ def test_model_presets_are_ungated_and_tiered(client):
     presets = resp.json()["presets"]
     assert len(presets) >= 3
     ids = [p["model_id"] for p in presets]
-    assert "Qwen/Qwen3-8B" in ids            # the A10-tier default
+    assert "openai/gpt-oss-20b" in ids
     for p in presets:
         assert {"label", "model_id", "vram_gib", "tier", "note"} <= set(p)
         # Ungated only: no known gated repos slip into the presets.
         assert "meta-llama" not in p["model_id"]
-        assert "google/gemma" not in p["model_id"]
+        assert "google/gemma-3" not in p["model_id"]

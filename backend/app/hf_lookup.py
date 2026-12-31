@@ -710,7 +710,8 @@ def normalize_quantization(raw: Any) -> dict | None:
     quantization_config, with the method folded onto the names the
     compiler reasons about (fp8, awq, gptq, mxfp4, nvfp4, bnb-4bit,
     bnb-8bit). An unrecognised scheme keeps its own name: truthful beats
-    tidy."""
+    tidy. "fp8_kv" is there when the files ask for a KV cache in FP8 and vLLM does
+    as they say: it reads that in NVIDIA's own files only (Phase 586)."""
     if not isinstance(raw, dict):
         return None
     qm = str(raw.get("quant_method") or "").strip().lower()
@@ -737,7 +738,12 @@ def normalize_quantization(raw: Any) -> dict | None:
         method = ("nvfp4" if "nvfp4" in fmt else
                   "fp8" if "float" in fmt else
                   "int4" if "pack" in fmt else "compressed-tensors")
-    return {"method": method, "quant_method": qm or None, "bits": bits}
+    kv = raw.get("kv_cache_scheme") or raw.get("kv_cache_quant_algo")
+    if isinstance(kv, dict):
+        kv = "fp8" if kv.get("num_bits") == 8 and kv.get("type") == "float" else None
+    fp8_kv = qm.startswith("modelopt") and str(kv).lower() == "fp8"
+    return {"method": method, "quant_method": qm or None, "bits": bits,
+            **({"fp8_kv": True} if fp8_kv else {})}
 
 
 def _group_gguf(siblings: list[dict]) -> list[dict]:

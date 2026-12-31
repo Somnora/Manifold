@@ -128,7 +128,7 @@ command: >
 parameters:
   - name: model_id
     type: string
-    description: A model on Hugging Face (e.g. Qwen/Qwen2.5-7B-Instruct), or a folder on the filesystem as /data/models/<name>, such as lora-merge writes
+    description: A model on Hugging Face (e.g. openai/gpt-oss-20b), or a folder on the filesystem as /data/models/<name>, such as lora-merge writes
   - name: max_context
     type: integer
     default: 32768

@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import {
   api,
   cheapestGpu,
+  machineName,
   machinesByPrice,
   type Estimate,
   type InstanceTypeInfo,
@@ -64,7 +65,7 @@ export function EstimateWidget({
         <span className="font-medium text-indigo-900">Estimated cost</span>
         {controlled && (
           <span className="min-w-0 truncate text-indigo-800">
-            {gpu}
+            {types[gpu] ? machineName(types[gpu]) : gpu}
             {rate != null ? ` (${formatMoney(rate)}/hr)` : ""}
           </span>
         )}
@@ -83,7 +84,7 @@ export function EstimateWidget({
         >
           {options.map(([name, t]) => (
             <option key={name} value={name}>
-              {name} ({formatMoney(t.price_usd_per_hour)}/hr)
+              {machineName(t)} ({formatMoney(t.price_usd_per_hour)}/hr)
             </option>
           ))}
         </select>

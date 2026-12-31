@@ -12,7 +12,7 @@ import {
   type ModelPlanCandidate,
   type ModelPlanRequest,
   type ModelPlanResponse,
-  type ModelPreset,
+  type ModelShelf,
   type Volume,
 } from "@/lib/api";
 import { namesJobs } from "@/lib/jobGoals";
@@ -78,7 +78,9 @@ export default function ModelsHubPage() {
     lastSuccess: lrLast,
     refresh: refreshRunners,
   } = usePolling(() => api.localRunners(), 5000);
-  const { data: presets } = usePolling(() => api.modelPresets(), 60_000);
+  const { data: shelf } = usePolling(() => api.modelShelf(), ONCE);
+  // The model that a link of the Jobs page names.
+  const [deployModel, setDeployModel] = useState("");
 
   const [actionErr, setActionErr] = useState("");
 
@@ -131,6 +133,7 @@ export default function ModelsHubPage() {
             else if (asked === "connect") setConnectModel("");
             else if (asked === "runner") setRunnerForm({});
           },
+          model: setDeployModel,
         }}
       />
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -583,10 +586,15 @@ export default function ModelsHubPage() {
 
       {showDeploy && (
         <DeployModelWizard
-          presets={presets ?? []}
-          onClose={() => setShowDeploy(false)}
+          shelf={shelf}
+          asked={deployModel}
+          onClose={() => {
+            setShowDeploy(false);
+            setDeployModel("");
+          }}
           onDeployed={() => {
             setShowDeploy(false);
+            setDeployModel("");
             remember("tab", "models");
             refreshServers();
             refreshBrains();
@@ -657,16 +665,21 @@ const PURPOSES = {
 };
 
 function DeployModelWizard({
-  presets,
+  shelf,
+  asked: askedModel,
   onClose,
   onDeployed,
 }: {
-  presets: ModelPreset[];
+  shelf: ModelShelf | null;
+  asked: string;
   onClose: () => void;
   onDeployed: () => void;
 }) {
   const where = useWhere();
-  const [modelId, setModelId] = useState("Qwen/Qwen2.5-7B-Instruct");
+  // The first of each group. Until somebody types, the smallest stands in the form.
+  const presets = (shelf?.presets ?? []).filter((p) => p.recommended);
+  const [typed, setModelId] = useState<string | null>(askedModel || null);
+  const modelId = typed ?? presets[0]?.model_id ?? "";
   const [workload, setWorkload] = useState<"agent" | "swarm" | "chat">("agent");
   const [targetCtx, setTargetCtx] = useState<number>(32768);
   const [enginePref, setEnginePref] = useState<
@@ -880,14 +893,14 @@ function DeployModelWizard({
             />
             {presets.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1">
-                {presets.slice(0, 6).map((p) => (
+                {presets.map((p) => (
                   <button
                     key={p.model_id}
                     type="button"
                     onClick={() => setModelId(p.model_id)}
                     className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-700 hover:bg-zinc-100"
                   >
-                    {p.label}
+                    {p.label} · {p.tier}
                   </button>
                 ))}
               </div>

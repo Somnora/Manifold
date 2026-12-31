@@ -26753,3 +26753,41 @@ of this computer that is not running is named by its name, no longer "unknown lo
   "Agents" page), and until then runs should not lose their work.
 
 **Why:** a run costs money while it works, and what it had done so far was thrown away when an app was closed.
+
+## 2026-12-31 - Phase 586: the newest models on the Jobs page, by the GPU they need
+
+The shelf held 24 models that had been right in the summer. Amazon's Ergo was missing, half of the small ones
+were from 2025, and on the page they were eighteen chips in a heap: what each is good for stood in a tooltip,
+what its machine costs nowhere, and nothing led from a model to a machine for it.
+
+**Decided:** The shelf is chosen again: 18 models to run in five groups, and six to train. What a model must
+have to stand there is written down in `model_catalog.py`: few active parameters for what it can do; files
+from whoever made it, or from NVIDIA or Red Hat; a recipe or card that names vLLM and a card that we can rent;
+no token and no Python from its repo. Each entry has its month and its licence, and one of each group is
+recommended. On the page somebody chooses the size of the GPU first, with what the cheapest machine for it
+costs per hour at the cloud in use (`GET /model-presets/machines`), and then sees three to five models with a
+sentence each. "Deploy the model from the Models page" takes the chosen model along.
+
+Two faults of the planner came out while the new models were checked:
+- vLLM shares some models out over several GPUs only by their experts. Ergo has no other way, and the FP8 files
+  of Qwen3.8 Flash Next do not start without it. 24 of the 32 such models in vLLM's recipes got plain tensor
+  parallelism from us. The weekly check compares this now.
+- NVIDIA's own files ask for a KV cache in FP8. vLLM ends at the start with them on an A10 or A100 ("requires
+  SM89+"). The planner now asks for 16 bits there.
+
+**Alternatives:**
+- Qwen4-35B-A3B as the recommendation for one GPU: the most efficient one there is, but its tokenizer is Python
+  in its repo, which the launch policy refuses unless its owner allows it. A click that ends in a refusal is no
+  recommendation. It can be typed.
+- NVFP4 files for the A100, the smallest of all: vLLM's recipes and NVIDIA's cards name Hopper and Blackwell only.
+- 4-bit files by others: many are good, and nobody answers for them.
+- Qwen3.5 as a student: it reads pictures too, and `lora-merge` loads a base as a plain language model. Whether
+  the trained layers land where they belong there has not been tried.
+- Filling the shelf from HuggingFace by itself: popularity says nothing about whether a model fits, starts and
+  may be used. The weekly check says when an entry is gone; choosing stays a decision.
+- Prices in `/model-presets` itself: a cloud that does not answer would keep the models from the page.
+
+**Not measured:** none of these models was started on a real GPU by us. What fits is the planner's arithmetic
+over the real configs; that they start is what vLLM's recipes and the makers' cards say.
+
+**Why:** the first model somebody tries decides what they think of all of this, and it should be this year's.

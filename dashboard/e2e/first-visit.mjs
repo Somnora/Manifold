@@ -555,6 +555,47 @@ const install = async (status) => {
   await page.close();
 }
 
+{
+  // The models to start with were eighteen chips in a heap. What each is good for stood in
+  // a tooltip, what its machine costs nowhere, and nothing led from here to that machine.
+  const page = await browser.newPage({ viewport: { width: 1320, height: 880 } });
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
+  await page.route(`${BASE}/instances`, (route) => route.fulfill({ json: {
+    instances: [], clouds_not_answering: [], turned_off: [] } }));
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  await page.getByLabel("Template", { exact: true }).selectOption("vllm-serve");
+  const sizes = page.getByRole("group", { name: "GPU they need" });
+  await sizes.getByText(/^from \$/).first().waitFor();
+  const size = (name) => sizes.getByRole("button", { name });
+  ok(await sizes.getByRole("button").count() === 5 &&
+     await size(/^24 GB/).getAttribute("aria-pressed") === "true",
+     "the models to start with are sorted by the GPU they need, the smallest first");
+  const model = (name) => page.getByRole("button", { name });
+  ok(await model(/^MiniCPM5 15B recommended/).count() === 1 && await model(/^Amazon Ergo/).count() === 0,
+     "one of each size is recommended, and only that size is shown");
+  await size(/^8x 180 GB/).click();
+  await model(/^Amazon Ergo/).click();
+  const typed = page.locator('[name="model_id"]');
+  ok(await typed.inputValue() === "Amazon-FMR/Ergo" &&
+     await model(/^Amazon Ergo/).getAttribute("aria-pressed") === "true" &&
+     await page.locator('[name="enable_expert_parallel"]').inputValue() === "true",
+     "a click fills in the name and what this model needs");
+  await page.getByRole("link", { name: "deploy the model from the Models page", exact: true }).click();
+  const asked = page.locator("#deploy-model");
+  await asked.waitFor();
+  ok(await asked.inputValue() === "Amazon-FMR/Ergo",
+     "and the way to a machine for it takes the model along");
+  await page.goBack();
+  await page.getByLabel("Template", { exact: true }).selectOption("vllm-serve");
+  await model(/^MiniCPM5 15B/).click();
+  await typed.fill("somebody/else");
+  ok(await page.getByRole("button", { name: /^MiniCPM5 15B/, pressed: false }).waitFor()
+       .then(() => true, () => false),
+     "whoever types another model has chosen none of them");
+  await page.close();
+}
+
 await browser.close();
 if (fail.length) {
   console.error(`\n${fail.length} failed:\n- ${fail.join("\n- ")}`);

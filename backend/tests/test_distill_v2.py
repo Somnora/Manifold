@@ -1251,7 +1251,7 @@ def test_distill_paths_match_the_axolotl_template_mounts(templates):
 
 
 GOOD_CONFIG = """
-base_model: Qwen/Qwen2.5-1.5B-Instruct
+base_model: openbmb/MiniCPM5-1B
 adapter: lora
 datasets:
   - path: /data/synthesized/kept-tags.jsonl
@@ -1351,7 +1351,7 @@ def test_a_good_config_comes_back_verbatim():
     result = validate(GOOD_CONFIG)
     # Verbatim, because the user reviews the exact text they would save.
     assert result["yaml"] == GOOD_CONFIG.strip()
-    assert result["base_model"] == "Qwen/Qwen2.5-1.5B-Instruct"
+    assert result["base_model"] == "openbmb/MiniCPM5-1B"
     assert result["dataset_path"] == "/data/synthesized/kept-tags.jsonl"
     assert result["output_dir"] == "/data/output/tags-lora"
     # One advisory always rides along: axolotl-finetune's --output_dir FLAG
@@ -1392,12 +1392,12 @@ def test_required_keys_and_lora_only():
 
 def test_base_model_must_be_on_the_shelf():
     message = rejects(
-        GOOD_CONFIG.replace("Qwen/Qwen2.5-1.5B-Instruct", "evil/backdoored-7b"),
+        GOOD_CONFIG.replace("openbmb/MiniCPM5-1B", "evil/backdoored-7b"),
         "not on the student shelf")
     assert "evil/backdoored-7b" in message
     # A merged model already on the filesystem is allowed, with the
     # missing-mount caveat attached rather than silently passed.
-    text = GOOD_CONFIG.replace("Qwen/Qwen2.5-1.5B-Instruct",
+    text = GOOD_CONFIG.replace("openbmb/MiniCPM5-1B",
                                "/data/models/distilled")
     advisories = validate(text)["advisories"]
     assert any("NOT models/" in a for a in advisories)
@@ -1526,7 +1526,7 @@ def test_generate_config_happy_path(client, brain):
     assert resp.status_code == 200, resp.text
     config = resp.json()["config"]
     assert config["yaml"] == GOOD_CONFIG.strip()
-    assert config["base_model"] == "Qwen/Qwen2.5-1.5B-Instruct"
+    assert config["base_model"] == "openbmb/MiniCPM5-1B"
     assert config["brain"] == "api:stub"
     assert config["suggested_path"] == "configs/distill-kept-tags.yaml"
     # The spec the user typed reaches the brain, with the fixed paths.

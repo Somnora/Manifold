@@ -1,198 +1,227 @@
-"""Curated vLLM-serveable model presets, tiered by GPU VRAM.
+"""The models on the shelves of the Jobs page: a click fills in the form.
 
-Only ungated models that load in vllm/vllm-openai with no HuggingFace token
-are listed, so clicking a preset and serving it "just works" on a first run.
-scripts/check-shelf.py asks HuggingFace about each of them every Monday: whether
-it is still there and not gated, and whether it fits its tier's card at the
-context that the preset fills in (Phase 386). Gated models (Llama) need a token
-that not everybody has, so they are left to the form.
+Only models that vLLM's newest release loads with no HuggingFace token are here, so
+that a click and a start "just work" the first time. scripts/check-shelf.py asks
+HuggingFace about each of them every Monday: whether it is still there and not
+gated, and whether it fits its group's card at the context that is filled in (Phase
+386). None may need the Python from its repo either, which Manifold refuses by
+default: scripts/check-repo-code.py tries all of them on Mondays (Phase 384).
 
-Hardware tiers for the large MoE presets follow Lambda's own per-model
-benchmark pages (lambda.ai/inference-models/<repo>), constrained to the
-instance types Lambda actually offers ON-DEMAND: there is no 4x B200
-on-demand type, so models Lambda benchmarks on 4x B200 map to the closest
-on-demand fit here. "1x NVIDIA HGX B200" on those pages means one 8-GPU
-HGX SYSTEM (their deploy commands use --tp 8), not a single B200 card.
-DeepSeek-V4-Pro is deliberately absent: Lambda serves it with data+expert
-parallelism, which the vllm-serve template (tensor parallel only) cannot
-express; serve it via a custom template instead.
+Chosen on 2026-12-31 (Phase 586), when the shelf had fallen a year behind. What a
+model has to have to stand here:
+- Few active parameters for what it can do. A mixture of experts (MoE) reads all of
+  its weights into memory and uses a few of them for each word, so it answers much
+  faster than a dense model of the same size.
+- Files from whoever made the model, or from NVIDIA or Red Hat, who write the tools
+  that vLLM's quantized files are made with.
+- A recipe or a card that names vLLM, and files that its group's card can read.
+  NVIDIA's NVFP4 files are for Hopper and Blackwell, so the A100 has Int4 instead.
 
-vram_gib is a practical floor (weights + KV cache at ~8k context, vLLM's
-default 0.9 memory utilisation), not a theoretical minimum. Multi-GPU
-presets carry `parameters` (e.g. tensor_parallel) that the Jobs page seeds
-into the vllm-serve form alongside the model id.
+Not here, and why:
+- Qwen4-35B-A3B, the most efficient model for one GPU: its tokenizer is Python in
+  its repo. It can be typed, and the owner of the launch policy can allow it.
+- Kimi K3.1 Pro: larger than eight B200.
+- GLM-5.4 and MiniMax M3.1 Flash: not in vLLM's newest release, or not yet tried
+  there on a card that we can rent.
 
-No preset may need the Python from its model's repo either, which Manifold
-refuses by default (Phase 384). HuggingFaceBio/Carbon-3B stood here and never
-started. scripts/check-repo-code.py tries every model on both shelves on Mondays.
-
-A preset whose model fills its tier's card carries `max_context` too.
-vllm-serve defaults to 32768 tokens (Phase 115), and vLLM refuses to start
-when one sequence of --max-model-len does not fit in the memory left after
-the weights. Three presets are that tight, so each names a smaller one:
-- Qwen3-8B on a 24 GB A10 holds about 18k tokens by the serving compiler's
-  own arithmetic (model_compiler.compute_memory_budget over the bundled
-  fixture), short of 32768.
-- Qwen3-14B holds about 23k tokens on a 40 GB A100 and Qwen3.8-27B-FP8 about
-  32k, computed from their real configs on 2026-12-28. Both get 16384.
-All of it is arithmetic, not a measurement. Raise max_context in the form
-on a bigger card, or ask POST /models/plan what fits.
+A model that fills its card names its own `max_context`. vllm-serve's own is 32768
+(Phase 115), and vLLM does not start when one conversation of that length does not
+fit beside the weights. No measurement stands behind any of this: it is our planner's
+arithmetic (model_compiler.py) over the real configs, and vLLM's own recipes.
 """
 
-from .model_compiler import parsers_by_name
+from .estimates import parse_vram_gb
+from .model_compiler import GPU_ARCH_CAPABILITY, gpu_arch, match_recipe, parsers_by_name
 
+# What each group runs on, the smallest first. `cuda`: the compute capability from
+# which on its machines are counted: 80 (A10, A100) for the 16-bit numbers that these
+# models have, 90 (H100) where vLLM's recipes name nothing older. An A100 reads FP8
+# files too, only slower.
+SIZES = [
+    {"tier": "A10 24GB", "gpus": 1, "gpu_gb": 24, "like": "A10", "cuda": 80},
+    {"tier": "A100 40GB", "gpus": 1, "gpu_gb": 40, "like": "A100", "cuda": 80},
+    {"tier": "H100 80GB", "gpus": 1, "gpu_gb": 80, "like": "H100", "cuda": 90},
+    {"tier": "8x H100 640GB", "gpus": 8, "gpu_gb": 80, "like": "H100", "cuda": 90},
+    {"tier": "8x B200 1.4TB", "gpus": 8, "gpu_gb": 180, "like": "B200", "cuda": 90},
+]
+
+# `released`: the month in which these files were published on HuggingFace.
+# `recommended`: the one to begin with in its group.
+# `vram_gib`: a practical floor for all GPUs together, not a theoretical one.
 MODEL_PRESETS = [
-    # -- A10 24GB ------------------------------------------------------------
+    # -- one GPU with 24 GB ----------------------------------------------------
     {
-        "label": "Qwen3 8B",
-        "model_id": "Qwen/Qwen3-8B",
+        "label": "MiniCPM5 15B",
+        "model_id": "openbmb/MiniCPM5-15B-A2.5B-GPTQ",
         "vram_gib": 24,
         "tier": "A10 24GB",
-        "note": "Solid general-purpose default; fits a single A10 at 8k "
-                "context (16-bit weights leave no room for 32k there).",
-        "parameters": {"max_context": 8192},
-    },
-    {
-        "label": "MiniCPM5 2B",
-        "model_id": "openbmb/MiniCPM5-2B",
-        "vram_gib": 12,
-        "tier": "A10 24GB",
-        "note": "The smallest here that calls tools: quick to download, and "
-                "room for its whole 128K context on an A10.",
-    },
-    {
-        "label": "Qwen3 4B Instruct",
-        "model_id": "Qwen/Qwen3-4B-Instruct-2507",
-        "vram_gib": 12,
-        "tier": "A10 24GB",
-        "note": "Small and fast, with plenty of headroom on an A10.",
+        "released": "2026-11",
+        "license": "Apache-2.0",
+        "recommended": True,
+        "note": "Fast for what it can do: 15B, of which 2.5B work on each word. "
+                "Calls tools.",
     },
     {
         "label": "gpt-oss 20B",
         "model_id": "openai/gpt-oss-20b",
         "vram_gib": 24,
         "tier": "A10 24GB",
-        "note": "OpenAI's open-weight reasoner (MoE, MXFP4); strong for the tier.",
-    },
-    # -- A100 40GB -----------------------------------------------------------
-    {
-        "label": "Qwen3 14B",
-        "model_id": "Qwen/Qwen3-14B",
-        "vram_gib": 40,
-        "tier": "A100 40GB",
-        "note": "More capable dense model; needs more than an A10. Serves "
-                "at 16k context on a 40GB card.",
-        "parameters": {"max_context": 16384},
+        "released": "2025-08",
+        "license": "Apache-2.0",
+        "note": "OpenAI's open model. Older, and very widely used.",
     },
     {
-        "label": "Qwen3.8 27B (FP8)",
-        "model_id": "Qwen/Qwen3.8-27B-FP8",
-        "vram_gib": 40,
-        "tier": "A100 40GB",
-        "note": "Qwen's newest dense model of this size, with vision input. "
-                "FP8 weights fit a 40GB card at 16k context.",
-        "parameters": {"max_context": 16384},
+        "label": "Gemma 4 12B",
+        "model_id": "google/gemma-4-12B-it-qat-w4a16-ct",
+        "vram_gib": 24,
+        "tier": "A10 24GB",
+        "released": "2026-06",
+        "license": "Apache-2.0",
+        "note": "Google's. Reads pictures too. Google itself made these 4-bit files.",
     },
     {
-        "label": "LFM2.5 8B-A1B",
-        "model_id": "LiquidAI/LFM2.5-8B-A1B",
+        "label": "Qwen3.5 4B",
+        "model_id": "Qwen/Qwen3.5-4B",
+        "vram_gib": 16,
+        "tier": "A10 24GB",
+        "released": "2026-02",
+        "license": "Apache-2.0",
+        "note": "Small and quick to load. Reads pictures too.",
+    },
+    {
+        "label": "MiniCPM5 2B",
+        "model_id": "openbmb/MiniCPM5-2B",
+        "vram_gib": 12,
+        "tier": "A10 24GB",
+        "released": "2026-09",
+        "license": "Apache-2.0",
+        "note": "The smallest here that calls tools.",
+    },
+    # -- one GPU with 40 GB ----------------------------------------------------
+    {
+        "label": "Qwen3.8 27B (Int4)",
+        "model_id": "RedHatAI/Qwen3.8-27B-INT4",
         "vram_gib": 40,
         "tier": "A100 40GB",
-        "note": "Liquid's efficiency MoE (8.3B total, ~1.5B active): very "
-                "fast tokens, 128K context. Lambda benchmarks it on single "
-                "A100/H100/B200 cards.",
+        "released": "2026-08",
+        "license": "Apache-2.0",
+        "recommended": True,
+        "note": "Good at code, reads pictures. Red Hat's 4-bit files of Qwen's "
+                "27B.",
     },
-    # -- H100 80GB -----------------------------------------------------------
+    {
+        "label": "Qwen3.5 35B-A3B (Int4)",
+        "model_id": "Qwen/Qwen3.5-35B-A3B-GPTQ-Int4",
+        "vram_gib": 40,
+        "tier": "A100 40GB",
+        "released": "2026-03",
+        "license": "Apache-2.0",
+        "note": "Much faster than the 27B, for many requests at once: 3B work on "
+                "each word.",
+    },
+    {
+        "label": "Qwen3.5 9B",
+        "model_id": "Qwen/Qwen3.5-9B",
+        "vram_gib": 40,
+        "tier": "A100 40GB",
+        "released": "2026-02",
+        "license": "Apache-2.0",
+        "note": "In full precision, with room for long documents. Reads pictures.",
+    },
+    # -- one GPU with 80 GB ----------------------------------------------------
+    {
+        "label": "Qwen3.6 35B-A3B",
+        "model_id": "Qwen/Qwen3.6-35B-A3B-FP8",
+        "vram_gib": 80,
+        "tier": "H100 80GB",
+        "released": "2026-04",
+        "license": "Apache-2.0",
+        "recommended": True,
+        "note": "Fast and good at code: 3B of its 35B work on each word. Reads "
+                "pictures.",
+    },
+    {
+        "label": "Nemotron Cascade 3 30B",
+        "model_id": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+        "vram_gib": 80,
+        "tier": "H100 80GB",
+        "released": "2026-12",
+        "license": "OpenMDW-1.1",
+        "note": "NVIDIA's newest for coding agents: 3B of its 30B work on each "
+                "word.",
+    },
     {
         "label": "Qwen3.8 27B",
         "model_id": "Qwen/Qwen3.8-27B",
         "vram_gib": 80,
         "tier": "H100 80GB",
-        "note": "The same model at full precision; comfortable on an H100.",
-    },
-    {
-        "label": "Qwen3.6 35B-A3B (FP8)",
-        "model_id": "Qwen/Qwen3.6-35B-A3B-FP8",
-        "vram_gib": 80,
-        "tier": "H100 80GB",
-        "note": "MoE (3B active): fast tokens, 262K context, vision input.",
+        "released": "2026-08",
+        "license": "Apache-2.0",
+        "note": "Slower and stronger. In full precision, reads pictures.",
     },
     {
         "label": "gpt-oss 120B",
         "model_id": "openai/gpt-oss-120b",
         "vram_gib": 80,
         "tier": "H100 80GB",
-        "note": "OpenAI's large open-weight reasoner, sized for a single H100.",
+        "released": "2025-08",
+        "license": "Apache-2.0",
+        "note": "OpenAI's large open model. Older, and very widely used.",
     },
-    # -- single-node, multi-GPU systems ---------------------------------------
+    # -- a machine with 8 GPUs of 80 GB ------------------------------------------
     {
         "label": "GLM-5.3 Flash",
         "model_id": "zai-org/GLM-5.3-Flash",
         "vram_gib": 640,
         "tier": "8x H100 640GB",
-        "note": "Z.ai's 320B multimodal MoE (18B active), FP8 weights, 1M "
-                "context. vLLM's own recipe names 8x H100 as tried, with "
-                "tensor parallel 8.",
+        "released": "2026-08",
+        "license": "MIT",
+        "recommended": True,
+        "note": "Z.ai's 320B, of which 18B work on each word. Reads pictures.",
         "parameters": {"tensor_parallel": 8},
     },
     {
-        "label": "Hunyuan Hy3 (FP8)",
-        "model_id": "tencent/Hy3-FP8",
+        "label": "DeepSeek V4.1 Flash",
+        "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
         "vram_gib": 640,
         "tier": "8x H100 640GB",
-        "note": "Tencent's 295B MoE (21B active), 256K context. Lambda "
-                "benchmarks it on 4x B200 (not offered on-demand); on-demand "
-                "one 8x H100 node carries it with tensor parallel 8.",
+        "released": "2026-12",
+        "license": "MIT",
+        "note": "DeepSeek's newest. 510 GB to download, part of which stays in the "
+                "machine's ordinary memory.",
         "parameters": {"tensor_parallel": 8},
     },
     {
-        "label": "Nemotron 3 Ultra (NVFP4)",
-        "model_id": "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-NVFP4",
+        "label": "Qwen3.8 Flash Next",
+        "model_id": "Qwen/Qwen3.8-Flash-Next-FP8",
         "vram_gib": 640,
         "tier": "8x H100 640GB",
-        "note": "NVIDIA's 550B hybrid MoE (55B active), NVFP4 checkpoint "
-                "(~330GB), 262K context. Lambda benchmarks it on HGX H100 "
-                "with tensor parallel 8.",
+        "released": "2026-08",
+        "license": "Qwen Community 1.0",
+        "note": "The fastest of these: 6B work on each word. Reads pictures.",
         "parameters": {"tensor_parallel": 8},
     },
+    # -- a machine with 8 GPUs of 180 GB -----------------------------------------
     {
-        "label": "Step 3.7 Flash",
-        "model_id": "stepfun-ai/Step-3.7-Flash",
-        "vram_gib": 640,
-        "tier": "8x H100 640GB",
-        "note": "StepFun's 198B multimodal MoE (~11B active), 256K context. "
-                "Lambda benchmarks 8x H100 and 8x A100 80GB; either "
-                "on-demand node fits with tensor parallel 8.",
-        "parameters": {"tensor_parallel": 8},
-    },
-    {
-        "label": "GLM-5.2 (FP8)",
-        "model_id": "zai-org/GLM-5.2-FP8",
+        "label": "Amazon Ergo",
+        "model_id": "Amazon-FMR/Ergo",
         "vram_gib": 1440,
         "tier": "8x B200 1.4TB",
-        "note": "Z.ai's 753B coding MoE (32B active): frontier-class. "
-                "Lambda's benchmark hardware, one HGX B200 system, IS the "
-                "8-GPU B200 node (their deploy uses tensor parallel 8).",
+        "released": "2026-11",
+        "license": "Amazon Ergo Open-Weights",
+        "recommended": True,
+        "note": "Amazon's 1.1T for code and agents, of which 55B work on each word. "
+                "Text only. 626 GB to download.",
         "parameters": {"tensor_parallel": 8},
     },
     {
-        "label": "MiniMax M3",
-        "model_id": "MiniMaxAI/MiniMax-M3",
+        "label": "GLM-5.3",
+        "model_id": "zai-org/GLM-5.3",
         "vram_gib": 1440,
         "tier": "8x B200 1.4TB",
-        "note": "MiniMax's 428B multimodal MoE (23B active) with 1M-token "
-                "context. Lambda benchmarks one HGX B200 system (8x B200), "
-                "tensor parallel 8.",
-        "parameters": {"tensor_parallel": 8},
-    },
-    {
-        "label": "Kimi K2.6",
-        "model_id": "moonshotai/Kimi-K2.6",
-        "vram_gib": 1440,
-        "tier": "8x B200 1.4TB",
-        "note": "Moonshot's 1.04T MoE (32B active), INT4 QAT experts, 256K "
-                "context. Lambda benchmarks vLLM on one HGX B200 system "
-                "(8x B200), tensor parallel 8.",
+        "released": "2026-08",
+        "license": "GLM-5.3",
+        "note": "Z.ai's 753B for code and long tasks. 756 GB to download.",
         "parameters": {"tensor_parallel": 8},
     },
     {
@@ -200,9 +229,10 @@ MODEL_PRESETS = [
         "model_id": "moonshotai/Kimi-K2.7-Code",
         "vram_gib": 1440,
         "tier": "8x B200 1.4TB",
-        "note": "Moonshot's 1T coding MoE (32B active) with vision input, "
-                "256K context. Lambda recommends one HGX B200 system "
-                "(8x B200), tensor parallel 8.",
+        "released": "2026-06",
+        "license": "Modified MIT",
+        "note": "Moonshot's 1T for code, of which 32B work on each word. Reads "
+                "pictures.",
         "parameters": {"tensor_parallel": 8},
     },
 ]
@@ -213,10 +243,46 @@ def presets() -> list[dict]:
     its family, the ones that a deployment gives it. vllm-serve alone takes
     hermes for tool calls and none for thoughts. Most of these models think, so
     their thoughts stood in every answer, and the tool calls of 11 of them
-    arrived as plain text (Phase 373)."""
+    arrived as plain text (Phase 373). A family whose experts vLLM shares out over
+    the GPUs gets that too, as in a deployment (Phase 586): Ergo has no other way."""
     return [{**preset, "parameters": {
         **(parsers_by_name(preset["model_id"]) or {}).get("vllm", {}),
+        **_shares_experts(preset),
         **preset.get("parameters", {})}} for preset in MODEL_PRESETS]
+
+
+def _shares_experts(preset: dict) -> dict:
+    several = preset.get("parameters", {}).get("tensor_parallel", 1) > 1
+    recipe, _ = match_recipe(preset["model_id"], None)
+    return {"enable_expert_parallel": True} if several and recipe.prefer_expert_parallel else {}
+
+
+def machines_for(machines: dict[str, dict]) -> dict:
+    """What a cloud has for the groups of the shelf (Phase 586): the cheapest machine
+    for each, and for each machine the largest group that it can run. `machines` is
+    the answer of GET /instance-types for vllm-serve. A machine whose memory or
+    generation the cloud does not say is left out, and never guessed."""
+    cheapest: dict[str, dict] = {}
+    largest: dict[str, str] = {}
+    for name, machine in machines.items():
+        gpus = machine["specs"]["gpus"]
+        about = machine["gpu_description"], machine["description"]
+        memory = next(filter(None, (parse_vram_gb(name, text, gpus=gpus)
+                                    for text in about)), None) if gpus else None
+        cuda = GPU_ARCH_CAPABILITY.get(gpu_arch(*about))
+        if not memory or not cuda or machine.get("unsuitable"):
+            continue
+        for size in SIZES:
+            if (gpus < size["gpus"] or memory / gpus < size["gpu_gb"]
+                    or cuda < size["cuda"]):
+                continue
+            largest[name] = size["tier"]
+            price, best = machine["price_usd_per_hour"], cheapest.get(size["tier"])
+            if gpus == size["gpus"] and (
+                    best is None or price < best["price_usd_per_hour"]):
+                cheapest[size["tier"]] = {
+                    "instance_type": name, "price_usd_per_hour": price}
+    return {"cheapest": cheapest, "largest": largest}
 
 
 # The other end of the shelf: small open bases to distill INTO, not models
@@ -224,8 +290,7 @@ def presets() -> list[dict]:
 # every entry here LoRA-trains on a single A10 (24GB) and serves on one
 # afterwards. Same key names as MODEL_PRESETS so a client can reuse the
 # same type, plus params_b (the size is the whole point when you are
-# picking a student) and license (a distilled model inherits the base's
-# terms, and the Qwen Research entries are not commercial-use).
+# picking a student).
 #
 # vram_gib here is the LoRA TRAINING floor at the modest sequence lengths
 # these configs default to (weights in bf16 + activations + LoRA optimizer
@@ -234,9 +299,10 @@ def presets() -> list[dict]:
 # from the tier, not a fresh benchmark: treat them as "will it fit", not
 # as a spec.
 #
-# Gated repos (Llama, Gemma) are absent for the same reason they are absent
-# above: Manifold does not pass a HuggingFace token, so they would fail on
-# first download rather than "just work".
+# All of them are plain language models (Llama's, Qwen3's and Granite's build), which
+# axolotl trains and lora-merge joins as they are. Qwen3.5 is not here although it is
+# newer: it reads pictures too, and nobody has tried yet whether what was trained
+# lands in the right layers when lora-merge joins the two.
 STUDENT_PRESETS = [
     # -- tiny: minutes to train, narrow tasks -------------------------------
     {
@@ -245,30 +311,22 @@ STUDENT_PRESETS = [
         "params_b": 0.6,
         "vram_gib": 8,
         "tier": "A10 24GB",
+        "released": "2025-04",
         "license": "Apache-2.0",
         "note": "The smallest student worth training. Good for one narrow "
                 "job (tagging, routing, extraction); do not expect "
                 "conversation.",
     },
     {
-        "label": "Qwen2.5 1.5B Instruct",
-        "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
-        "params_b": 1.5,
-        "vram_gib": 12,
+        "label": "MiniCPM5 1B",
+        "model_id": "openbmb/MiniCPM5-1B",
+        "params_b": 1.1,
+        "vram_gib": 10,
         "tier": "A10 24GB",
+        "released": "2026-05",
         "license": "Apache-2.0",
-        "note": "Well-understood small instruct base; a safe default when "
-                "the task needs a sentence back, not just a label.",
-    },
-    {
-        "label": "SmolLM2 1.7B Instruct",
-        "model_id": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
-        "params_b": 1.7,
-        "vram_gib": 12,
-        "tier": "A10 24GB",
-        "license": "Apache-2.0",
-        "note": "Trained for on-device use, so it stays fast on cheap "
-                "hardware after you distill into it.",
+        "note": "A safe default when the task needs a sentence back, not just a "
+                "label.",
     },
     {
         "label": "Qwen3 1.7B",
@@ -276,22 +334,32 @@ STUDENT_PRESETS = [
         "params_b": 1.7,
         "vram_gib": 12,
         "tier": "A10 24GB",
+        "released": "2025-04",
         "license": "Apache-2.0",
-        "note": "Current-generation small Qwen. Start here if the teacher "
-                "is also a Qwen model: the tokenizer and style already "
-                "match.",
+        "note": "Start here if the teacher is also a Qwen model: the tokenizer "
+                "and style already match.",
+    },
+    {
+        "label": "MiniCPM5 2B",
+        "model_id": "openbmb/MiniCPM5-2B",
+        "params_b": 2.5,
+        "vram_gib": 16,
+        "tier": "A10 24GB",
+        "released": "2026-09",
+        "license": "Apache-2.0",
+        "note": "The newest here. Calls tools before you teach it anything.",
     },
     # -- 3B and up: the A10 training ceiling --------------------------------
     {
-        "label": "Qwen2.5 3B Instruct",
-        "model_id": "Qwen/Qwen2.5-3B-Instruct",
-        "params_b": 3.0,
+        "label": "Granite 4.2 3B",
+        "model_id": "ibm-granite/granite-4.2-3b",
+        "params_b": 3.7,
         "vram_gib": 22,
         "tier": "A10 24GB",
-        "license": "Qwen Research (non-commercial)",
-        "note": "The capable end of the A10 tier. Note the licence: the 3B "
-                "is Qwen Research, not Apache, so a model distilled from it "
-                "is not for commercial use.",
+        "released": "2026-08",
+        "license": "Apache-2.0",
+        "note": "IBM's, made for work with documents and tools. The capable end "
+                "of what an A10 trains.",
     },
     {
         "label": "Qwen3 4B Instruct",
@@ -299,9 +367,9 @@ STUDENT_PRESETS = [
         "params_b": 4.0,
         "vram_gib": 24,
         "tier": "A10 24GB",
+        "released": "2025-08",
         "license": "Apache-2.0",
         "note": "The A10 ceiling for LoRA: fits at short sequence lengths "
-                "and micro_batch_size 1-2, and OOMs if you push either. "
-                "Also servable straight from the serve presets.",
+                "and micro_batch_size 1-2, and OOMs if you push either.",
     },
 ]

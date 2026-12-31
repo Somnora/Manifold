@@ -9,6 +9,9 @@ December 2026 that was the case for 125 of the 357 models in these recipes
 (Phase 378). check-engine-names.py asks whether our names still exist; this one
 asks whether they are the right ones.
 
+It looks which of them vLLM shares out over several GPUs by their experts, where
+we have to do the same: Ergo has no other way (Phase 586).
+
 It also asks the newest vLLM and SGLang which of these models they have code
 for, and compares that with NOT_IN_ENGINE, which decides the engine (Phase 380),
 whether vLLM still leaves n-gram tables in ordinary memory (Phase 382), and
@@ -93,12 +96,20 @@ def models_in(recipe: dict) -> list[str]:
         v["model_id"] for v in variants if (v or {}).get("model_id"))]
 
 
-def recipes() -> dict[str, tuple[str, str]]:
-    """Each model in their recipes that has a tool parser: (tool, reasoning)."""
-    found = {}
+def recipes() -> tuple[dict[str, tuple[str, str]], set[str]]:
+    """Each model in their recipes that has a tool parser: (tool, reasoning). And
+    those that their recipe serves with expert parallelism."""
+    found, by_experts = {}, set()
     for recipe in recipe_files():
         found |= parsers_in(recipe)
-    return found
+        ways = recipe.get("compatible_strategies") or []
+        usual = recipe.get("default_strategy")
+        if usual == "single_node_tep" or (
+                not usual and "single_node_tep" in ways and "single_node_tp" not in ways):
+            by_experts.update(models_in(recipe))
+        else:
+            by_experts.difference_update(models_in(recipe))     # the later file wins
+    return found, by_experts & set(found)
 
 
 def parsers_in(recipe: dict) -> dict[str, tuple[str, str]]:
@@ -247,7 +258,7 @@ def model_type(model_id: str) -> tuple[str | None, str]:
 
 
 def main() -> int:
-    theirs = recipes()
+    theirs, by_experts = recipes()
     if len(theirs) < 100:
         print(f"FAIL  only {len(theirs)} models with a tool parser in vLLM's "
               "recipes. They have moved, or are written differently: correct "
@@ -286,7 +297,14 @@ def main() -> int:
           f"named there; {meant} differ on purpose, {unread} could not be read")
     if ahead:
         print(f"      their parser comes with the next vLLM: {', '.join(ahead)}")
-    failed += check_engines(kinds) + check_tables()
+    other_way = [model_id for model_id in sorted(by_experts) if not match_recipe(
+        model_id, types[model_id])[0].prefer_expert_parallel]
+    for model_id in other_way:
+        print(f"FAIL  {model_id} (type {types[model_id]}): vLLM's recipe shares it out by "
+              "its experts: give its family prefer_expert_parallel")
+    print(f"      {len(by_experts) - len(other_way)} of {len(by_experts)} models that "
+          "vLLM shares out by their experts are served so")
+    failed += len(other_way) + check_engines(kinds) + check_tables()
     print("\nall checks passed" if not failed else f"\n{failed} failed")
     return 1 if failed else 0
 

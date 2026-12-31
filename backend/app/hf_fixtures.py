@@ -53,7 +53,134 @@ _DEEPSEEK_V3 = {
                             "weight_block_size": [128, 128]},
 }
 
+_HYBRID = ["linear_attention"] * 3
+
 FIXTURES: dict[str, dict] = {
+    # What the Jobs page recommends for each size of GPU (Phase 586).
+    "openbmb/MiniCPM5-15B-A2.5B-GPTQ": {
+        "api": {
+            "id": "openbmb/MiniCPM5-15B-A2.5B-GPTQ", "sha": _sha(0xA010),
+            "gated": False, "tags": ["transformers", "safetensors", "minicpm5_moe"],
+            "safetensors": {"parameters": {"BF16": 543_737_856,
+                                           "I32": 14_458_814_464, "F32": 4_320},
+                            "total": 15_002_556_640,
+                            "totalFileSize": 8_604_124_656},
+            "siblings": [{"rfilename": "config.json", "size": 1_200},
+                         {"rfilename": "model.safetensors", "size": 8_604_124_656}],
+        },
+        "config": {
+            "architectures": ["MiniCPM5MoEForCausalLM"], "model_type": "minicpm5_moe",
+            "hidden_size": 2048, "num_hidden_layers": 28,
+            "num_attention_heads": 32, "num_key_value_heads": 2, "head_dim": 128,
+            "n_routed_experts": 160, "num_experts_per_tok": 16,
+            "max_position_embeddings": 524288, "torch_dtype": "bfloat16",
+            "quantization_config": {"quant_method": "awq", "bits": 4,
+                                    "group_size": 128, "version": "gemm"},
+        },
+    },
+    "RedHatAI/Qwen3.8-27B-INT4": {
+        "api": {
+            "id": "RedHatAI/Qwen3.8-27B-INT4", "sha": _sha(0xA011), "gated": False,
+            "tags": ["transformers", "safetensors", "qwen3_5", "int4", "vllm"],
+            "pipeline_tag": "image-text-to-text",
+            "safetensors": {"parameters": {"I32": 24_326_963_200,
+                                           "BF16": 3_029_765_392},
+                            "total": 27_356_728_592,
+                            "totalFileSize": 18_603_387_656},
+            "siblings": [{"rfilename": "config.json", "size": 24_000},
+                         {"rfilename": "model.safetensors", "size": 18_603_387_656}],
+        },
+        "config": {
+            "architectures": ["Qwen3_5ForConditionalGeneration"],
+            "model_type": "qwen3_5",
+            "text_config": {
+                "model_type": "qwen3_5_text", "hidden_size": 5120,
+                "num_hidden_layers": 64, "num_attention_heads": 24,
+                "num_key_value_heads": 4, "head_dim": 256,
+                "layer_types": (_HYBRID + ["full_attention"]) * 16,
+                "max_position_embeddings": 262144, "dtype": "bfloat16"},
+            "quantization_config": {"quant_method": "compressed-tensors",
+                                    "format": "pack-quantized"},
+        },
+    },
+    "Qwen/Qwen3.6-35B-A3B-FP8": {
+        "api": {
+            "id": "Qwen/Qwen3.6-35B-A3B-FP8", "sha": _sha(0xA012), "gated": False,
+            "tags": ["transformers", "safetensors", "qwen3_5_moe"],
+            "pipeline_tag": "image-text-to-text",
+            "safetensors": {"parameters": {"BF16": 1_498_761_072,
+                                           "F8_E4M3": 34_453_061_632},
+                            "total": 35_951_822_704,
+                            "totalFileSize": 37_469_991_383},
+            "siblings": [{"rfilename": "config.json", "size": 40_000}]
+            + _shards("model", 42, 37_463_662_160),
+        },
+        "config": {
+            "architectures": ["Qwen3_5MoeForConditionalGeneration"],
+            "model_type": "qwen3_5_moe",
+            "text_config": {
+                "model_type": "qwen3_5_moe_text", "hidden_size": 2048,
+                "num_hidden_layers": 40, "num_attention_heads": 16,
+                "num_key_value_heads": 2, "head_dim": 256,
+                "layer_types": (_HYBRID + ["full_attention"]) * 10,
+                "num_experts": 256, "num_experts_per_tok": 8,
+                "max_position_embeddings": 262144, "dtype": "bfloat16"},
+            "quantization_config": {"quant_method": "fp8", "fmt": "e4m3",
+                                    "activation_scheme": "dynamic",
+                                    "weight_block_size": [128, 128]},
+        },
+    },
+    "zai-org/GLM-5.3-Flash": {
+        "api": {
+            "id": "zai-org/GLM-5.3-Flash", "sha": _sha(0xA013), "gated": False,
+            "tags": ["transformers", "safetensors", "glm5_next"],
+            "pipeline_tag": "image-text-to-text",
+            "safetensors": {"parameters": {"BF16": 6_926_096_640,
+                                           "F8_E4M3": 314_396_639_232},
+                            "total": 321_322_735_872,
+                            "totalFileSize": 328_345_862_285},
+            "siblings": [{"rfilename": "config.json", "size": 90_000}]
+            + _shards("model", 62, 328_337_455_672),
+        },
+        "config": {
+            "architectures": ["Glm5NextForConditionalGeneration"],
+            "model_type": "glm5_next",
+            "text_config": {
+                "model_type": "glm5_next_text", "hidden_size": 4096,
+                "num_hidden_layers": 45, "num_attention_heads": 64,
+                "num_key_value_heads": 64, "kv_lora_rank": 512,
+                "qk_rope_head_dim": 0, "qk_nope_head_dim": 256, "v_head_dim": 256,
+                "index_head_dim": 128, "index_kpool": 4,
+                "layer_types": ((_HYBRID + ["deepseek_sparse_attention"]) * 12)[:45],
+                "n_routed_experts": 288, "num_experts_per_tok": 8,
+                "max_position_embeddings": 1048576, "dtype": "bfloat16"},
+            "quantization_config": {"quant_method": "fp8", "fmt": "e4m3",
+                                    "activation_scheme": "dynamic",
+                                    "weight_block_size": [128, 128]},
+        },
+    },
+    "Amazon-FMR/Ergo": {
+        "api": {
+            "id": "Amazon-FMR/Ergo", "sha": _sha(0xA014), "gated": False,
+            "tags": ["transformers", "safetensors", "ergo", "moe"],
+            "safetensors": {"parameters": {"F32": 2_283_306_752,
+                                           "BF16": 20_935_868_416,
+                                           "U8": 1_082_331_758_592},
+                            "total": 1_105_550_933_760,
+                            "totalFileSize": 626_061_969_131},
+            "siblings": [{"rfilename": "config.json", "size": 1_600}]
+            + _shards("model", 65, 626_061_868_552),
+        },
+        "config": {
+            "architectures": ["ErgoForCausalLM"], "model_type": "ergo",
+            "hidden_size": 8192, "num_hidden_layers": 64,
+            "num_attention_heads": 64, "num_key_value_heads": 8, "head_dim": 128,
+            "global_attention_every_n_layers": 4, "local_attention_window": 512,
+            "num_experts": 256, "num_experts_per_tok": 8,
+            "max_position_embeddings": 1048576, "torch_dtype": "bfloat16",
+            "quantization_config": {"quant_method": "mxfp4"},
+        },
+    },
     # Dense GQA, the everyday agent model.
     "Qwen/Qwen3-8B": {
         "api": {

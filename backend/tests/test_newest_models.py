@@ -1,0 +1,122 @@
+"""The shelf of the Jobs page (Phase 586): a year old, without Amazon's Ergo, and
+eighteen chips in a heap that did not say what they cost."""
+
+import re
+
+import pytest
+
+from app.hf_lookup import normalize_quantization
+from app.model_catalog import MODEL_PRESETS, SIZES, STUDENT_PRESETS, machines_for, presets
+from app.model_compiler import (
+    RECIPES, HardwareOption, PlanRequest, compile_serving_plan, match_recipe)
+from tests.test_provider_toggle import use_mock_gcp
+
+
+def test_every_group_has_a_model_to_begin_with():
+    assert {p["tier"] for p in MODEL_PRESETS} == {s["tier"] for s in SIZES}
+    for size in SIZES:
+        group = [p for p in MODEL_PRESETS if p["tier"] == size["tier"]]
+        assert [p.get("recommended", False) for p in group] == [
+            True] + [False] * (len(group) - 1), size["tier"]
+        for preset in group:
+            assert preset.get("parameters", {}).get("tensor_parallel", 1) == size["gpus"]
+
+
+def test_what_stands_beside_a_model_is_short_and_dated():
+    for preset in MODEL_PRESETS + STUDENT_PRESETS:
+        assert re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", preset["released"]), preset["label"]
+        assert preset["license"]
+    for preset in MODEL_PRESETS:        # it is read on the page, not in a tooltip
+        assert len(preset["note"]) <= 100, preset["label"]
+    ids = [p["model_id"] for p in MODEL_PRESETS]
+    assert len(set(ids)) == len(ids) and "Amazon-FMR/Ergo" in ids
+
+
+def test_what_vllm_shares_out_by_experts_is_filled_in_so():
+    """Ergo has no other way, and the FP8 files of Qwen3.8 Flash Next do not start
+    without it."""
+    shared = {p["model_id"] for p in presets()
+              if p["parameters"].get("enable_expert_parallel")}
+    assert shared == {"Amazon-FMR/Ergo", "Qwen/Qwen3.8-Flash-Next-FP8",
+                      "moonshotai/Kimi-K2.7-Code"}
+
+
+def test_qwen_flash_next_is_known_by_its_type_and_by_its_name():
+    for name, kind in (("somebody/copy", "qwen4_exp"), ("Qwen/Qwen3.8-Flash-Next", None)):
+        assert match_recipe(name, kind)[0].prefer_expert_parallel
+    assert not match_recipe("Qwen/Qwen3.8-27B", "qwen3_5")[0].prefer_expert_parallel
+    assert not match_recipe("Qwen/Qwen3.8-27B", None)[0].prefer_expert_parallel
+    assert sum("qwen4_exp" in recipe.model_types for recipe in RECIPES) == 1
+
+
+def machine(about, gpus, price, **more):
+    return {"gpu_description": about, "description": f"{gpus}x {about}",
+            "price_usd_per_hour": price, "specs": {"gpus": gpus}, **more}
+
+
+def test_each_group_names_the_cheapest_machine_that_runs_it():
+    told = machines_for({
+        "a10": machine("A10 (24 GB PCIe)", 1, 1.29),
+        "a100": machine("A100 (40 GB SXM4)", 1, 1.99),
+        "a100-80": machine("A100 (80 GB SXM4)", 1, 2.79),
+        "h100": machine("H100 (80 GB PCIe)", 1, 3.29),
+        "arm": machine("GH200 (96 GB)", 1, 1.49, unsuitable="its processor is ARM"),
+        "two": machine("A10 (24 GB PCIe)", 2, 1.00),
+        "eight": machine("H100 (80 GB SXM5)", 8, 31.92),
+        "none": machine("N/A", 0, 0.10),
+        "old": machine("RTX 6000 (24 GB)", 1, 0.69),
+        "unsaid": machine("Mystery", 1, 0.01)})
+    assert {tier: m["instance_type"] for tier, m in told["cheapest"].items()} == {
+        "A10 24GB": "a10", "A100 40GB": "a100",
+        # vLLM's recipes for this group begin with the H100.
+        "H100 80GB": "h100", "8x H100 640GB": "eight"}
+    assert told["largest"] == {
+        "a10": "A10 24GB", "a100": "A100 40GB", "a100-80": "A100 40GB",
+        "h100": "H100 80GB", "two": "A10 24GB", "eight": "8x H100 640GB"}
+
+
+def test_the_page_is_told_for_the_cloud_that_it_asks_about(client):
+    shelf = client.get("/model-presets").json()
+    assert [s["tier"] for s in shelf["sizes"]] == [s["tier"] for s in SIZES]
+    of_lambda = client.get("/model-presets/machines").json()
+    # An RTX A6000 has 48 GB and costs less than an A10.
+    assert of_lambda["cheapest"]["A10 24GB"] == {
+        "instance_type": "gpu_1x_a6000", "price_usd_per_hour": 1.09}
+    assert of_lambda["largest"]["gpu_1x_a10"] == "A10 24GB"
+    assert of_lambda["largest"]["gpu_1x_a6000"] == "A100 40GB"
+    use_mock_gcp(client)
+    of_google = client.get("/model-presets/machines?provider=gcp").json()
+    assert of_google["cheapest"] and not set(of_google["largest"]) & set(of_lambda["largest"])
+
+
+# -- a KV cache that the GPU cannot do ----------------------------------------------
+
+
+@pytest.mark.parametrize("raw, asks", [
+    ({"quant_method": "modelopt", "quant_algo": "NVFP4",
+      "kv_cache_scheme": {"dynamic": False, "num_bits": 8, "type": "float"}}, True),
+    ({"quant_method": "modelopt", "quant_algo": "NVFP4", "kv_cache_quant_algo": "FP8"}, True),
+    ({"quant_method": "modelopt", "quant_algo": "NVFP4", "kv_cache_quant_algo": None}, False),
+    # vLLM does not go by what stands there in files of any other kind.
+    ({"quant_method": "compressed-tensors", "format": "pack-quantized",
+      "kv_cache_scheme": {"num_bits": 8, "type": "float"}}, False)])
+def test_whether_the_files_ask_for_an_fp8_kv_cache(raw, asks):
+    assert normalize_quantization(raw).get("fp8_kv", False) is asks
+
+
+@pytest.mark.parametrize("arch, kind", [
+    ("ampere", "bfloat16"), ("hopper", "auto"), (None, "auto")])
+def test_a_card_without_fp8_gets_the_cache_in_16_bits(arch, kind):
+    """vLLM 0.36.0 ends at the start otherwise: "FP8 KV cache is not supported by the
+    Triton attention backend [...] requires SM89+"."""
+    model = {"model_id": "nvidia/x-NVFP4", "model_type": "qwen3_5_moe", "weights_gb": 20.0,
+             "hidden_size": 2048, "num_hidden_layers": 40, "num_attention_heads": 16,
+             "num_key_value_heads": 2, "head_dim": 256, "reachable": True,
+             "quantization_config": {"method": "nvfp4", "quant_method": "modelopt",
+                                     "bits": None, "fp8_kv": True}}
+    plan = compile_serving_plan(
+        model, PlanRequest(model_id=model["model_id"], engine_preference="vllm"),
+        [HardwareOption(kind="launch", provider="lambda", instance_type="x", gpus=1,
+                        vram_per_gpu_gb=80.0, gpu_arch=arch, price_usd_per_hour=1.0,
+                        capacity="available")], require_fit=False)
+    assert plan["candidates"][0]["kv_cache_dtype"] == kind

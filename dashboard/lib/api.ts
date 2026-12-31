@@ -343,11 +343,26 @@ export type ModelPreset = {
   label: string;
   model_id: string;
   vram_gib: number;
+  // Its group: a ShelfSize has the same.
   tier: string;
   note: string;
+  // The month in which its files were published, "2026-11".
+  released: string;
+  license: string;
+  // The one to begin with in its group.
+  recommended?: boolean;
   // Extra vllm-serve parameters the preset needs (e.g. tensor_parallel: 8
   // for models that shard across all GPUs in one 8-GPU node).
   parameters?: Record<string, unknown>;
+};
+
+export type ShelfSize = { tier: string; gpus: number; gpu_gb: number; like: string };
+export type ModelShelf = { presets: ModelPreset[]; sizes: ShelfSize[] };
+// What one cloud has for the shelf: the cheapest machine for each group, and the
+// largest group that each of its machines can run.
+export type PresetMachines = {
+  cheapest: Record<string, { instance_type: string; price_usd_per_hour: number }>;
+  largest: Record<string, string>;
 };
 
 export type Filesystem = {
@@ -1671,9 +1686,10 @@ export const api = {
   // policy changes by editing policy.yaml and restarting.
   policy: () => request<PolicyDoc>("/policy"),
 
-  modelPresets: () =>
-    request<{ presets: ModelPreset[] }>("/model-presets").then(
-      (r) => r.presets,
+  modelShelf: () => request<ModelShelf>("/model-presets"),
+  presetMachines: (provider: string) =>
+    request<PresetMachines>(
+      `/model-presets/machines?provider=${encodeURIComponent(provider)}`,
     ),
 
   // provider: the cloud whose catalog the type comes from, and required

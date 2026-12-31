@@ -36,6 +36,7 @@ import {
   type AutoManageState,
 } from "@/components/AutoManageControls";
 import { LifecyclePipeline } from "@/components/LifecyclePipeline";
+import { ModelShelf } from "@/components/ModelShelf";
 import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
@@ -69,7 +70,7 @@ export default function JobsPage() {
   const gpu = useGpuWords();
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateErrors, setTemplateErrors] = useState<Record<string, string>>({});
-  const { data: presets } = usePolling(() => api.modelPresets(), ONCE);
+  const { data: shelf } = usePolling(() => api.modelShelf(), ONCE);
   const [selected, setSelected] = useState("");
   // `at`: a preset that is clicked a second time is filled in again.
   const [seed, setSeed] = useState<{ model_id: string; parameters?: Record<string, unknown>; at: number } | null>(null);
@@ -262,6 +263,12 @@ export default function JobsPage() {
       clearTimeout(timer);
     };
   }, [fitQuestion, fitModel, fitInstanceType, fitProvider]);
+  // The wizard that rents a machine for a model, with the one that is typed here.
+  const deploy = `/models?action=deploy${
+    fitModel.trim() && !fitModel.startsWith("/")
+      ? `&model=${encodeURIComponent(modelName(fitModel))}`
+      : ""
+  }`;
   // Never the verdict on the model or the GPU before.
   const shownFit = fitQuestion && fit?.of === fitQuestion ? fit.answer : null;
 
@@ -559,41 +566,27 @@ export default function JobsPage() {
                 {template.runs_without_filesystem === false && (
                   <p className="mt-1">Keeps its files on a filesystem.</p>
                 )}
+                {/* Only whoever wrote a template can do something about it. */}
                 {template.warnings?.map((w) => (
-                  <p key={w} className="mt-1 text-amber-700">
-                    Warning: {w}
+                  <p
+                    key={w}
+                    className={`mt-1 ${template.custom ? "text-amber-700" : "text-zinc-500"}`}
+                  >
+                    {template.custom ? "Warning" : "Good to know"}: {w}
                   </p>
                 ))}
               </div>
 
-              {isVllm && presets && presets.length > 0 && (
-                <div className="mb-4 rounded border border-zinc-100 bg-zinc-50 p-2.5">
-                  <p className="mb-2 text-xs font-medium text-zinc-600">
-                    Models to start with (a click fills in the form, and none
-                    needs a Hugging Face token)
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {presets.map((p) => (
-                      <button
-                        key={p.model_id}
-                        type="button"
-                        title={`${p.model_id}: ${p.note}`}
-                        onClick={() =>
-                          setSeed((s) => ({ model_id: p.model_id, parameters: p.parameters, at: (s?.at ?? 0) + 1 }))}
-                        className={`rounded border px-2 py-1 text-left text-xs hover:bg-white ${
-                          seed?.model_id === p.model_id
-                            ? "border-zinc-900 bg-white"
-                            : "border-zinc-300 bg-zinc-50"
-                        }`}
-                      >
-                        <span className="font-medium text-zinc-800">
-                          {p.label}
-                        </span>
-                        <span className="ml-1.5 text-zinc-400">{p.tier}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              {isVllm && shelf && (
+                <ModelShelf
+                  shelf={shelf}
+                  cloud={fitProvider || usual}
+                  machineType={fitInstanceType}
+                  // What stands in the form: typing another name chooses none of them.
+                  chosen={seed && fitModel === seed.model_id ? seed.model_id : ""}
+                  onChoose={(p) =>
+                    setSeed((s) => ({ model_id: p.model_id, parameters: p.parameters, at: (s?.at ?? 0) + 1 }))}
+                />
               )}
 
               <ParameterForm
@@ -625,6 +618,7 @@ export default function JobsPage() {
                   value={auto}
                   template={selected}
                   isServer={serverTemplates.has(selected)}
+                  deploy={deploy}
                   onChange={setAuto}
                 />
 
@@ -670,9 +664,17 @@ export default function JobsPage() {
                   <p className="rounded border border-zinc-200 bg-zinc-100 px-3 py-2 text-xs text-zinc-500">
                     No machine is connected: this job will wait in the queue
                     until one is (launch one on Machines)
-                    {serverTemplates.has(selected)
-                      ? ". Or deploy the model from the Models page, which can rent the GPU too."
-                      : ", or choose a new GPU for this job above."}
+                    {serverTemplates.has(selected) ? (
+                      <>
+                        . Or{" "}
+                        <Link href={deploy} className="font-medium text-teal-600 hover:underline">
+                          deploy the model from the Models page
+                        </Link>
+                        , which can rent the GPU too.
+                      </>
+                    ) : (
+                      ", or choose a new GPU for this job above."
+                    )}
                   </p>
                 )}
                 {shownFit && (shownFit.verdict === "no" || shownFit.verdict === "tight") && (
@@ -685,6 +687,14 @@ export default function JobsPage() {
                   >
                     <WithLinks text={shownFit.note} /> Estimated from the model name, so treat it as a
                     sanity check, not a guarantee.
+                    {shownFit.verdict === "no" && serverTemplates.has(selected) && (
+                      <>
+                        {" "}
+                        <Link href={deploy} className="font-medium underline">
+                          Rent a machine that fits
+                        </Link>
+                      </>
+                    )}
                   </p>
                 )}
                 {offersToStop && (
@@ -773,14 +783,13 @@ export default function JobsPage() {
           ))}
         </div>
 
-        <div className="mt-6">
-          <TemplateEditor templates={templates} onChanged={loadTemplates} />
-        </div>
-
+        <h2 className="mb-3 mt-8 text-sm font-semibold uppercase tracking-wide text-zinc-500">
+          Before and after a job
+        </h2>
         {/* The config a fine-tune reads, drafted from a plain-words spec
             (Phase 84). It sits beside the queue because the config is what
             axolotl-finetune above takes as its config_path. */}
-        <div className="mt-6 space-y-3">
+        <div className="space-y-3">
           <DistillConfigPanel
             connected={connected}
             onTrain={(values, files) => {
@@ -790,19 +799,11 @@ export default function JobsPage() {
               formRef.current?.scrollIntoView({ behavior: "smooth" });
             }}
           />
-          <div className="flex items-center justify-between rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
-            <span>Models on this computer and downloads from Hugging Face</span>
-            <Link
-              href="/models?tab=local"
-              className="shrink-0 font-medium text-teal-600 hover:underline"
-            >
-              Open Models →
-            </Link>
-          </div>
           <OwnItLocallyPanel
             instances={instances}
             onStarted={() => router.push("/models")}
           />
+          <TemplateEditor templates={templates} onChanged={loadTemplates} />
         </div>
       </section>
 

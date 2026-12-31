@@ -1016,31 +1016,33 @@ async function presetOfAModel() {
   await page.locator("select", { has: page.locator('option[value="vllm-serve"]') })
     .first().selectOption("vllm-serve");
   const field = (name) => page.locator(`[name="${name}"]`);
-  const shown = async () => (await Promise.all(["max_context", "tool_call_parser", "reasoning_parser"]
+  const shown = async () => (await Promise.all(["tensor_parallel", "tool_call_parser", "reasoning_parser"]
     .map((name) => field(name).inputValue()))).join(" ");
   const shows = async (what) => (await until(async () => (await shown()) === what)) || (await shown());
-  await page.getByRole("button", { name: /^Qwen3.8 27B \(FP8\)/ }).click();
-  let is = await shows("16384 qwen3_coder qwen3");
+  await page.getByRole("button", { name: /^8x 80 GB/ }).click();
+  const preset = page.getByRole("button", { name: /^Qwen3.8 Flash Next/ });
+  await preset.click();
+  let is = await shows("8 qwen3_coder qwen3");
   ok(is === true, `a preset fills in what its model needs (${is})`);
   await field("model_id").fill("Qwen/Qwen2.5-7B-Instruct");
-  is = await shows("32768 hermes ");
+  is = await shows("1 hermes ");
   ok(is === true, `another model does not keep it (${is})`);
   const more = page.getByText(/^More options/);
-  await page.getByRole("button", { name: /^Qwen3.8 27B \(FP8\)/ }).click();
-  is = await shows("16384 qwen3_coder qwen3");
+  await preset.click();
+  is = await shows("8 qwen3_coder qwen3");
   ok(is === true && await until(async () => /\d set/.test(await more.innerText())),
      `a preset that is clicked again is filled in again, and counted while it is folded (${is}, ${await more.innerText()})`);
   await field("model_id").fill("Qwen/Qwen2.5-7B-Instruct");
   await more.click();
   await field("tool_call_parser").fill("mistral");
-  await field("model_id").fill("Qwen/Qwen3.8-27B-FP8");
-  is = await shows("16384 mistral qwen3");
+  await field("model_id").fill("Qwen/Qwen3.8-Flash-Next-FP8");
+  is = await shows("8 mistral qwen3");
   ok(is === true, `the first one gets it back, but for what was changed by hand (${is})`);
   // With a machine to run on the page asks about the model.
   await page.getByLabel("only for this job").check();
   await field("model_id").fill("openai/gpt-oss-20b");
   await page.getByRole("button", { name: "need openai_gptoss here" }).click();
-  is = await shows("32768 mistral openai_gptoss");
+  is = await shows("1 mistral openai_gptoss");
   ok(is === true && await page.getByRole("button", { name: "need openai here" }).count() === 1,
      `for a typed model its parsers are offered, and nothing is filled in unasked (${is})`);
   // The answer about a model moved the field to the top of the form, away from

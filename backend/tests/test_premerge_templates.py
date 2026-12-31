@@ -747,19 +747,16 @@ def test_presets_with_known_geometry_fit_their_own_tier(templates):
             f"{instance_type}; the compiler would serve {fit['context']}")
         assert fit["verdict"] in ("fits", "tight"), preset["label"]
         checked.append(preset["model_id"])
-    assert "Qwen/Qwen3-8B" in checked, "the preset the review named"
+    assert set(checked) >= {"openai/gpt-oss-20b", "openbmb/MiniCPM5-15B-A2.5B-GPTQ"}
 
 
-def test_the_qwen3_8b_preset_click_renders_its_own_context(templates):
+def test_a_click_leaves_the_context_of_the_template(templates):
+    """32768 (Phase 115). A model whose card holds less names its own number."""
     vllm = templates["vllm-serve"]
-    preset = next(p for p in MODEL_PRESETS if p["model_id"] == "Qwen/Qwen3-8B")
-    got = run_rendered(vllm, {"model_id": preset["model_id"],
-                              **preset["parameters"]})
-    a = got["args"]
+    a = run_rendered(vllm, {"model_id": "openai/gpt-oss-20b"})["args"]
+    assert a[a.index("--max-model-len") + 1] == "32768"
+    a = run_rendered(vllm, {"model_id": "m/m", "max_context": 8192})["args"]
     assert a[a.index("--max-model-len") + 1] == "8192"
-    # The template default itself is unchanged (a deliberate Phase 115
-    # choice); only the tight presets carry their own number.
-    assert coerce_parameters(vllm, {"model_id": "m/m"})["max_context"] == 32768
 
 
 def test_every_preset_seeds_parameters_vllm_serve_accepts(templates):
@@ -770,11 +767,11 @@ def test_every_preset_seeds_parameters_vllm_serve_accepts(templates):
 
 
 @pytest.mark.parametrize("model, tool, reasoning", [
-    ("Qwen/Qwen3-8B", "hermes", "qwen3"),
-    ("Qwen/Qwen3-4B-Instruct-2507", "hermes", None),
     ("openai/gpt-oss-20b", "openai", "openai_gptoss"),
-    ("Qwen/Qwen3.8-27B-FP8", "qwen3_coder", "qwen3"),
+    ("RedHatAI/Qwen3.8-27B-INT4", "qwen3_coder", "qwen3"),
     ("openbmb/MiniCPM5-2B", "minicpm5", None),
+    ("google/gemma-4-12B-it-qat-w4a16-ct", "gemma4", "gemma4"),
+    ("Amazon-FMR/Ergo", "ergo", "ergo"),
 ])
 def test_a_preset_is_served_with_the_parsers_of_its_family(templates, model, tool, reasoning):
     """Phase 373: with vllm-serve's own values the thoughts of a model stand in

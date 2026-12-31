@@ -6378,9 +6378,17 @@ def create_app(
 
     @app.get("/model-presets")
     async def model_presets():
-        """Curated, ungated vLLM-serveable models tiered by GPU VRAM."""
-        from .model_catalog import presets
-        return {"presets": presets()}
+        """Curated, ungated vLLM-serveable models, in groups by the GPU they need."""
+        from .model_catalog import SIZES, presets
+        return {"presets": presets(), "sizes": SIZES}
+
+    @app.get("/model-presets/machines")
+    async def model_presets_machines(provider: str = "lambda"):
+        """The cheapest machine of one cloud for each group of the shelf, and the
+        largest group that each of its machines can run (Phase 586). A question of
+        its own: the shelf is there at once, also while a cloud does not answer."""
+        from .model_catalog import machines_for
+        return machines_for(await instance_types(provider, "vllm-serve"))
 
     # -- distillation ------------------------------------------------------------------
 

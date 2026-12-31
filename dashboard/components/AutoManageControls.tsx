@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo } from "react";
+import Link from "next/link";
 import {
   api,
   cheapestGpu,
@@ -73,6 +74,7 @@ export function AutoManageControls({
   value,
   template,
   isServer,
+  deploy,
   onChange,
 }: {
   value: AutoManageState;
@@ -81,6 +83,8 @@ export function AutoManageControls({
   // The chosen job runs until it is stopped. The backend refuses one here:
   // its machine would never be given back. Said before it is sent.
   isServer: boolean;
+  // Where a server gets a machine of its own.
+  deploy: string;
   onChange: (next: AutoManageState) => void;
 }) {
   const { data: settings, error: settingsError } = usePolling(
@@ -231,8 +235,11 @@ export function AutoManageControls({
             <p className="mt-2 text-xs text-amber-700">
               This job is a server and never ends by itself, so it cannot have a
               GPU just for itself: it would cost money until you cancel it.
-              Deploy the model from the Models page, where the idle timeout
-              applies, or launch a machine and run it there.
+              <Link href={deploy} className="font-medium underline">
+                Deploy the model from the Models page
+              </Link>
+              , where the idle timeout applies, or launch a machine and run it
+              there.
             </p>
           )}
           {loadError && (

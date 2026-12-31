@@ -235,7 +235,7 @@ _OTHER_TASKS = {
         "tabular-classification", "tabular-regression", "robotics"), "")}
 
 _KV_DTYPE_BYTES = {
-    "auto": 2.0, "bf16": 2.0, "fp16": 2.0, "f16": 2.0,
+    "auto": 2.0, "bf16": 2.0, "bfloat16": 2.0, "fp16": 2.0, "f16": 2.0,
     "fp8": 1.0, "fp8_e4m3": 1.0, "fp8_e5m2": 1.0,
     "q8_0": 34 / 32, "q4_0": 18 / 32,       # llama.cpp block formats
 }
@@ -345,7 +345,8 @@ RECIPES: tuple[AgentRecipe, ...] = (
         name_aliases=("deepseek-v4",),
         vllm_tool_parser="deepseek_v4", sglang_tool_parser="deepseekv4",
         vllm_reasoning_parser="deepseek_v4",
-        sglang_reasoning_parser="deepseek-v4", reasoning="always"),
+        sglang_reasoning_parser="deepseek-v4", reasoning="always",
+        prefer_expert_parallel=True),
     AgentRecipe(
         "deepseek_v3.2", model_types=("deepseek_v32",),
         name_aliases=("deepseek-v3.2",),
@@ -374,10 +375,16 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_reasoning_parser="qwen4", sglang_reasoning_parser="qwen4",
         reasoning="always"),
     # Qwen3.5 to 3.8 write their calls as Qwen3-Coder does, not as Qwen3.
-    # qwen4_exp is Qwen3.8-Flash-Next, whatever its type says.
+    # qwen4_exp is Qwen3.8-Flash-Next, whatever its type says. vLLM starts its FP8
+    # files on several GPUs only with expert parallelism.
+    AgentRecipe(
+        "qwen3.5", model_types=("qwen4_exp",), name_aliases=("qwen3.8-flash-next",),
+        vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
+        vllm_reasoning_parser="qwen3", sglang_reasoning_parser="qwen3",
+        reasoning="always", prefer_expert_parallel=True),
     AgentRecipe(
         "qwen3.5", model_types=("qwen3_5", "qwen3_5_moe", "qwen3_5_text",
-                                "qwen3_5_moe_text", "qwen4_exp"),
+                                "qwen3_5_moe_text"),
         name_aliases=("qwen3.5", "qwen3.6", "qwen3.7", "qwen3.8",
                       "ornith-1.0", "ornith-1.5"),
         vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
@@ -509,7 +516,7 @@ RECIPES: tuple[AgentRecipe, ...] = (
         name_aliases=("muse-spark",),
         vllm_tool_parser="muse", sglang_tool_parser="muse",
         vllm_reasoning_parser="muse", sglang_reasoning_parser="muse",
-        reasoning="always"),
+        reasoning="always", prefer_expert_parallel=True),
     AgentRecipe(
         "inkling2", model_types=("inkling2", "inkling2_loop"),
         name_aliases=("inkling-2",),
@@ -528,7 +535,7 @@ RECIPES: tuple[AgentRecipe, ...] = (
         require_markers=("ling-3.0", "ling-3.1", "ling-3.2", "ling-3.3"),
         vllm_tool_parser="ling3", sglang_tool_parser="ling3",
         vllm_reasoning_parser="ling3", sglang_reasoning_parser="ling3",
-        reasoning="always"),
+        reasoning="always", prefer_expert_parallel=True),
     AgentRecipe(
         "laguna", model_types=("laguna",), name_aliases=("laguna",),
         vllm_tool_parser="poolside_v1", sglang_tool_parser="poolside_v1",
@@ -544,7 +551,8 @@ RECIPES: tuple[AgentRecipe, ...] = (
         name_aliases=("k2-horizon", "jais-3"),
         vllm_tool_parser="k2_horizon", sglang_tool_parser="k2_horizon",
         vllm_reasoning_parser="k2_horizon",
-        sglang_reasoning_parser="k2_horizon", reasoning="always"),
+        sglang_reasoning_parser="k2_horizon", reasoning="always",
+        prefer_expert_parallel=True),
     AgentRecipe(
         "hy3", model_types=("hy_v3",), name_aliases=("hy3",),
         vllm_tool_parser="hy_v3", sglang_tool_parser="hunyuan",
@@ -652,12 +660,12 @@ RECIPES: tuple[AgentRecipe, ...] = (
         "dots3", model_types=("dots3_note",), name_aliases=("dots3-note",),
         vllm_tool_parser="dots", sglang_tool_parser="dots",
         vllm_reasoning_parser="qwen3", sglang_reasoning_parser="dots",
-        reasoning="always"),
+        reasoning="always", prefer_expert_parallel=True),
     AgentRecipe(
         "ergo", model_types=("ergo",), name_aliases=("ergo",),
         vllm_tool_parser="ergo", sglang_tool_parser="ergo",
         vllm_reasoning_parser="ergo", sglang_reasoning_parser="ergo",
-        reasoning="always"),
+        reasoning="always", prefer_expert_parallel=True),
     AgentRecipe(
         "beam", model_types=("beam",), name_aliases=("beam-1.0",),
         vllm_tool_parser="beam", sglang_tool_parser="beam",
@@ -1999,6 +2007,13 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
         # when native KV is tight or would not fit (uncalibrated fp8 KV cache
         # degraded long-context generation quality on live H100 testing).
         kv_dtype = "auto"
+        # "auto" is what the files ask for, and vLLM ends at the start when that is
+        # FP8 and the GPU has none: "requires SM89+" (Phase 586).
+        if (engine == "vllm" and (model.get("quantization_config") or {}).get("fp8_kv")
+                and arch and arch not in FP8_KV_ARCHES):
+            kv_dtype = "bfloat16"
+            notes.append(f"the model's files ask for an FP8 KV cache, which {arch} "
+                         "cannot do: it gets one in 16 bits")
     free = option.free_vram_gb if option.busy else None
     # Busy, and nothing measured how busy: the arithmetic below runs as if
     # the GPU were empty, and _busy_without_telemetry then keeps only

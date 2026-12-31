@@ -159,7 +159,7 @@ command: >
 parameters:
   - name: model_id
     type: string
-    description: HuggingFace model ID or local path (e.g. deepseek-ai/DeepSeek-R1, meta-llama/Llama-3.3-70B-Instruct).
+    description: HuggingFace model ID or local path (e.g. zai-org/GLM-5.3).
   - name: node_rank
     type: integer
     default: 0
