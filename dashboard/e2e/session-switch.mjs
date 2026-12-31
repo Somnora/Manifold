@@ -215,6 +215,40 @@ for (const [where, entry, title] of [
   ok(opened === 2, `"${entry}" works on ${where} itself, twice (${opened})`);
 }
 
+// 9. The model ran on this computer, and ended with Manifold (Phase 583). The session
+// said only that it had failed, and the page had no way to go on.
+const NAME = "org/small-GGUF:Q4_K_M", REF = `local:llamacpp-lr_dfbdb3d0/${NAME}`;
+const its = { id: "lr_dfbdb3d0", engine: "llamacpp", model: NAME, served_model: NAME, brain_ref: REF,
+  base_url: "http://127.0.0.1:18100/v1", context_length: 16384, status: "stopped", reason: null, log_tail: [] };
+let brains = [], started = null, resumed = 0;
+await page.route(/\/brains$/, (route) => route.fulfill({ json: { brains } }));
+await page.route(/\/local-runners$/, (route) => route.fulfill({ json: { engines: {}, runners: [its] } }));
+await page.route(/\/local-runners\/start$/, (route) => {
+  started = route.request().postDataJSON();
+  brains = [{ ref: REF, kind: "local", label: NAME, model: NAME, detail: "", ready: false }];
+  return route.fulfill({ status: 201, json: { runner: { ...its, status: "running" } } });
+});
+await page.route(/\/harness\/sessions\/a\/resume$/, (route) => { resumed += 1; return route.fulfill({ json: {} }); });
+// Kept from before Phase 583, with the number that it had then.
+Object.assign(views.a, { status: "failed", last_error: `${NAME} is not running.`,
+  model_ref: `local:llamacpp-lr_00000000/${NAME}` });
+await page.goto(`${BASE}/workbench?session=b`, { waitUntil: "domcontentloaded" });
+await talk("Beta").waitFor({ timeout: 30000 });
+const away = page.getByTestId("start-its-model");
+await sleep(1000);
+ok(await away.count() === 0, "a session on another kind of model is not told to start one");
+await choose("Alpha");
+await away.waitFor({ timeout: 10000 });
+ok((await away.innerText()).includes(`${NAME}, is not running on this computer.`), "it says which model is away");
+await away.getByRole("button", { name: "Start it and go on" }).click();
+const form = page.getByRole("dialog");
+ok(await form.getByLabel(/^Model/).inputValue() === NAME
+   && await form.getByLabel(/^Text it can read/).inputValue() === "16384", "with what it was started with before");
+await form.getByRole("button", { name: "Start model" }).click();
+await away.waitFor({ state: "detached", timeout: 10000 });
+ok(started?.model === NAME && started.ctx_size === 16384 && resumed === 1,
+   `the model is started and the session goes on (${started?.model}, ${resumed})`);
+
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
 process.exit(fail.length ? 1 : 0);

@@ -46,6 +46,18 @@ A runner started with the name of a repository instead of a file downloads the
 model itself, without showing how far it is, and keeps it in `~/.cache`, not in
 Manifold's library.
 
+### After Manifold was closed
+
+A model on this computer ends with Manifold, and nothing starts it again by itself: it
+takes gigabytes of memory. The Models page still lists it, with **Start again** and
+**Remove**. It gets the same name as before, so a Workbench session, a name for models
+or another program that used it goes on once it runs. A session whose model does not run
+says so and offers **Start it**, or **Start it and go on** when it had failed.
+
+If Manifold crashed or was killed, its model server can live on. The next start of
+Manifold ends it. On Windows Manifold cannot tell whether a process is its own, and leaves
+it: end `llama-server` in the Task Manager.
+
 ## A model on a server of your own
 
 A model that already runs on a virtual machine, a workstation or a server you rent

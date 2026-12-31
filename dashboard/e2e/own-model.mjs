@@ -48,6 +48,7 @@ await answer(`/models/local/${FILE}`, () => ({}), { deleted: FILE, freed_bytes: 
 await answer("/local-runners", () => ({
   engines: { llamacpp: { available: true, command: ["llama-server"] } }, runners }));
 await answer("/local-runners/start", () => ({}), { runner: {} });
+await answer("/local-runners/lr_1", () => ({}), { removed: "lr_1" });
 await answer("/brains", () => ({ brains }));
 
 const files = page.getByTestId("hub-files");
@@ -145,14 +146,19 @@ ok(await says("the file is damaged"), "a start that failed says why");
 await page.getByRole("button", { name: "Start again" }).click();
 ok((await form.getByLabel(/^Model/).inputValue()) === FILE, "and can be tried again");
 await page.keyboard.press("Escape");
+await form.waitFor({ state: "detached" });
+await page.getByRole("button", { name: "Remove", exact: true }).click();
+ok(await until(() => sent.at(-1)[0] === "DELETE" && sent.at(-1)[1] === "/local-runners/lr_1"),
+   "or taken from the list", JSON.stringify(sent.at(-1)));
+runners = [];
 
 // 5. Delete it.
 await page.getByRole("button", { name: "On this computer", exact: true }).click();
 await mine.getByRole("button", { name: "Delete" }).click();
-ok((await form.innerText()).includes(FILE) && sent.at(-1)[0] !== "DELETE",
-   "deleting asks first");
+const deleted = () => sent.some(([, path]) => path === `/models/local/${FILE}`);
+ok((await form.innerText()).includes(FILE) && !deleted(), "deleting asks first");
 await form.getByRole("button", { name: "Delete" }).click();
-ok(await until(() => sent.at(-1)[0] === "DELETE"), "and then does it");
+ok(await until(deleted), "and then does it");
 models = [];
 // Another part of the page was open meanwhile, and the list has to be asked for again.
 await address.fill(`https://huggingface.co/${REPO}/blob/main/${FILE}`);

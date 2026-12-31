@@ -101,10 +101,10 @@ export default function ModelsHubPage() {
     price: (brains ?? []).some((b) => b.hourly_cost_usd != null),
   };
 
-  async function stopRunner(id: string) {
+  async function endRunner(end: (id: string) => Promise<unknown>, id: string) {
     setActionErr("");
     try {
-      await api.stopLocalRunner(id);
+      await end(id);
       refreshRunners();
       refreshBrains();
     } catch (e) {
@@ -504,25 +504,35 @@ export default function ModelsHubPage() {
                     {r.status === "running" ? (
                       <button
                         type="button"
-                        onClick={() => stopRunner(r.id)}
+                        onClick={() => endRunner(api.stopLocalRunner, r.id)}
                         className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs text-red-700 hover:bg-red-50"
                       >
                         Stop
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setRunnerForm({
-                            engine: r.engine,
-                            model: r.model,
-                            ctxSize: r.context_length ?? undefined,
-                          })
-                        }
-                        className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
-                      >
-                        Start again
-                      </button>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRunnerForm({
+                              engine: r.engine,
+                              model: r.model,
+                              ctxSize: r.context_length ?? undefined,
+                            })
+                          }
+                          className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+                        >
+                          Start again
+                        </button>
+                        <button
+                          type="button"
+                          title="Take it from this list. The model stays on this computer."
+                          onClick={() => endRunner(api.removeLocalRunner, r.id)}
+                          className="px-1 text-xs text-zinc-500 underline hover:text-zinc-900"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     )}
                     {(state === "starting" || state === "loading") &&
                       r.model.includes("/") && (

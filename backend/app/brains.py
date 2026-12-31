@@ -130,6 +130,11 @@ RAISE_LMSTUDIOS_WINDOW = (
     "larger context length")
 
 
+RAISE_OUR_OWN = (
+    "Manifold started it with that maximum: stop it under Models, and start it again "
+    "with a larger number of tokens")
+
+
 class ExternalBrainClient:
     """OpenAI-compatible chat against a plain HTTP endpoint (local or API).
 
@@ -154,6 +159,8 @@ class ExternalBrainClient:
         # "ollama" or "lmstudio", once it answered a question that only it knows.
         self._engine: str | None = None
         self._signs_as: str | None = None       # who owns its models, it says
+        # The window of a llama-server that Manifold started.
+        self.started_with: int | None = None
         # Until when a server that answered "no such page" to both is left alone.
         self._neither_until = 0.0
 
@@ -280,13 +287,16 @@ class ExternalBrainClient:
 
     async def loaded_window(self, model: str) -> LoadedWindow | None:
         """How many tokens this engine lets `model` read, None when it does
-        not say (llama-server, mlx_lm.server) or has not loaded it.
+        not say (llama-server, mlx_lm.server) or has not loaded it. Of a
+        llama-server that Manifold started we know it.
 
         Ollama and LM Studio give a model 4,096 on most computers, whatever
         it can. Ollama leaves the oldest messages out of a longer request and
         answers without a word about it. It knows the number only of a model
         that is loaded, so this loads it; the request that comes next would do
         the same."""
+        if self.started_with:
+            return LoadedWindow(self.started_with, RAISE_OUR_OWN)
         windows = await self.loaded_windows()
         name = self.name_in_windows(model)
         if name not in windows and self._engine == "ollama":
@@ -933,6 +943,10 @@ class BrainRegistry:
             if brain.ready
         ]
 
+    async def loading_brains(self) -> list[BrainInfo]:
+        """The models that Manifold has started here and that do not answer yet."""
+        return [brain for _, brain in await self._all_local_brains() if not brain.ready]
+
     def api_brains(self) -> list[BrainInfo]:
         """The frontier APIs whose key is configured."""
         return self._api_brains()
@@ -980,7 +994,9 @@ class BrainRegistry:
                     if ep["name"] == name:
                         if not model:
                             raise ValueError(f"local brain ref missing model: {ref}")
-                        return (self._external_client(ep["base_url"]), model, 0)
+                        client = self._external_client(ep["base_url"])
+                        client.started_with = ep["context_length"]
+                        return client, model, 0
             raise ValueError(f"unknown local endpoint '{name}'")
         if kind == "cli":
             if rest not in CLI_ADAPTERS or rest not in self.settings.hub.cli_brains:

@@ -18,7 +18,10 @@ Security & lifecycle invariants:
 - HF repo specs / MLX model ids are validated against a strict allowlist regex
   (no shell strings; every subprocess runs via `create_subprocess_exec` argv).
 - Clean shutdown (`stop_all()` on FastAPI lifespan exit): SIGTERM -> grace ->
-  SIGKILL -> `await proc.wait()` so zero orphan servers survive backend exit.
+  SIGKILL -> `await proc.wait()`. A crash cannot do that: what ran is in the table
+  `local_runners`, and the next start ends what is left of it (`recall`, Phase 583).
+- A model has the same name after each start (`stable_id`), so an agent session or
+  an alias that uses it goes on once it runs again.
 - Subprocess spawning and binary detection are injectable so tests run 100%
   without MLX, llama.cpp, or real models installed.
 """
@@ -26,12 +29,16 @@ Security & lifecycle invariants:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import logging
+import os
 import platform
 import re
+import signal
 import socket
+import subprocess
 import sys
-import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -286,6 +293,42 @@ def why_it_failed(lines: Iterable[str]) -> str | None:
     return why
 
 
+def stable_id(engine: str, served_model: str) -> str:
+    """The same for the same model, so that its name is, too."""
+    return "lr_" + hashlib.sha256(f"{engine} {served_model}".encode()).hexdigest()[:8]
+
+
+_REF_RE = re.compile(r"local:(mlx|llamacpp)-lr_[0-9a-f]{8}(?:-\d+)?/(.+)")
+
+
+def model_in(ref: str) -> str | None:
+    """The model in the name of one that Manifold runs on this computer."""
+    match = _REF_RE.fullmatch(ref)
+    return match and match[2]
+
+
+def named_now(ref: str) -> str:
+    """Before Phase 583 a model had another name after each start, and agent
+    sessions and aliases still hold such names. This is the one it has now."""
+    match = _REF_RE.fullmatch(ref)
+    return f"local:{match[1]}-{stable_id(match[1], match[2])}/{match[2]}" if match else ref
+
+
+def started_at(pid: int) -> tuple[int, str] | None:
+    """(its parent, when it began) of a process. None: there is none, or this
+    computer has no `ps` (Windows). Together with the number, the second says which
+    process it is: a number is given to another one later."""
+    try:
+        done = subprocess.run(
+            ["ps", "-o", "ppid=,lstart=", "-p", str(int(pid))], capture_output=True,
+            env={**for_programs(), "LC_ALL": "C", "TZ": "UTC"}, timeout=5,
+            encoding="utf-8", errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    parent, _, began = done.stdout.strip().partition(" ")
+    return (int(parent), began.strip()) if parent.isdigit() and began else None
+
+
 def _pick_free_port(used: set[int]) -> int:
     for port in range(PORT_RANGE_START, PORT_RANGE_END + 1):
         if port in used:
@@ -365,6 +408,7 @@ class LocalRunnerManager:
         spawn_fn: Callable[..., Any] | None = None,
         apple_silicon: bool | None = None,
         mlx_module_probe: Callable[[], bool] | None = None,
+        db: Any = None,
     ):
         self._library_dir_fn = library_dir_fn
         self._which = which
@@ -372,6 +416,62 @@ class LocalRunnerManager:
         self._apple_silicon = apple_silicon
         self._mlx_module_probe = mlx_module_probe
         self._runners: dict[str, ManagedRunner] = {}
+        self._db = db                   # None: nothing is known after a restart
+        self._ending: asyncio.Task | None = None
+
+    def recall(self) -> None:
+        """At the start: list what ran when Manifold was closed, so that it can be
+        started again. After a crash such a server is still there, with gigabytes of
+        memory, and nobody reads what it prints. It is ended, not taken over."""
+        rows = self._db.list_local_runners() if self._db is not None else []
+        for row in rows:
+            self._runners[row["id"]] = ManagedRunner(
+                **{name: row[name] for name in ("id", "engine", "model", "served_model",
+                                                "port", "context_length", "started_at")},
+                argv=[], status="stopped")
+        left = [row for row in rows if row["pid"]]
+        if left:
+            self._ending = asyncio.create_task(self._end_what_is_left(left))
+
+    async def _end_what_is_left(self, rows: list[dict]) -> None:
+        def there(row: dict) -> bool:
+            # Without its start time nothing shows that a process is ours.
+            now = started_at(row["pid"]) if row["process_began"] else None
+            return now is not None and now[1] == row["process_began"]
+
+        for row in rows:
+            for sign, seconds in ((signal.SIGTERM, STOP_GRACE_SECONDS),
+                                  (getattr(signal, "SIGKILL", signal.SIGTERM), 2.0)):
+                if not await asyncio.to_thread(there, row):
+                    break
+                logger.warning("ending the server of %s (process %d), which ran on "
+                               "after Manifold", row["served_model"], row["pid"])
+                with contextlib.suppress(OSError):
+                    os.kill(row["pid"], sign)
+                until = asyncio.get_running_loop().time() + seconds
+                while (asyncio.get_running_loop().time() < until
+                       and await asyncio.to_thread(there, row)):
+                    await asyncio.sleep(0.1)
+            self._db.local_runner_process(row["id"], None, None)
+
+    async def _write_down(self, runner: ManagedRunner) -> None:
+        """What `recall` needs. Only of a process that is our own child."""
+        if self._db is None:
+            return
+        pid = getattr(runner.proc, "pid", None)
+        said = await asyncio.to_thread(started_at, pid) if pid else None
+        if runner.status != "running":
+            return                      # it has ended meanwhile
+        ours = said is not None and said[0] == os.getpid()
+        self._db.save_local_runner(
+            {name: getattr(runner, name) for name in (
+                "id", "engine", "model", "served_model", "port", "context_length",
+                "started_at")}
+            | {"pid": pid if ours else None, "process_began": said[1] if ours else None})
+
+    def _forget(self, runner: ManagedRunner) -> None:
+        if self._db is not None:
+            self._db.delete_local_runner(runner.id)
 
     @staticmethod
     async def _default_spawn(argv: list[str]) -> Any:
@@ -461,6 +561,8 @@ class LocalRunnerManager:
                 f"engine must be one of: {', '.join(SUPPORTED_ENGINES)}; got {engine!r}",
             )
 
+        if self._ending is not None:    # it has the memory, and maybe the port
+            await asyncio.wait({self._ending})
         used_ports = {
             r.port for r in self._runners.values() if r.status == "running"
         }
@@ -530,7 +632,10 @@ class LocalRunnerManager:
         except OSError as exc:
             raise LocalRunnerError(502, f"failed to launch {eng} runner: {exc}") from exc
 
-        rid = f"lr_{uuid.uuid4().hex[:8]}"
+        rid, copies = stable_id(eng, served_name), 1
+        while rid in self._runners and self._runners[rid].status == "running":
+            copies += 1
+            rid = f"{stable_id(eng, served_name)}-{copies}"
         runner = ManagedRunner(
             id=rid,
             engine=eng,
@@ -542,12 +647,14 @@ class LocalRunnerManager:
             started_at=_utcnow(),
             proc=proc,
         )
-        runner._reader_task = asyncio.create_task(self._watch_runner(runner))
         # An earlier try with the same model has had its say.
         for old in [r for r in self._runners.values() if r.status != "running"
                     and (r.engine, r.model) == (runner.engine, runner.model)]:
             del self._runners[old.id]
+            self._forget(old)
         self._runners[rid] = runner
+        runner._reader_task = asyncio.create_task(self._watch_runner(runner))
+        await self._write_down(runner)
         logger.info("Started local %s runner %s on 127.0.0.1:%d (%s)",
                     eng, rid, chosen_port, served_name)
         return runner.to_dict()
@@ -582,12 +689,17 @@ class LocalRunnerManager:
                 del runner.argv[at:at + 2]
                 runner.logs.clear()
                 runner.proc = await self._spawn(runner.argv)
+                await self._write_down(runner)
                 return await self._watch_runner(runner)
             runner.exit_code = int(rc) if rc is not None else 0
             if runner.status == "running":
                 runner.status = ("stopped" if runner.exit_code == 0 and not runner.dead
                                  else "failed")
                 runner.stopped_at = _utcnow()
+                # Ended by a signal: the computer shuts down, or its memory was
+                # full. Anything else would only fail again after a restart.
+                if runner.exit_code >= 0 or runner.dead:
+                    self._forget(runner)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -600,10 +712,24 @@ class LocalRunnerManager:
         runner = self._runners.get(runner_id)
         if runner is None:
             raise LocalRunnerError(404, f"local runner {runner_id} not found")
+        self._forget(runner)            # before it ends: a new one has the same id
         await self._terminate_proc(runner)
         return runner.to_dict()
 
+    def remove(self, runner_id: str) -> None:
+        """Take one that does not run from the list."""
+        runner = self._runners.get(runner_id)
+        if runner is None:
+            raise LocalRunnerError(404, f"local runner {runner_id} not found")
+        if runner.status == "running":
+            raise LocalRunnerError(409, f"{runner.served_model} is running. Stop it first.")
+        self._forget(runner)
+        del self._runners[runner_id]
+
     async def _terminate_proc(self, runner: ManagedRunner) -> None:
+        # First, so that nobody asks it any more and `_watch_runner` does not call
+        # this a failure.
+        runner.status = "stopped"
         proc = runner.proc
         if proc is not None and getattr(proc, "returncode", None) is None:
             try:
@@ -625,19 +751,23 @@ class LocalRunnerManager:
             except (asyncio.CancelledError, Exception):
                 pass
         runner.exit_code = getattr(proc, "returncode", runner.exit_code)
-        runner.status = "stopped"
         runner.stopped_at = runner.stopped_at or _utcnow()
 
     async def stop_all(self) -> None:
+        if self._ending is not None:
+            self._ending.cancel()       # the next start goes on with it
         for runner in list(self._runners.values()):
             if runner.status == "running":
                 await self._terminate_proc(runner)
+                if self._db is not None:
+                    self._db.local_runner_process(runner.id, None, None)
 
     def kill_all(self) -> None:
         """End every runner now, without waiting. For a stop that hangs
         (backend/desktop.py), from a thread outside the event loop."""
         for runner in list(self._runners.values()):
-            if runner.status == "running":
+            # Also one that `_terminate_proc` still waits for.
+            if getattr(runner.proc, "returncode", 0) is None:
                 try:
                     runner.proc.kill()
                 except Exception:   # noqa: BLE001 - it ended by itself

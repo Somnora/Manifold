@@ -2354,6 +2354,9 @@ export const api = {
       method: "POST",
     }),
 
+  removeLocalRunner: (runnerId: string) =>
+    request<{ removed: string }>(`/local-runners/${runnerId}`, { method: "DELETE" }),
+
   modelPulls: () =>
     request<{ pulls: ModelPullJob[] }>("/models/pulls").then((r) => r.pulls),
 

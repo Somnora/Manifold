@@ -34,6 +34,7 @@ import {
 } from "@/components/GlobalApprovalBanner";
 import { formatDate, formatMoney } from "@/lib/format";
 import { NoModelYet } from "@/components/NoModelYet";
+import { StartItsModel } from "@/components/StartItsModel";
 import { useSessionModels } from "@/lib/sessionModels";
 import { useProposal } from "@/lib/useProposal";
 import { LIMITS_COVER, SessionLimits } from "@/components/SessionLimits";
@@ -806,6 +807,8 @@ export default function WorkbenchPage() {
                       </div>
                     );
                   })()}
+
+                  <StartItsModel key={session.id} session={session} onGoOn={resume} />
 
                   <form
                     onSubmit={sendMessage}

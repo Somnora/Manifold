@@ -4349,7 +4349,8 @@ async def start_local_runner(
     note: str = "",
 ) -> dict:
     """Start a managed local MLX or llama-server runner strictly on 127.0.0.1
-    and expose it automatically through BrainRegistry and the /v1 Gateway."""
+    and expose it automatically through BrainRegistry and the /v1 Gateway.
+    A model has the same `brain_ref` after each start."""
     body: dict = {
         "engine": engine,
         "model": model,

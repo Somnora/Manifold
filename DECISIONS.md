@@ -26668,3 +26668,29 @@ lost, and the page is where one looks for the model.
 40 GB found an empty page at the next start and 12 GB less room, and nothing said that
 the same download would go on from there. Many repositories call their file `model.gguf`: the
 rest of one was put behind the beginning of another, and the checksum said so only at the end.
+
+## 2026-12-30 - Phase 583: a model on this computer keeps its name, and does not outlive Manifold
+
+**Decided:** The name of a model that Manifold runs on this computer
+(`local:llamacpp-lr_1a2b3c4d/<model>`) goes by the program and the model, not by the start.
+A second copy that runs at the same time gets `-2`. A name from an earlier version leads to the
+same model. What ran when Manifold was closed stands in the table `local_runners`, and the
+Models page lists it as stopped, with "Start again" and "Remove". After a crash the next start
+ends the server that lived on, before the model can be started again. It does so only when the
+process has the number and the start time that were written down, and was our own child then. A
+session whose model does not run says which one it is, and starts it from there. While a model
+loads, a session waits for it, as it does for one on a machine.
+
+**Alternatives:** The name without a number, `local:llamacpp/<model>`: people give their own
+servers in config.yaml such names. Changing the names in the database once: other programs hold
+them as well. Taking the server over after a crash: nobody reads what it prints any more, and
+writing into that pipe ends it sooner or later. Ending whatever listens at the old port, or has
+the old process number: that can be somebody else's. Starting the models again by itself: they
+take gigabytes of memory that the person may need for something else now. Keeping a model that
+only failed: it would be offered at every start.
+
+**Why:** Tried with a real backend and a stand-in for llama-server. After an ordinary quit no
+agent session on such a model could ever go on, also when the same model was started again,
+because it had another name then, and a session cannot change its model. After a kill the server
+lived on, no page showed it, and starting the model again loaded it a second time. Windows has
+no `ps`, so there a server that outlived a crash is left alone.

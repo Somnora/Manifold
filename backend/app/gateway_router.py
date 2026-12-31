@@ -65,6 +65,7 @@ from .gateway_balance import (
     choose_replica,
     parse_prometheus_load,
 )
+from .local_runners import model_in, named_now
 from .loras import (
     LoraError,
     confine_lora_path,
@@ -378,6 +379,9 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
     local_refs: the local engine refs that are answering right now.
     api_refs: the frontier API refs whose key is configured.
     """
+    def answers(ref: str) -> str | None:
+        return next((r for r in (ref, named_now(ref)) if r in local_refs), None)
+
     requested = requested or ""
     served = resolve_served(requested, endpoints)             # rules 1, 2
     if served is not None:
@@ -405,9 +409,9 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
                     plan.append(Resolution("api", requested, "alias",
                                            brain_ref=target, alias=requested))
             elif target.startswith("local:"):
-                if target in local_refs:
+                if (ref := answers(target)):
                     plan.append(Resolution("local", requested, "alias",
-                                           brain_ref=target, alias=requested))
+                                           brain_ref=ref, alias=requested))
                 else:
                     skipped.append(f"{target} (not answering)")
             else:
@@ -425,9 +429,12 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
             "alias_unavailable", "api_error")
 
     if requested.startswith("local:"):                        # rule 4
-        if requested in local_refs:
-            return [Resolution("local", requested, "local_ref",
-                               brain_ref=requested)]
+        if (ref := answers(requested)):
+            return [Resolution("local", requested, "local_ref", brain_ref=ref)]
+        if (model := model_in(requested)):
+            raise RouteError(
+                404, f"{model} is not running on this computer now. Start it in "
+                     f"Manifold, under Models.", "model_not_found")
         raise RouteError(
             404, f"'{requested}' does not answer now. "
                  f"These do: {', '.join(local_refs) or 'none'}.",
@@ -1051,6 +1058,15 @@ class Gateway:
         return [b.ref for b in await self._brains.local_brains()
                 if getattr(b, "ready", True)]
 
+    async def _loading_here(self, refs: Sequence[str]) -> str | None:
+        """The model among these that Manifold has started on this computer, and that
+        does not answer yet."""
+        asked = {name for ref in refs if model_in(ref) for name in (ref, named_now(ref))}
+        if self._brains is None or not asked:
+            return None
+        return next((b.model for b in await self._brains.loading_brains()
+                     if b.ref in asked), None)
+
     async def _managed_local_refs(self) -> list[str]:
         """Ready refs for local runners explicitly started by Manifold, and for the
         servers that somebody added under Settings (Phase 567).
@@ -1325,16 +1341,19 @@ class Gateway:
                 requested, endpoints, principal=principal or "anonymous",
                 allow_wake=wake)]
         else:
-            needs_local = requested.startswith("local:") or any(
-                t.startswith("local:")
-                for t in (config["aliases"].get(requested) or {}).get(
-                    "targets", ()))
+            local = [t for t in (requested, *(config["aliases"].get(requested) or {}).get(
+                         "targets", ())) if t.startswith("local:")]
             try:
                 resolutions = resolve(
                     requested, endpoints, config,
-                    local_refs=await self._local_refs() if needs_local else (),
+                    local_refs=await self._local_refs() if local else (),
                     api_refs=self._api_refs(), embeddings=embeddings)
             except RouteError as exc:
+                if local and (model := await self._loading_here(local)):
+                    raise RouteError(
+                        503, f"{model} is still loading on this computer. Try again "
+                             f"shortly.", "model_loading", "api_error",
+                        retry_after=5) from None
                 if exc.code != "no_model_served":
                     raise
                 # Read only now, on the refusal: asking the local engines

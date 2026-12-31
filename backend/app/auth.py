@@ -306,6 +306,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/models/install"): "operator",
     ("POST", "/local-runners/start"): "operator",
     ("POST", "/local-runners/{runner_id}/stop"): "operator",
+    ("DELETE", "/local-runners/{runner_id}"): "operator",
     ("POST", "/watches"): "operator",
     ("DELETE", "/watches/{watch_id}"): "operator",
     ("POST", "/autopilot/runs"): "operator",

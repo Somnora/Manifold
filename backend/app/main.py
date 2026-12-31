@@ -1641,7 +1641,7 @@ def create_app(
                           cancel_task=dispatcher.cancel_task)
     from .brains import BrainRegistry
     from .local_runners import LocalRunnerError, LocalRunnerManager
-    local_runners = LocalRunnerManager(library_dir_fn=lambda: _library())
+    local_runners = LocalRunnerManager(library_dir_fn=lambda: _library(), db=db)
     pull_manager = localmodels.PullManager()
     brains = BrainRegistry(
         settings, orchestrator, queue, templates,
@@ -1769,8 +1769,11 @@ def create_app(
         async def finish_endings():
             orchestrator.finish_endings()
 
+        async def recall_local_models():
+            local_runners.recall()
+
         left_open = [resume_launches, close_autopilot_runs, pause_sessions,
-                     close_comparisons, finish_endings]
+                     close_comparisons, finish_endings, recall_local_models]
 
         async def close_what_was_left() -> bool:
             """In this order, before any request. False: this computer's disk
@@ -6812,6 +6815,15 @@ def create_app(
         brains._local_cache = None
         db.record_audit(current_principal(), "local_runner_stop", f"{runner_id}")
         return {"runner": runner}
+
+    @app.delete("/local-runners/{runner_id}")
+    async def remove_local_runner(runner_id: str):
+        """Take one that does not run from the list. Its model stays."""
+        try:
+            local_runners.remove(runner_id)
+        except LocalRunnerError as exc:
+            raise HTTPException(exc.status, exc.message)
+        return {"removed": runner_id}
 
     @app.post("/models/install")
     async def install_model(req: ModelInstallRequest):

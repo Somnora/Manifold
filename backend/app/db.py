@@ -928,6 +928,21 @@ CREATE TABLE IF NOT EXISTS model_servers (
     created_at  TEXT NOT NULL
 );
 
+-- The models on this computer that nobody stopped (Phase 583). `pid` is set while
+-- one runs, so one that is set at a start is of a backend that crashed.
+-- `process_began` tells its process from another one with the same number.
+CREATE TABLE IF NOT EXISTS local_runners (
+    id              TEXT PRIMARY KEY,
+    engine          TEXT NOT NULL,
+    model           TEXT NOT NULL,
+    served_model    TEXT NOT NULL,
+    port            INTEGER NOT NULL,
+    context_length  INTEGER,
+    started_at      TEXT NOT NULL,
+    pid             INTEGER,
+    process_began   TEXT
+);
+
 -- Phase 123: append-only, immutable Agent Run Capsules. Inserted once when
 -- sealed; no update or delete API. Protected by SHA-256 verified on read.
 CREATE TABLE IF NOT EXISTS agent_capsules (
@@ -2154,6 +2169,28 @@ class Database:
     def delete_model_server(self, name: str) -> bool:
         return self._execute(
             "DELETE FROM model_servers WHERE name = ?", (name,)).rowcount > 0
+
+    # -- models on this computer (Phase 583) --
+
+    def save_local_runner(self, row: dict) -> None:
+        self._execute(
+            """INSERT OR REPLACE INTO local_runners
+                   (id, engine, model, served_model, port, context_length, started_at,
+                    pid, process_began)
+               VALUES (:id, :engine, :model, :served_model, :port, :context_length,
+                       :started_at, :pid, :process_began)""", row)
+
+    def list_local_runners(self) -> list[dict]:
+        return [dict(r) for r in self._execute(
+            "SELECT * FROM local_runners ORDER BY started_at, id").fetchall()]
+
+    def local_runner_process(self, runner_id: str, pid: int | None,
+                             began: str | None) -> None:
+        self._execute("UPDATE local_runners SET pid = ?, process_began = ? WHERE id = ?",
+                      (pid, began, runner_id))
+
+    def delete_local_runner(self, runner_id: str) -> None:
+        self._execute("DELETE FROM local_runners WHERE id = ?", (runner_id,))
 
     def list_registered_endpoints(self,
                                   instance_id: str | None = None) -> list[dict]:

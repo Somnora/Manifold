@@ -193,7 +193,7 @@ async def test_a_runner_that_failed_says_why_until_it_is_tried_again(tmp_path):
     assert failed["reason"] == "gguf_init_from_reader: failed to read key-value pairs"
     await runners.start_runner(engine="llamacpp", model="m.gguf")
     [again] = runners.list_runners()
-    assert again["id"] != first["id"]
+    assert (again["id"], again["status"], again["reason"]) == (first["id"], "running", None)
     await runners.stop_all()
 
 
