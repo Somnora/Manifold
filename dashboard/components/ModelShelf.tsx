@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Badge } from "@/components/Badge";
 import { api, type ModelPreset, type ModelShelf as Shelf, type ShelfSize } from "@/lib/api";
 import { cloudName, formatMoney } from "@/lib/format";
+import { useCloudsSetUp } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 
 // The licences that need no word: whoever knows them knows that they allow all of this.
@@ -29,7 +30,7 @@ export function ModelShelf({
   onChoose,
 }: {
   shelf: Shelf;
-  // The cloud whose prices are shown. Null: not known yet.
+  // Whose machines would run it. Null: not known yet.
   cloud: string | null;
   // The machine that the job would go to, if one is there.
   machineType: string;
@@ -37,11 +38,20 @@ export function ModelShelf({
   onChoose: (preset: ModelPreset) => void;
 }) {
   const [picked, setPicked] = useState("");
+  const setUp = useCloudsSetUp();
+  // The usual cloud may have no key here. Its prices are of no use then, and asking
+  // for them ends in an error every time.
+  const priced =
+    cloud && setUp
+      ? setUp[cloud]
+        ? cloud
+        : (Object.keys(setUp).find((name) => setUp[name]) ?? null)
+      : null;
   // Asked for by itself: a cloud that does not answer keeps nobody from the models.
   const { data: machines } = usePolling(
-    async () => (cloud ? api.presetMachines(cloud) : null),
+    async () => (priced ? api.presetMachines(priced) : null),
     ONCE,
-    cloud ?? "",
+    priced ?? "",
   );
   const { presets, sizes } = shelf;
   const at = (tier: string | undefined) => sizes.findIndex((s) => s.tier === tier);
@@ -57,8 +67,11 @@ export function ModelShelf({
 
   return (
     <div className="mb-4 rounded border border-zinc-100 bg-zinc-50 p-2.5">
-      <p className="text-xs font-medium text-zinc-600">
-        Models to start with, by the GPU they need
+      <p className="text-xs text-zinc-500">
+        <span className="font-medium text-zinc-600">
+          Models to start with, by the GPU they need.
+        </span>
+        {machines && priced && ` Prices at ${cloudName(priced)}.`}
       </p>
       <div role="group" aria-label="GPU they need" className="mt-2 flex flex-wrap gap-1.5">
         {sizes.map((s, i) => {
@@ -93,7 +106,7 @@ export function ModelShelf({
           (holds >= shown
             ? " The machine you have is large enough."
             : " The machine you have is too small for these.")}
-        {machines && !cheapest && cloud && ` ${cloudName(cloud)} lists none.`}
+        {machines && !cheapest && priced && ` ${cloudName(priced)} lists none.`}
       </p>
       <ul className="mt-2 space-y-1.5">
         {presets

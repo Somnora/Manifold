@@ -239,7 +239,8 @@ const install = async (status) => {
   const missing = "Lambda API: No Lambda API key configured.";
   let atLambda = 0;
   await page.route((url) => ["/filesystems", "/ssh-keys"].includes(url.pathname) ||
-      ["/instance-types", "/regions"].includes(url.pathname) && !url.search.includes("gcp"),
+      ["/instance-types", "/regions", "/model-presets/machines"].includes(url.pathname) &&
+      !url.search.includes("gcp"),
     (route) => { atLambda += 1; return route.fulfill({ status: 503, json: { detail: missing } }); });
   const settings = await (await fetch(`${BASE}/preferences`)).json();
   settings.preferences.onboarding = { completed: false, dismissed_at: "" };
@@ -308,6 +309,11 @@ const install = async (status) => {
     ok(await main.getByText("No Lambda API key").count() === 0 && atLambda === 0,
        `/${path} works without Lambda, and does not ask it (${atLambda})`);
   }
+  atLambda = 0;
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  await main.getByLabel("Template", { exact: true }).selectOption("vllm-serve");
+  await main.getByText("Prices at Google Cloud.").waitFor();
+  ok(atLambda === 0, `the models to start with have the prices of the cloud that is set up (${atLambda})`);
   await page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
   await main.getByText("A new workspace is launched at Lambda AI").waitFor();
   ok(await page.getByRole("button", { name: "+ Launch Workspace" }).count() === 0,
