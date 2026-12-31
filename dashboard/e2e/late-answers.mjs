@@ -467,7 +467,7 @@ async function deployWizard() {
     [x + width / 2, y + height / 2]), "a refusal is in view beside the button");
   ok(sent.length === 1 && sent[0].model_id === "org/small-7b"
      && sent[0].instance_type === "gpu_1x_h100_pcie" && sent[0].filesystem === "home",
-     "what was shown is what is sent");
+     `what was shown is what is sent (${JSON.stringify(sent)})`);
 
   await model.fill("org/large-70b");
   ok(await plan.count() === 0 && await page.getByText("The form has changed").count() === 1,
@@ -1001,14 +1001,15 @@ async function volumeOnTheSpot() {
      await region.isDisabled() && await size.count() === 0 &&
      JSON.stringify(made.at(-1)) === JSON.stringify({ name: `manifold-${zone}`, zone, size_gb: 50 }),
      `and it is chosen for the machine (${await storage.inputValue()})`);
-  ok(await form.getByText("Your project’s quota has room for this.").count() === 1 &&
+  // The quota is a question of its own, and can come after the volume.
+  ok(await until(async () => await form.getByText("Your project’s quota has room for this.").count() === 1, 10000) &&
      await form.getByText("GPUS_ALL_REGIONS").count() === 0,
      "the quota is named as Google's console names it");
 
   // Launched: the form went on saying that there is room and a free volume.
   running = true;
-  ok(await until(async () => await form.getByText("Your project’s quota has no room for this.").count() === 1) &&
-     await form.getByText(`manifold-${zone} is in use by t4-1`).count() === 1,
+  ok(await until(async () => await form.getByText("Your project’s quota has no room for this.").count() === 1 &&
+       await form.getByText(`manifold-${zone} is in use by t4-1`).count() === 1, 10000),
      "when a machine comes, the quota and the volumes are asked for again");
   await page.close();
 }
