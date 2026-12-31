@@ -517,7 +517,18 @@ const install = async (status) => {
   page.setDefaultTimeout(10000);
   page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
   await visit(page, `${BASE}/jobs`, "/templates");
-  await page.getByRole("button", { name: "Draft a config" }).click();
+  // From the job itself: whoever chooses it has no config yet, and does not look for one
+  // in a card at the end of the page.
+  await page.getByLabel("Template", { exact: true }).selectOption("axolotl-finetune");
+  const write = page.getByRole("button", { name: "Have a model write one" });
+  await write.click();
+  const teach = page.getByLabel("What should this model learn to do");
+  await teach.waitFor();
+  const inView = () => teach.evaluate((field) => {
+    const { top, bottom } = field.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight;
+  });
+  ok(await until(inView), "the training job leads to a model that writes its config, and it comes into view");
   await page.locator("select", { has: page.locator(`option[value="${brain.ref}"]`) }).last()
     .selectOption(brain.ref);
   ok(await page.getByText("Say in a few words what the model should learn.").count() === 1,
@@ -542,6 +553,7 @@ const install = async (status) => {
     ...await Promise.all(["config_path", "output_dir"].map((name) => page.locator(`[name="${name}"]`).inputValue()))];
   ok(String(form) === "axolotl-finetune,distill-kept-tags.yaml,kept-tags-lora",
      `the draft is filled into the training job (${form})`);
+  ok(await write.count() === 0, "which offers to write one only while it has none");
   // Where each part of the form begins, from the top of the page.
   const parts = await Promise.all([page.locator('[name="config_path"]'),
     page.getByText("Where it runs", { exact: true }), page.getByText("Estimated cost", { exact: true }),

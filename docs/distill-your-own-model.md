@@ -208,7 +208,8 @@ directory `axolotl-finetune` mounts. Nothing needs moving between steps.
 
 ## 5. Write the training config (a model writes it, you review it)
 
-Jobs page -> **Training config** -> **Draft a config**. Describe what you want in plain
+Jobs page -> the job "Teach a language model with your data (LoRA)" -> **Have a model write one**,
+or **Draft a config** further down on that page. Describe what you want in plain
 words, pick the model that writes it, and read what comes back:
 
 > distill film-shot tagging into a 3B LoRA that fits an A10, dataset

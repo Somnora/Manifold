@@ -27393,3 +27393,20 @@ Longer fixed times: every run would wait for the slowest case.
 
 **Not changed:** `harness-workbench` and `modal-portal` wait until a page asks for nothing for half a second. With answers later than that this never
 happens, as the pages ask something every two seconds. They need `SLOW` below 400.
+
+## 2026-12-31 - Phase 618: a training config is offered where it is asked for
+
+"Teach a language model with your data" needs a training config, and its field offered only to choose a file. Whoever does this for the first time has
+none. Manifold can have a model write one, but that stood in a card at the end of the page, below the whole form, under the name of the thing that the person
+does not know yet.
+
+**Decided:**
+- While the field is empty, **Have a model write one** stands under it. It opens the panel that was there already and brings it into view, also when the
+  panel grows a moment later because the list of models arrives. The way back into the form existed (Phase 214).
+- It is gone as soon as something stands in the field.
+- Only `axolotl-finetune` has it. A draft names the folders of that job (`/data/synthesized`, `/data/output`). `deepspeed-cluster` reads the
+  same kind of file, but has other folders.
+- The example in the panel is an errand that anybody knows, in place of "distill film-shot tagging into a 3B LoRA".
+
+**Alternatives:** the panel inside the form: it has fields of its own, a model to choose and a text to read, and would push the rest of the form away. The
+panel above the form: most jobs do not need it.

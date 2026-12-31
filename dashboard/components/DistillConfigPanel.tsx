@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   api,
@@ -23,9 +23,14 @@ import type { Along, Picked } from "@/lib/jobFiles";
 // when it was chosen on this computer, go along with the training job, so no
 // machine has to run yet. One that does can be given the config by itself.
 export function DistillConfigPanel({
+  open,
+  onOpen,
   connected,
   onTrain,
 }: {
+  // Kept by the page: the form of the training job opens it as well.
+  open: boolean;
+  onOpen: (open: boolean) => void;
   connected: Instance[];
   // Puts the config into the form of the training job.
   onTrain: (
@@ -33,7 +38,6 @@ export function DistillConfigPanel({
     files: { fields: Record<string, Picked>; more: Along[] },
   ) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<{ ref: string; label: string } | null>(null);
   const [spec, setSpec] = useState("");
   const [dataset, setDataset] = useState("");
@@ -68,6 +72,12 @@ export function DistillConfigPanel({
   );
   const offer = brains && presets ? { brains, presets } : null;
   const offerError = brainsError || presetsError;
+  // It opens below the edge of the window, and grows when the models are there.
+  const section = useRef<HTMLElement>(null);
+  const loaded = offer !== null;
+  useEffect(() => {
+    if (open) section.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [open, loaded]);
   // The first is proposed, and stays (Phase 515): the next can be a paid API.
   if (!picked && offer?.brains[0]) setPicked(offer.brains[0]);
   const brain = picked?.ref ?? "";
@@ -146,13 +156,13 @@ export function DistillConfigPanel({
   }
 
   return (
-    <section className="rounded-lg border border-zinc-200 bg-white p-4">
+    <section ref={section} className="rounded-lg border border-zinc-200 bg-white p-4">
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
           Training config
         </h3>
         <button
-          onClick={() => setOpen((s) => !s)}
+          onClick={() => onOpen(!open)}
           className="shrink-0 rounded border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
         >
           {open ? "Close" : "Draft a config"}
@@ -220,7 +230,7 @@ export function DistillConfigPanel({
                   rows={3}
                   value={spec}
                   onChange={(e) => setSpec(e.target.value)}
-                  placeholder='e.g. "distill film-shot tagging into a 3B LoRA that fits an A10, dataset kept-tags.jsonl"'
+                  placeholder='e.g. "Say what a support mail is about, in one word. Trained on a GPU with 24 GB."'
                 />
               </label>
 

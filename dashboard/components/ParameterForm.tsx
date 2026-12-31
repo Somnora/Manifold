@@ -42,6 +42,7 @@ export function ParameterForm({
   said,
   showsScript,
   onShowScript,
+  whenEmpty,
   children,
 }: {
   template: Template;
@@ -69,6 +70,8 @@ export function ParameterForm({
   // form is made anew with each model that is picked.
   showsScript: boolean;
   onShowScript: (show: boolean) => void;
+  // By a field's name: what helps somebody who has nothing to put into it yet.
+  whenEmpty?: Record<string, React.ReactNode>;
   // What else is asked before the button: where it runs, and what that costs.
   children?: React.ReactNode;
 }) {
@@ -293,6 +296,7 @@ export function ParameterForm({
           onPick={(chosen) => pick(p, chosen)}
         />
       )}
+      {currentValue(p) === "" && whenEmpty?.[p.name]}
     </div>
   );
 

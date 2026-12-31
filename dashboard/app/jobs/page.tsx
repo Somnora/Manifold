@@ -106,6 +106,9 @@ export default function JobsPage() {
   const [sending, setSending] = useState("");
   const stopSending = useRef<AbortController | null>(null);
   const [clearing, setClearing] = useState(false);
+  // The panel in which a model writes a training config.
+  const [drafting, setDrafting] = useState(false);
+  const draftRef = useRef<HTMLDivElement>(null);
   const [showGraph, setShowGraph] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -633,6 +636,25 @@ export default function JobsPage() {
                 said={said}
                 showsScript={showsScript}
                 onShowScript={setShowsScript}
+                // A training needs this file, and the way to one was in a card at the
+                // end of the page.
+                whenEmpty={selected === "axolotl-finetune" ? {
+                  config_path: (
+                    <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                      <button
+                        type="button"
+                        className="rounded border border-zinc-300 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100"
+                        onClick={() => {
+                          setDrafting(true);
+                          draftRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                        }}
+                      >
+                        Have a model write one
+                      </button>
+                      <span>if you have none. You say what to teach.</span>
+                    </p>
+                  ),
+                } : undefined}
               >
                 {/* What it does comes first. Then where, and what that
                     costs: right above the button that starts it. */}
@@ -813,15 +835,19 @@ export default function JobsPage() {
             (Phase 84). It sits beside the queue because the config is what
             axolotl-finetune above takes as its config_path. */}
         <div className="space-y-3">
-          <DistillConfigPanel
-            connected={connected}
-            onTrain={(values, files) => {
-              setSelected("axolotl-finetune");
-              setSeed(null);
-              setTraining({ values, files, at: Date.now() });
-              formRef.current?.scrollIntoView({ behavior: "smooth" });
-            }}
-          />
+          <div ref={draftRef}>
+            <DistillConfigPanel
+              open={drafting}
+              onOpen={setDrafting}
+              connected={connected}
+              onTrain={(values, files) => {
+                setSelected("axolotl-finetune");
+                setSeed(null);
+                setTraining({ values, files, at: Date.now() });
+                formRef.current?.scrollIntoView({ behavior: "smooth" });
+              }}
+            />
+          </div>
           <OwnItLocallyPanel
             instances={instances}
             onStarted={() => router.push("/models")}
