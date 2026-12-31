@@ -210,6 +210,11 @@ def run_agent(argv: list[str] | None = None) -> None:
     os.environ.setdefault("MANIFOLD_API_URL", _where_the_app_is())
     if token := _token():
         os.environ["MANIFOLD_API_TOKEN"] = token
+    if os.name == "posix":
+        # It asks for these at its first approval. An update of the app may have
+        # replaced the program's file by then (_load_what_comes_late).
+        import termios  # noqa: F401
+        import tty  # noqa: F401
     from app import agent_cli
     agent_cli.main(argv)
 

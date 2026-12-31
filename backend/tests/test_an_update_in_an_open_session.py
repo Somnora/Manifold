@@ -6,6 +6,7 @@ owner's Mac every tool of a session failed for 30 hours, until it was
 reconnected: "Error -3 while decompressing data: incorrect header check".
 """
 
+import ast
 import http.server
 import json
 import os
@@ -121,6 +122,29 @@ def test_a_session_that_is_open_works_after_an_update(app, tmp_path):
         bridge.wait(30)
         bridge.stdin.close()
         bridge.stdout.close()
+
+
+@pytest.mark.parametrize("run, module", [("run_mcp", "mcp_server"), ("run_agent", "agent_cli")])
+def test_what_a_function_imports_is_there_at_the_start(run, module, tmp_path):
+    """Also what no call of the test above comes to: the terminal agent wants `tty`
+    at its first approval."""
+    source = Path(desktop.__file__).parent / "app" / f"{module}.py"
+    functions = [f for f in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+                 if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    wanted = {name for f in functions for i in ast.walk(f)
+              for name in ([a.name for a in i.names] if isinstance(i, ast.Import)
+                           else [i.module] if isinstance(i, ast.ImportFrom) else [])}
+    wanted -= {"termios", "tty"} if os.name == "nt" else {"msvcrt"}
+    wanted -= {"readline"}      # wanted before the first prompt, and only for one
+    assert wanted, "it reads something"
+    done = subprocess.run(
+        [sys.executable, "-c",
+         f"import sys, desktop; from app import {module}; {module}.main = lambda *a: "
+         f"print([m for m in {sorted(wanted)!r} if m not in sys.modules]); desktop.{run}()"],
+        capture_output=True, encoding="utf-8", timeout=60, cwd=Path(desktop.__file__).parent,
+        env={**os.environ, "HOME": str(tmp_path), "MANIFOLD_DATA_DIR": str(tmp_path),
+             "MANIFOLD_API_URL": "http://127.0.0.1:9", "MANIFOLD_API_TOKEN": "x"})
+    assert done.stdout.strip() == "[]", done.stdout + done.stderr
 
 
 async def test_an_error_after_an_update_says_what_to_do(monkeypatch):

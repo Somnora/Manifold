@@ -26986,5 +26986,8 @@ release build runs, replaces the program's file under an open session.
 over, and the tools it knows are the old ones anyway. One file per module instead of an archive (`--debug noarchive`): the
 new version's modules would load into the old program.
 
+The terminal agent had the same fault at one place: at its first approval it wanted `tty`. A session with approvals, an
+interrupt, an undo and an error loads nothing else late.
+
 **Not changed:** who updates to the release with this change still has the old bridge in open sessions: the release notes
 say to reconnect them.
