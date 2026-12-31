@@ -40,6 +40,7 @@ def test_the_button_for_the_next_job_fills_in_fields_that_it_has():
         for step in after["steps"]:
             assert step.get("job") or step.get("pulls"), step
             assert set(step.get("fills") or {}) <= fields.get(step.get("job"), set()), step
+            assert step.get("when", after["named"]) in fields[job], step
 
 
 def test_the_next_job_is_given_the_name_that_the_last_one_wrote():
@@ -60,7 +61,9 @@ def test_the_next_job_is_given_the_name_that_the_last_one_wrote():
     given = {job: [v for step in steps["steps"] for v in (
         *(step.get("fills") or {}).values(), step.get("trainsOn"), step.get("pulls")) if v]
         for job, steps in after.items()}
-    assert given["llm-synthesize"] == ["{}.jsonl", "{}.jsonl"]
+    assert given["llm-synthesize"] == ["{}.jsonl", "{}.jsonl", "eval-{}.jsonl"]
+    assert 'f"/data/synthesized/eval-{out_name}.jsonl"' in (
+        REPO / "templates/llm-synthesize.yaml").read_text(encoding="utf-8")
     assert given["llm-judge"] == ["kept-{}.jsonl"]
     assert given["gguf-quantize"] == ["{}.gguf", "/data/models/{}.gguf", "{}"]
 

@@ -28,6 +28,7 @@ import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { modelField, ParameterForm } from "@/components/ParameterForm";
 import { AskedModel, useAskedModel } from "@/components/AskedModel";
+import { EarlierResults } from "@/components/EarlierResults";
 import { EstimateWidget } from "@/components/EstimateWidget";
 import { CopyResults, ResultsLine, type ResultsGoTo } from "@/components/JobResults";
 import { TemplateEditor } from "@/components/TemplateEditor";
@@ -44,7 +45,7 @@ import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
 import { forget, keepFiles, type Along, type Picked } from "@/lib/jobFiles";
-import { nextSteps, type NextStep } from "@/lib/nextJobs";
+import { nextSteps, writtenFor, type NextStep } from "@/lib/nextJobs";
 import {
   chosenFor,
   fieldTitle,
@@ -247,6 +248,12 @@ export default function JobsPage() {
     setTraining(null);
     setFilesOn("");
   }
+  // A new GPU for the job is looked for anew, where these files are.
+  function filesAreOn(filesystem: string) {
+    setFilesOn(filesystem);
+    setAuto((before) => ({ ...before, region: "", filesystem: "" }));
+  }
+  const writtenBefore = (job: string) => writtenFor(job, tasks ?? [], templates);
   function goOn(step: NextStep, filesystem: string) {
     const at = Date.now();
     if (step.pulls) setPulls({ file: step.pulls, at });
@@ -254,9 +261,7 @@ export default function JobsPage() {
     setSelected(step.job);
     setSeed(null);
     setTraining({ values: step.fills ?? {}, files: { fields: {}, more: [] }, at });
-    // A new GPU for it is looked for anew, where these files are.
-    setFilesOn(filesystem);
-    setAuto((before) => ({ ...before, region: "", filesystem: "" }));
+    filesAreOn(filesystem);
     if (step.trainsOn) {
       setTrainsOn({ file: step.trainsOn, at });
       setDrafting(true);
@@ -674,10 +679,22 @@ export default function JobsPage() {
                 said={said}
                 showsScript={showsScript}
                 onShowScript={setShowsScript}
-                // A training needs this file, and the way to one was in a card at the
-                // end of the page.
-                whenEmpty={selected === "axolotl-finetune" ? {
-                  config_path: (
+                whenEmpty={{
+                  ...Object.fromEntries(Object.entries(writtenBefore(selected)).map(([field, results]) => [
+                    field,
+                    (fill: (values: Record<string, string>) => void) => (
+                      <EarlierResults
+                        results={results}
+                        onChoose={(r) => {
+                          fill(r.fills);
+                          if (r.filesystem) filesAreOn(r.filesystem);
+                        }}
+                      />
+                    ),
+                  ])),
+                  // A training needs this file, and the way to one was in a card at the
+                  // end of the page.
+                  ...(selected === "axolotl-finetune" && { config_path: () => (
                     <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
                       <button
                         type="button"
@@ -691,8 +708,8 @@ export default function JobsPage() {
                       </button>
                       <span>if you have none. You say what to teach.</span>
                     </p>
-                  ),
-                } : undefined}
+                  ) }),
+                }}
                 decided={asked && template.needs_model ? {
                   [template.needs_model.port]: String(asked.port),
                   ...(template.needs_model.unless && { [template.needs_model.unless]: "" }),
@@ -897,6 +914,7 @@ export default function JobsPage() {
             <DistillConfigPanel
               key={trainsOn.at}
               trainsOn={trainsOn.file}
+              written={writtenBefore("axolotl-finetune").trainsOn}
               open={drafting}
               onOpen={setDrafting}
               connected={connected}

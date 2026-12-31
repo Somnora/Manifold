@@ -470,6 +470,9 @@ The card of a job that has succeeded says **What next** on the Jobs page. The bu
 the following job with the name of the file or folder that this one wrote. Look it over, choose where it
 runs, and queue it.
 
+A form that wants the name of something that an earlier job wrote offers it below the field, after
+"From your jobs". For llm-eval that is also the file with the held-back questions.
+
 ## Chaining it up front
 
 The four batch jobs chain with "Run after" (`depends_on`), so you can
@@ -484,10 +487,10 @@ Two things the chain cannot include, and why:
 
 - **The teacher server is not a parent.** Manifold refuses `depends_on` a
   server job with "a server that never exits on its own: 'after it
-  succeeds' would mean never", and it is right. Start `vllm-serve` first,
-  then bind the batch jobs to that box with the **Run on** picker instead.
-  Jobs that ask the server run beside it; those that need the GPU themselves
-  wait until it is stopped, or stop it when you ticked that.
+  succeeds' would mean never", and it is right. Start `vllm-serve` first.
+  The jobs that ask it name it under **Model that it asks** and run beside
+  it. Those that need the GPU themselves wait until it is stopped, or stop it
+  when you chose its machine under **Run on** and ticked that.
 - **`llm-eval` only joins the chain if there is no local teacher.** Chained
   behind `lora-merge`, it would start while the teacher server was still
   holding the card (see the VRAM section). With an API teacher and an API

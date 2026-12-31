@@ -27460,3 +27460,17 @@ would have waited five minutes for nobody and failed. The form had the port fold
 model is known: somebody can have started one by hand (Phase 240).
 
 **Not measured:** a real model server on a second port. The demo's jobs always succeed, so only the port they were sent with was looked at.
+
+## 2026-12-31 - Phase 622: a form offers what earlier jobs wrote for it
+
+Phase 619 leads from a finished job to the next one. Somebody who begins with the form, or whose job needs the results of two earlier ones, still had to know a
+name by heart: comparing a model with its teacher wants the file with the held-back questions, `eval-<name>.jsonl`, which no page ever named.
+
+**Decided:** below an empty field that asks for something a job wrote, the form offers the names from the finished jobs, at most four, the newest first. One
+click fills in the field, and those that go with it unless somebody has typed something there. The panel that writes a training config does the same for its
+training file. Both directions read one list, `dashboard/lib/nextJobs.ts`, which a test holds against the templates.
+
+**Alternatives:** a list of what is on the filesystem: it can only be read while a machine is running, and it names files that such a job cannot use. Choosing
+the newest by itself: with two models in work it is the wrong one half of the time, and nobody would look.
+
+**Not changed:** a job whose history was cleared is not offered. Its files are still on the Storage page.

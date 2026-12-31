@@ -12,8 +12,10 @@ import { ONCE, usePolling } from "@/lib/usePolling";
 import { uploadFile } from "@/lib/uploads";
 import { useIntoView } from "@/lib/useIntoView";
 import { BringAlong } from "@/components/BringAlong";
+import { EarlierResults } from "@/components/EarlierResults";
 import { GuideLink } from "@/components/GuideLink";
 import type { Along, Picked } from "@/lib/jobFiles";
+import type { Written } from "@/lib/nextJobs";
 
 // Phase 84: draft the training config for a distillation run in plain words.
 // A training config is the YAML settings file a fine-tune reads: which base
@@ -27,6 +29,7 @@ export function DistillConfigPanel({
   open,
   onOpen,
   trainsOn = "",
+  written,
   connected,
   onTrain,
 }: {
@@ -35,6 +38,8 @@ export function DistillConfigPanel({
   onOpen: (open: boolean) => void;
   // The training file that stands in it from the start.
   trainsOn?: string;
+  // Training files that earlier jobs wrote.
+  written?: Written[];
   connected: Instance[];
   // Puts the config into the form of the training job.
   onTrain: (
@@ -254,6 +259,9 @@ export function DistillConfigPanel({
                       if (Array.isArray(chosen)) setDataset(chosen[0].name);
                     }}
                   />
+                  {!dataset && (
+                    <EarlierResults results={written} onChoose={(r) => setDataset(r.name)} />
+                  )}
                 </div>
                 <label className="block min-w-0 flex-1 text-xs font-medium text-zinc-600">
                   Student model (optional)

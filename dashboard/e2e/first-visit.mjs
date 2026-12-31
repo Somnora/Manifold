@@ -598,6 +598,8 @@ const install = async (status) => {
     if (route.request().method() !== "GET") return route.continue();
     const { tasks } = await (await route.fetch()).json();
     return route.fulfill({ json: { tasks: [...tasks,
+      made("made-rows", "llm-synthesize", { input_path: "mails.csv", instruction: "tag", output_name: "mails",
+        holdout_pct: 10 }),
       made("made-judge", "llm-judge", { input_name: "mails.jsonl", criteria: "short" }),
       made("made-merge", "lora-merge", { adapter_dir: "mails-lora", output_name: "mails-8b" }),
       made("made-small", "gguf-quantize", { model_dir: "mails-8b", output_name: "mails-8b" })] } });
@@ -631,6 +633,26 @@ const install = async (status) => {
   const pull = page.getByPlaceholder("my-student.gguf");
   await pull.waitFor();
   ok(await pull.inputValue() === "mails-8b.gguf", "and a small copy to this computer, with its name filled in");
+
+  // The same from the other side: a form that wants the name of something that a job
+  // wrote. The file with the held-back questions had to be known by heart.
+  await visit(page, `${BASE}/jobs`, "/templates");
+  await page.getByRole("button", { name: "Compare a trained model with its teacher" }).click();
+  const compare = page.locator("form").first();
+  const offered = (name) => compare.getByRole("button", { name, exact: true });
+  await offered("eval-mails.jsonl").click();
+  await offered("mails-8b").click();
+  const test = String(await Promise.all(["eval_name", "student_path", "output_name"].map((n) => field(n).inputValue())));
+  ok(test === "eval-mails.jsonl,mails-8b,mails-8b-scores" && await compare.getByText("From your jobs:").count() === 0,
+     `a form offers what earlier jobs wrote for it (${test})`);
+  await page.getByLabel("Template", { exact: true }).selectOption("lora-merge");
+  await page.locator('[name="output_name"]').fill("my-own-name");
+  await offered("kept-tags-lora").click();
+  ok(await field("adapter_dir").inputValue() === "kept-tags-lora" && await field("output_name").inputValue() === "my-own-name",
+     "and leaves a name alone that somebody has typed");
+  await page.getByRole("button", { name: "Draft a config", exact: true }).click();
+  await page.getByRole("button", { name: "mails.jsonl", exact: true }).click();
+  ok(await page.getByLabel("Training file").inputValue() === "mails.jsonl", "so does the panel that writes a training config");
   await page.close();
 }
 

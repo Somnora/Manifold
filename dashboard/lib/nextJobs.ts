@@ -4,6 +4,10 @@
 // backend/tests/test_job_goals.py reads the list as JSON and holds it against templates/.
 
 import type { Task, Template } from "@/lib/api";
+import { wroteTo } from "@/lib/jobGoals";
+
+// So many earlier results are offered below a field.
+const FEW = 4;
 
 export type NextStep = {
   label: string;
@@ -15,15 +19,21 @@ export type NextStep = {
   trainsOn?: string;
   // A model file, for the panel that brings it to this computer.
   pulls?: string;
+  // It comes further on: no button on this job's card, but a name for the form of that job.
+  later?: boolean;
+  // Only when the job was given a number above 0 in this field.
+  when?: string;
 };
 
-// "{}" is what was given to this job in the field `named`, without ".jsonl".
+// "{}" is what was given to this job in the field `named`, without ".jsonl". The first
+// of `fills` is the field that names what this job wrote.
 const NEXT: Record<string, { named: string; steps: NextStep[] }> = {
   "llm-synthesize": {
     "named": "output_name",
     "steps": [
       { "label": "Score it and keep the good part", "job": "llm-judge", "fills": { "input_name": "{}.jsonl" } },
-      { "label": "Train a model on it", "job": "axolotl-finetune", "trainsOn": "{}.jsonl" }
+      { "label": "Train a model on it", "job": "axolotl-finetune", "trainsOn": "{}.jsonl" },
+      { "label": "Test a model on what was held back", "job": "llm-eval", "later": true, "when": "holdout_pct", "fills": { "eval_name": "eval-{}.jsonl" } }
     ]
   },
   "llm-judge": {
@@ -55,24 +65,20 @@ const NEXT: Record<string, { named: string; steps: NextStep[] }> = {
   }
 };
 
-/** `machineIsThere`: the machine that it ran on is still connected. A model comes to
- *  this computer over that connection. */
-export function nextSteps(
-  task: Task,
-  template: Template | undefined,
-  machineIsThere: boolean,
-): NextStep[] {
+function stepsAfter(task: Task, template: Template | undefined): NextStep[] {
   const next = NEXT[task.template];
   if (!next || !template || template.custom || task.status !== "succeeded") return [];
-  const given =
-    task.parameters[next.named] ??
-    template.parameters.find((p) => p.name === next.named)?.default ??
-    "";
-  const name = String(given).trim().replace(/\.jsonl$/, "").replace(/\/+$/, "");
+  const given = (field: string) =>
+    String(
+      task.parameters[field] ??
+        template.parameters.find((p) => p.name === field)?.default ??
+        "",
+    ).trim();
+  const name = given(next.named).replace(/\.jsonl$/, "").replace(/\/+$/, "");
   if (!name) return [];
   const put = (text: string) => text.replaceAll("{}", name);
   return next.steps
-    .filter((step) => !step.pulls || machineIsThere)
+    .filter((step) => !step.when || Number(given(step.when)) > 0)
     .map(({ fills, trainsOn, pulls, ...step }) => ({
       ...step,
       ...(fills && {
@@ -81,4 +87,42 @@ export function nextSteps(
       ...(trainsOn && { trainsOn: put(trainsOn) }),
       ...(pulls && { pulls: put(pulls) }),
     }));
+}
+
+/** `machineIsThere`: the machine that it ran on is still connected. A model comes to
+ *  this computer over that connection. */
+export const nextSteps = (
+  task: Task,
+  template: Template | undefined,
+  machineIsThere: boolean,
+): NextStep[] =>
+  stepsAfter(task, template).filter((s) => !s.later && (!s.pulls || machineIsThere));
+
+export type Written = {
+  name: string;
+  // What it puts into the form: the field with its name, and those that go with it.
+  fills: Record<string, string>;
+  filesystem: string;
+};
+
+/** What earlier jobs wrote that `job` can work with, the newest first: by the field that
+ *  asks for its name, and as `trainsOn` for a training. The same list as the buttons on
+ *  the cards, for somebody who begins with the form (Phase 622). */
+export function writtenFor(
+  job: string,
+  tasks: Task[],
+  templates: Template[],
+): Record<string, Written[]> {
+  const found: Record<string, Written[]> = {};
+  for (const task of tasks) {
+    const template = templates.find((t) => t.name === task.template);
+    for (const { job: next, fills = {}, trainsOn } of stepsAfter(task, template)) {
+      const [field, name] = trainsOn ? ["trainsOn", trainsOn] : (Object.entries(fills)[0] ?? []);
+      if (next !== job || !field || !name) continue;
+      const names = (found[field] ??= []);
+      if (names.length < FEW && !names.some((w) => w.name === name))
+        names.push({ name, fills, filesystem: wroteTo(task.output_paths)[0]?.filesystem ?? "" });
+    }
+  }
+  return found;
 }

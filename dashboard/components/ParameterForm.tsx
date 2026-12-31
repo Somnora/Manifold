@@ -73,7 +73,11 @@ export function ParameterForm({
   showsScript: boolean;
   onShowScript: (show: boolean) => void;
   // By a field's name: what helps somebody who has nothing to put into it yet.
-  whenEmpty?: Record<string, React.ReactNode>;
+  // `fill` puts a value into this field, and others into those that nobody filled in.
+  whenEmpty?: Record<
+    string,
+    (fill: (values: Record<string, string>) => void) => React.ReactNode
+  >;
   // Fields that something else on the page answers: sent with these values, not shown.
   decided?: Record<string, string>;
   // Optional fields that stand outside the fold.
@@ -112,6 +116,21 @@ export function ParameterForm({
       }
       return next;
     });
+  }
+
+  // What buttons put into the form. Another button replaces that, but nothing typed.
+  const [proposed, setProposed] = useState<Record<string, string>>(
+    () => ({ ...initialValues }),
+  );
+  function fill(name: string, all: Record<string, string>) {
+    change(name, all[name]);
+    setValues((v) => {
+      const next = { ...v, [name]: all[name] };
+      for (const [key, value] of Object.entries(all))
+        if (!next[key] || next[key] === proposed[key]) next[key] = value;
+      return next;
+    });
+    setProposed((before) => ({ ...before, ...all }));
   }
 
   // A chosen file or folder fills in the field as well.
@@ -306,7 +325,8 @@ export function ParameterForm({
           onPick={(chosen) => pick(p, chosen)}
         />
       )}
-      {currentValue(p) === "" && whenEmpty?.[p.name]}
+      {currentValue(p) === "" &&
+        whenEmpty?.[p.name]?.((all) => fill(p.name, all))}
     </div>
   );
 
