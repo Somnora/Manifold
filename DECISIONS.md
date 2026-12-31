@@ -27097,3 +27097,21 @@ our templates do not take.
 
 **Not measured:** none of the seven was started with SGLang for this. The cookbook names newer cards than our smallest group: for the
 three models of the 24 GB group the memory is our arithmetic.
+
+## 2026-12-31 - Phase 602: an agent hears of new models
+
+The shelf of models was for people only. An agent that is asked for "a good coding model on a GPU" takes a name it knows, and what it
+knows is older than the agent itself. Nothing told it that Manifold keeps a list, checked every week.
+
+**Decided:**
+- MCP: `plan_model_deployment` without a `model_id` answers with the shelf: name, GPUs, month, licence, one line about it, and which one
+  to begin with. With `engine_preference="sglang"` it is SGLang's shelf. It had been an error before, so nobody relied on it.
+- Autopilot, the chat and the agent sessions: `list_templates` names the models beside `vllm-serve` and `sglang-serve`, by the GPUs they
+  need, the recommended one first. That is what they read anyway before they start a server.
+
+**Alternatives:** a tool of its own: the definitions are nearly full (31,981 of 32,000 characters in the everyday group), and each
+session pays for them. Prices in the answer: the plan for one model has them, for the cloud that is meant. A hint in the
+plan of an old model: whoever names a model means it. A line in the description of the sessions' tool: it is full as
+well, and the answer says it.
+
+**Not measured:** whether an agent really asks. The description says that the list is newer than what it knows.

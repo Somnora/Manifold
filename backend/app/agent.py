@@ -40,6 +40,7 @@ from .lambda_api import LambdaAPIError
 from .gateway_middleware import estimate_tokens
 from .gateway_router import (RouteError, ShortAnswer, route_error_from_upstream,
                              short_answer)
+from .model_catalog import models_to_start_with
 from .model_client import ModelClientError
 from .model_compiler import parser_advice
 from .patience import Patience
@@ -279,7 +280,7 @@ Actions:
 - launch_gpu {"instance_type": str, "region": str, "filesystem"?: str, "provider"?: str} -> start a GPU (async; poll get_launch_status). "filesystem" is one of those list_instance_types gave, and it must be in "region"; without one nothing on the machine outlives it and most jobs refuse to run there. Pass the "provider" list_instance_types reported, so the launch goes to the cloud whose catalog you chose from
 - get_launch_status {"launch_id": str} -> launching|retrying|booting|active|failed
 - cancel_launch {"launch_id": str} -> give up a launch that still waits for a GPU (launching or retrying); later, terminate_instance ends its machine
-- list_templates {} -> runnable job templates and their parameters
+- list_templates {} -> runnable job templates and their parameters; the two that serve a model name good current ones, newer than those you know
 - run_job {"template": str, "parameters": {...}, "instance_id"?: str} -> queue a job on that instance; without instance_id on the first free one, which may be a machine you did not start
 - run_job {"template": str, "parameters": {...}, "auto_manage": true, "instance_type": str, "region": str, "filesystem": str, "provider"?: str} -> better for a single job: Manifold launches a GPU only for it, saves its files and terminates it when the job ends. Do neither yourself then
 - save_template {"yaml": str} -> create a custom job template (image, command with {{param}} placeholders, parameter schema; mounts only under {persistent} or /workspace/ephemeral). Use when the goal needs a job no existing template covers - then run it with run_job. The template stays for the user afterwards, so parameterize it well.
@@ -998,6 +999,7 @@ class Autopilot:
             {
                 "name": t.name,
                 "description": t.description,
+                **models_to_start_with(t.name),
                 "parameters": [
                     {"name": p.name, "type": p.type,
                      "required": p.required, "default": p.default, **p.limits()}

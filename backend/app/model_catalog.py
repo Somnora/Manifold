@@ -287,6 +287,24 @@ def _shares_experts(preset: dict) -> dict:
     return {"enable_expert_parallel": True} if several and recipe.prefer_expert_parallel else {}
 
 
+# The jobs that have models to start with, and the engine that each one runs.
+ENGINE_OF = {"vllm-serve": "vllm", "sglang-serve": "sglang"}
+
+
+def models_to_start_with(template: str) -> dict:
+    """The shelf for an agent that reads the list of jobs: the names by the GPUs they
+    need, the recommended one first. Without it an agent takes a model that it knows,
+    which is a year older than itself (Phase 602). Empty for any other job."""
+    if template not in ENGINE_OF:
+        return {}
+    engine = ENGINE_OF[template]
+    shelf = sorted(presets(engine), key=lambda p: not p.get("recommended"))
+    return {"models_to_start_with": {
+        f"{size['gpus']}x {size['gpu_gb']} GB": [
+            p["model_id"] for p in shelf if p["tier"] == size["tier"]]
+        for size in sizes(engine)}}
+
+
 def machines_for(machines: dict[str, dict], engine: str = "vllm") -> dict:
     """What a cloud has for the groups of the shelf (Phase 586): the cheapest machine
     for each, and for each machine the largest group that it can run. `machines` is

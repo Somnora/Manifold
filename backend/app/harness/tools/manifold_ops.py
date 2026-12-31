@@ -68,6 +68,7 @@ from app.harness.tools.files import READ_CAP_BYTES, file_to_read
 from app.harness.workspace import WorkspaceError, looks_binary
 from app.job_files import folder_place, place
 from app.lambda_api import LambdaAPIError
+from app.model_catalog import models_to_start_with
 from app.model_compiler import parser_advice
 from app.orchestrator import (HomeFilesAtRisk, LaunchRejected, TerminationBlocked,
                               TerminationRefused, TurnedOff, answer_lost)
@@ -631,7 +632,7 @@ async def _terminate_instance(ctx, args, principal):
 
 async def _list_templates(ctx, args, principal):
     return {"templates": [
-        {"name": t.name, "description": t.description,
+        {"name": t.name, "description": t.description, **models_to_start_with(t.name),
          "parameters": [{"name": p.name, "type": p.type, "required": p.required,
                          "default": p.default, **p.limits(), **t.names_file(p.name)}
                         for p in t.parameters]}

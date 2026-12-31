@@ -1540,8 +1540,25 @@ _MEMORY_COMPARED = ("total_required_gb", "capacity_gb", "max_safe_context",
                     "sequences_at_target")
 
 
+async def _models_to_start_with(engine: str, note: str) -> dict:
+    """The shelf of the Jobs page, in the words that a choice needs."""
+    answer = await _call(
+        "plan_model_deployment", "GET", "/model-presets", note=note, args={},
+        params={"engine": "sglang"} if engine == "sglang" else None)
+    if "presets" not in answer:
+        return answer
+    needs = {size["tier"]: f"{size['gpus']}x {size['gpu_gb']} GB (like {size['like']})"
+             for size in answer["sizes"]}
+    return {"models": [{"model_id": p["model_id"], "gpus": needs[p["tier"]],
+                        "released": p["released"], "license": p["license"],
+                        **({"recommended": True} if p.get("recommended") else {}),
+                        "about": p["note"]} for p in answer["presets"]],
+            "next": "call plan_model_deployment with one model_id: it names the machines "
+                    "that fit and what they cost. Any other model on HuggingFace works too."}
+
+
 @mcp.tool()
-async def plan_model_deployment(model_id: str, workload: str = "agent",
+async def plan_model_deployment(model_id: str = "", workload: str = "agent",
                                 target_context: int | None = None,
                                 engine_preference: str = "auto",
                                 provider: str = "", instance_id: str = "",
@@ -1556,10 +1573,11 @@ async def plan_model_deployment(model_id: str, workload: str = "agent",
 
     model_id: a HuggingFace repo ("Qwen/Qwen3.5-4B"), a GGUF repo with a
     quant ("ggml-org/Qwen3.5-4B-GGUF:Q4_K_M"), or a local path under
-    /data/models. workload: agent (tool calling, 32K context), chat, or
-    swarm (many concurrent agents; prefers SGLang). Returns the engine
-    (vllm/sglang/llamacpp), the agent parsers for the model family, the
-    memory arithmetic (weights + KV cache vs VRAM, with its basis), and
+    /data/models. Leave it out for a list of good current models, newer
+    than those you know. workload: agent (tool calling, 32K context), chat,
+    or swarm (many concurrent agents; prefers SGLang). Returns the engine,
+    the parsers for the model family, the memory
+    arithmetic (weights + KV cache vs VRAM), and
     ranked machines - connected instances that fit FIRST, then launchable
     types by fit and $/hr. Read `warnings` and `confidence`: a plan is
     arithmetic from published metadata, not a measurement. To deploy what
@@ -1578,6 +1596,8 @@ async def plan_model_deployment(model_id: str, workload: str = "agent",
     and never chosen. persistent=true (with provider="all") ranks machines
     that can attach one of your filesystems ahead of scratch-only ones,
     after fit and before price."""
+    if not model_id:
+        return await _models_to_start_with(engine_preference, note)
     body: dict = {"model_id": model_id, "workload": workload,
                   "engine_preference": engine_preference,
                   "enable_lora": enable_lora,

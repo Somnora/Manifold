@@ -250,7 +250,9 @@ tool-call and reasoning parsers for the family, and does the memory
 arithmetic against connected instances (first) and every type the
 account's default provider can launch (pass `provider` to plan on another
 cloud, or `provider="all"` to compare every cloud). It spends nothing.
-Read `warnings` and `confidence`.
+Read `warnings` and `confidence`. When your user named no model, call it
+without `model_id`: it lists good current ones by the GPUs they need, newer
+than the ones you know.
 
 Then `deploy_model(purpose=..., model_id=...)` with `target_instance_id`,
 or `auto_launch=true` (+ `max_active_seconds`) to launch the planned GPU

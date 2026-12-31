@@ -1,23 +1,29 @@
 """The shelf of the Jobs page (Phase 586): a year old, without Amazon's Ergo, and
 eighteen chips in a heap that did not say what they cost."""
 
+import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import localmodels
+from app import localmodels, mcp_server
 from app.dispatcher import coerce_parameters
+from app.harness.tools import manifold_ops
 from app.hf_lookup import normalize_quantization
 from app.local_runners import validate_model_spec
 from app.main import create_app
 from app.model_catalog import (
-    LOCAL_PRESETS, MODEL_PRESETS, SIZES, STUDENT_PRESETS, machines_for, presets, sizes)
+    LOCAL_PRESETS, MODEL_PRESETS, SIZES, STUDENT_PRESETS, machines_for,
+    models_to_start_with, presets, sizes)
 from app.model_compiler import (
     RECIPES, HardwareOption, PlanRequest, compile_serving_plan, match_recipe)
 from app.templates import load_templates
 from tests.conftest import make_settings
+from tests.test_premerge_bridge import bridge  # noqa: F401 - a fixture
 from tests.test_provider_toggle import use_mock_gcp
 
 REPO = Path(__file__).parents[2]
@@ -103,6 +109,51 @@ def test_the_page_asks_about_one_engine(client):
     assert machines_for(eight)["largest"] == {"h100": "8x H100 640GB"}
     assert machines_for(eight, "sglang")["largest"] == {"h100": "H100 80GB"}
     assert client.get("/model-presets?engine=llamacpp").status_code == 422
+
+
+# -- agents choose from it too (Phase 602) -------------------------------------
+
+
+async def test_an_agent_that_names_no_model_is_told_the_current_ones(bridge):
+    """It took one it knew, which is as old as what it learned."""
+    told = await mcp_server.plan_model_deployment()
+    assert [m["model_id"] for m in told["models"]] == [p["model_id"] for p in presets()]
+    first = told["models"][0]
+    assert first["gpus"] == "1x 24 GB (like A10)" and first["recommended"] and first["about"]
+    assert "plan_model_deployment" in told["next"] and len(json.dumps(told)) < 6_000
+    of_sglang = await mcp_server.plan_model_deployment(engine_preference="sglang")
+    assert [m["model_id"] for m in of_sglang["models"]] == [
+        p["model_id"] for p in presets("sglang")]
+
+
+async def test_a_list_that_did_not_come_is_not_an_empty_one(monkeypatch):
+    monkeypatch.setattr(mcp_server, "_client", httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(500, json={"detail": "broken"})),
+        base_url="http://test"))
+    told = await mcp_server.plan_model_deployment()
+    assert "broken" in told["error"] and "models" not in told
+
+
+def test_the_list_of_jobs_names_them_for_agent_sessions_and_autopilot():
+    named = models_to_start_with("vllm-serve")["models_to_start_with"]
+    assert list(named) == ["1x 24 GB", "1x 40 GB", "1x 80 GB", "8x 80 GB", "8x 180 GB"]
+    for size, models in zip(SIZES, named.values()):
+        first = next(p for p in presets() if p["model_id"] == models[0])
+        assert first["recommended"] and first["tier"] == size["tier"]
+    assert sum(map(len, named.values())) == len(MODEL_PRESETS)
+    assert models_to_start_with("sglang-serve")["models_to_start_with"]["1x 24 GB"][0] == (
+        "openai/gpt-oss-20b")
+    assert models_to_start_with("whisper-batch") == {}
+
+
+async def test_both_lists_of_jobs_carry_them(client):
+    autopilot = client.app.state.autopilot
+    of_autopilot = await autopilot._act_list_templates({})
+    ctx = SimpleNamespace(services=SimpleNamespace(templates=autopilot.templates))
+    of_sessions = await manifold_ops._list_templates(ctx, {}, "owner")
+    for told in (of_autopilot, of_sessions):
+        with_models = {t["name"] for t in told["templates"] if "models_to_start_with" in t}
+        assert with_models == {"vllm-serve", "sglang-serve"}
 
 
 def machine(about, gpus, price, **more):
