@@ -49,7 +49,7 @@ def test_an_anchor_in_itself_ends():
 def machine(tmp_path, db, monkeypatch):
     monkeypatch.setattr(needs_files, "LOOK_AGAIN", ())
     rig = whole.Rig(tmp_path, db, BUNDLED)
-    rig.sent, rig.missing, rig.cached = [], "", ""
+    rig.sent, rig.missing, rig.cached, rig.config = [], "", "", CONFIG
 
     async def stream(conn, command, task_id):
         rig.sent.append(command)
@@ -61,7 +61,7 @@ def machine(tmp_path, db, monkeypatch):
 
     async def run(command, **_):
         if command.startswith("head "):
-            return 0, CONFIG, ""
+            return 0, rig.config, ""
         if "LC_ALL=C ls -d" in command and rig.missing and rig.missing in command:
             return 66, f"{volumes.mount_path('fs')}/{rig.missing}\nkept-b.jsonl\n", ""
         return 0, rig.cached if command.startswith("for d in") else "", ""
@@ -108,6 +108,20 @@ async def test_a_training_is_not_given_the_token(machine, hub, token, said):
 async def test_a_base_model_that_does_not_exist(machine):
     error = await machine.train(Hub(401), "hf_x")
     assert "org/m cannot be downloaded" in error and "secret_env" not in error
+
+
+@pytest.mark.parametrize("link, write", [
+    ("https://huggingface.co/org/m", "Write org/m"),
+    ("hf.co/org/m/tree/main", "Write org/m"),
+    ("https://example.com/org/m", "owner/name")])
+async def test_a_link_is_not_the_name_of_a_model(machine, link, write):
+    """Phase 612: HuggingFace was asked about a model of that name, which nobody could
+    answer, and Axolotl ended with it after its image was there."""
+    machine.config = CONFIG.replace("org/m", link, 1)
+    error = await machine.train(Hub(200))
+    assert error.startswith("The job did not run: base_model is a link, and ")
+    assert write in error and error.endswith("It is named in configs/a.yaml.")
+    assert not machine.sent
 
 
 async def test_a_training_is_sent(machine):

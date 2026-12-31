@@ -62,6 +62,7 @@ from .places import with_place
 from .providers.base import ProviderError, cloud_name
 from . import detached as det
 from .hf_lookup import least_download_gb, split_model_ref
+from .hub_links import not_a_name
 from . import awake, engine_options, instance_disks, needs_files, serving, uploads
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
@@ -4847,7 +4848,9 @@ class Dispatcher:
             except Exception:       # noqa: BLE001 - sending the job says it better
                 break
             files, model = needs_files.named_in(text, template) if code == 0 else ([], "")
-            said = (await self._missing_file(conn, task_id, files, filesystem)
+            link = not_a_name(model)        # a field of the form is asked before (Phase 511)
+            said = (link and f"The job did not run: base_model {link}"
+                    or await self._missing_file(conn, task_id, files, filesystem)
                     or await self._refused_model(conn, template, [model], filesystem)
                     or await self._no_room_for(conn, template, [model], filesystem))
             said = said and f"{said.rstrip('.')}. It is named in {path}."

@@ -27294,3 +27294,15 @@ with the program, from one maker's files to the other's: what somebody chose or 
 
 **Not measured:** Qwen4 on a real GPU. That it fits is the planner's arithmetic with the sizes of the real files: 36.8 of 38 GB on a card with
 40 GB for two conversations of 32,768 tokens.
+
+## 2026-12-31 - Phase 612: a link as `base_model` in a training's config is named before the download
+
+Fields of the forms and parameters of a job take a model's name and refuse a link to it, with the name to write (Phase 511). In the YAML file
+of a training nobody looked: HuggingFace was asked about a model that is called like the link, which gives no answer about it, the job was
+sent, and Axolotl ended with it after its image, the largest of ours, had been downloaded to the machine.
+
+**Decided:** the dispatcher, which reads that file on the machine before it sends the job (Phase 315), asks `not_a_name` about its `base_model`
+first. The job ends with the name to write and the file that it stands in.
+
+**Alternatives:** writing the name into the file: it is the person's file, and other jobs may read it. Refusing links to datasets as well:
+Axolotl loads a file from an address by itself.
