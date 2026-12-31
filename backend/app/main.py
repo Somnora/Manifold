@@ -170,8 +170,8 @@ from .templates import (AUTOPILOT_AUTHOR, gpu_memory_needed, load_templates, mod
 from .run_capsules import (UNSTORABLE_TEXT, as_artifacts, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
 from .hub_links import not_a_name
-from .hf_lookup import (empty_metadata, least_download_gb, local_metadata,
-                        split_model_ref)
+from .hf_lookup import empty_metadata, least_download_gb, split_model_ref
+from .own_models import NoKeys, OwnModels
 from . import placement
 from . import cluster_jobs
 from . import autowake as autowake_module
@@ -8201,7 +8201,18 @@ def create_app(
             allow_remote_code=req.allow_remote_code,
             max_num_seqs=req.max_num_seqs)
 
-    async def _model_metadata(model_ref: str) -> dict:
+    async def _lambda_disks() -> list[str]:
+        return [fs.name for fs in await lambda_client.list_filesystems()]
+
+    async def _readable_disk(name: str) -> StorageClient:
+        try:
+            return await _storage_for(name)
+        except HTTPException as exc:
+            raise NoKeys from exc
+
+    own_models = OwnModels(_lambda_disks, _readable_disk, made_up=mock)
+
+    async def _model_metadata(model_ref: str, filesystem: str | None = None) -> dict:
         """What is known about the model. A failed lookup is reported in
         the answer, never raised. The one refusal is a local path outside
         /data/models (the read-only mount every serving template has): a
@@ -8217,7 +8228,7 @@ def create_app(
                     422, "a local model must be a path under /data/models/ "
                          "(the persistent filesystem's models folder), "
                          "with no '..'")
-            return local_metadata(repo)
+            return await own_models.find(repo.rstrip("/"), filesystem)
         if hf_inspect_fn is None:
             return empty_metadata(
                 repo, "unavailable",
@@ -8709,7 +8720,8 @@ def create_app(
         if all_clouds:
             plan_req.prefer_persistent = bool(
                 getattr(req, "persistent", False))
-        model = await _model_metadata(req.model_id)
+        model = await _model_metadata(req.model_id, req.filesystem)
+        its_disk = req.filesystem or model.get("filesystem")
         registered = [n for n, _ in orchestrator.providers.items()]
         if provider and provider not in registered:
             raise HTTPException(
@@ -8758,8 +8770,8 @@ def create_app(
             has = db.filesystem_of(iid)     # None: nobody knows
             if has == "":
                 return "it was launched without a filesystem, and the model is on one"
-            if has and req.filesystem and has != req.filesystem:
-                return f"it has the filesystem {has}, not {req.filesystem}"
+            if has and its_disk and has != its_disk:
+                return f"it has the filesystem {has}, not {its_disk}"
             return ""
         # A machine that somebody named is judged by request_launch, which says
         # what is wrong with its region.
@@ -8784,7 +8796,7 @@ def create_app(
                 launch_specs, instance_type, region,
                 check_budget=all_clouds,
                 storage=storage if all_clouds else None, principal=principal,
-                reach=storage if needs_disk else None, filesystem=req.filesystem)
+                reach=storage if needs_disk else None, filesystem=its_disk)
             if instance_type and not any(o.kind == "launch"
                                          for o in options):
                 unread = [e for e in catalog_errors
@@ -8972,8 +8984,10 @@ def create_app(
                                # not the request that woke it.
                                principal=principal)
             if not plan["deployable"]:
+                # The rest does not matter for a model that is not there.
+                refused = plan["model"].get("refused")
                 raise HTTPException(409, "not deployable: "
-                                    + "; ".join(plan["warnings"]))
+                                    + (refused or "; ".join(plan["warnings"])))
             template_name = plan["template"]
             parameters = plan["parameters"]
             hardware = plan["hardware"] or {}
@@ -9001,7 +9015,7 @@ def create_app(
         # run. For a supplied plan this is where the model is looked up,
         # and where a local path outside /data/models is refused (422).
         model_meta = (plan.get("model") or {}) if req.plan is None else \
-            (await _model_metadata(served_ref))
+            (await _model_metadata(served_ref, req.filesystem))
         if model_meta.get("refused"):
             raise HTTPException(409, f"not deployable: {model_meta['refused']}")
         revision = parameters.get("revision") or None
@@ -9035,26 +9049,30 @@ def create_app(
                                          "from instead of the plan")
             instance_type = req.instance_type or hardware.get("instance_type")
             provider = req.provider or hardware.get("provider")
-            if served_ref.startswith("/") and not req.filesystem:
+            own = served_ref.startswith("/")
+            # Where a model of one's own was found, when nobody said it (Phase 625).
+            filesystem = req.filesystem or (model_meta.get("filesystem") if own else "") or ""
+            if own and not filesystem:
                 raise HTTPException(422, await _not_on_a_new_machine(
                     served_ref, orchestrator.resolve_provider(provider, instance_type)))
             disk_gb = (hardware.get("disk_gb")
                        if instance_type == hardware.get("instance_type") else None)
-            size_gb = least_download_gb(await _model_metadata(served_ref), served_ref)
-            if (not req.filesystem and size_gb and type(disk_gb) in (int, float)
+            size_gb = None if own else least_download_gb(
+                await _model_metadata(served_ref), served_ref)
+            if (not filesystem and size_gb and type(disk_gb) in (int, float)
                     and size_gb > disk_gb):
                 raise HTTPException(
                     409, f"{served_ref} is {size_gb:.0f} GB to download, and the "
                          f"own disk of {instance_type} has {disk_gb:.0f} GB: name "
                          f"a filesystem that has room for it")
-            volume = (await orchestrator.gcp_volume(req.filesystem)
-                      if req.filesystem and provider == "gcp" else None) or {}
+            volume = (await orchestrator.gcp_volume(filesystem)
+                      if filesystem and provider == "gcp" else None) or {}
             if size_gb and volume and size_gb > volume["size_gb"] * 2**30 / 1e9:
                 raise HTTPException(
                     409, f"{served_ref} is {size_gb:.0f} GB to download, and the "
-                         f"volume {req.filesystem} has {volume['size_gb']} GiB")
+                         f"volume {filesystem} has {volume['size_gb']} GiB")
             region = req.region or volume.get("zone") or (
-                await _filesystem_region(provider, req.filesystem)) or (
+                await _filesystem_region(provider, filesystem)) or (
                 _auto_launch_region(provider, instance_type, hardware,
                                     principal=principal)
                 if instance_type else None)
@@ -9068,7 +9086,7 @@ def create_app(
                 plan["warnings"].append(price_note)
             launch = await orchestrator.request_launch(
                 instance_type=instance_type, region=region,
-                filesystem=req.filesystem or "",
+                filesystem=filesystem,
                 connection_mode=None, ssh_key_name=None,
                 name=f"serve-{model_id.split('/')[-1]}"[:64],
                 idle_timeout_seconds=req.idle_timeout_seconds,

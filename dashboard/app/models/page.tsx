@@ -793,7 +793,11 @@ function DeployModelWizard({
   const [deploying, setDeploying] = useState(false);
   const [err, setErr] = useState("");
 
-  function pickCandidate(c: ModelPlanCandidate | null, usual = planned?.usual) {
+  function pickCandidate(
+    c: ModelPlanCandidate | null,
+    usual = planned?.usual,
+    found = planned?.plan.model?.filesystem,
+  ) {
     setSelectedCand(c);
     const regions = candidateRegions(c);
     // The zone that somebody named for Google (Phase 566). Else: its zones come
@@ -807,7 +811,7 @@ function DeployModelWizard({
         regions[0] ??
         "",
     );
-    setPickedFs(asked.filesystem ?? null);
+    setPickedFs(asked.filesystem ?? found ?? null);
   }
 
   async function compilePlan() {
@@ -833,7 +837,7 @@ function DeployModelWizard({
           c.instance_type === best?.instance_type &&
           c.instance_id === best?.instance_id,
       );
-      pickCandidate(best && (listed ?? best), usual);
+      pickCandidate(best && (listed ?? best), usual, res.model?.filesystem);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -1337,8 +1341,8 @@ function DeployModelWizard({
 
               {plan.choose_machine && !selectedCand && (
                 <p className="font-medium text-zinc-700">
-                  How large this model is could not be read, so Manifold picks no machine
-                  for it. Choose one in the list.
+                  Manifold cannot tell how much memory this model needs, so it picks no
+                  machine for it. Choose one in the list.
                 </p>
               )}
               <div className="flex flex-wrap items-end gap-3 pt-1">

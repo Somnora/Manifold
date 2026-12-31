@@ -540,11 +540,16 @@ def test_a_name_guess_still_deploys_where_nothing_new_is_launched():
     assert plan["deployable"] is True
 
 
-def test_deploy_does_not_auto_launch_on_a_name_guessed_size(tmp_path):
+def test_deploy_does_not_auto_launch_on_a_name_guessed_size(tmp_path, monkeypatch):
     # The same rule end to end, through the route (mocks only): before,
     # POST /models/deploy with auto_launch answered 202 with a launch in
     # progress for a machine picked from a misread name.
+    from app import own_models
     from tests.test_model_deploy import counts, deploy_client
+
+    async def nobody_can_read_it(storage, path):
+        raise own_models.NoKeys
+    monkeypatch.setattr(own_models, "look", nobody_can_read_it)
     path = "/data/models/qwen3-30ba3b"
     with deploy_client(tmp_path) as client:
         before = counts(client)

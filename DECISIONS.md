@@ -27518,3 +27518,25 @@ rented without the filesystem, in another region, or at a cloud that has none. I
 asking each one for the file: it needs Lambda's S3 keys, and Google's volumes cannot be asked at all.
 
 **Not changed:** the size stays a guess. With S3 keys it could be read from the filesystem.
+
+## 2026-12-31 - Phase 625: how large a model of one's own is, read from its filesystem
+
+Since Phase 624 a person chooses the machine for a model that a job wrote, because its size was only guessed from the name of its folder. But Lambda's storage
+shows the files of a filesystem without a machine (Phase 507), and these are the files that a repo on HuggingFace has.
+
+**Decided:**
+
+- `own_models.py` hands the files to the reader that is there for HuggingFace (`ModelInspector`). It learns the exact size, the layers and the chat template,
+  and with them the memory, the machine and the parser of the tool calls. A folder that holds only a LoRA adapter is named as one.
+- A GGUF file says its layers in its first bytes. They are used for the kinds in which every layer keeps the whole conversation (Llama, Qwen2 and Qwen3). For
+  another kind the size is known and the rest is not, so a person chooses the machine as before.
+- Without the name of a filesystem all of Lambda's are looked at. When the model is on exactly one, the plan and the deploy take that one. On two of them
+  somebody has to say which.
+- A deploy is refused when the named filesystem has no such model. It is not refused when nobody named one: it can be on a volume of Google, which nobody can
+  read without a machine.
+- Without the S3 keys everything is as in Phase 624, and the form says where the keys are saved.
+
+**Alternatives:** writing down the size when the job ends: it needs one more question to a machine that is about to end, and knows nothing of models that were
+uploaded or changed. Refusing a missing model always: see above.
+
+**Not measured:** Lambda's real storage. A link inside a filesystem may not show there.

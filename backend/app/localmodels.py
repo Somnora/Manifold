@@ -38,7 +38,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncContextManager, AsyncIterator, Callable
+from typing import Any, AsyncContextManager, AsyncIterator, BinaryIO, Callable
 
 import httpx
 
@@ -213,37 +213,47 @@ def gguf_facts(path: Path) -> dict:
     """What a GGUF file says about its model before the tokenizer begins:
     {"general.architecture": "nomic-bert", "nomic-bert.pooling_type": 1, ...}.
     Lists are left out. Empty for a file that cannot be read as GGUF."""
-    facts: dict = {}
     try:
         with path.open("rb") as file:
-            def number(form: str):
-                size = struct.calcsize("<" + form)
-                return struct.unpack("<" + form, file.read(size))[0]
+            return facts_in(file)
+    except OSError:
+        logger.debug("%s not read", path, exc_info=True)
+        return {}
 
-            def text() -> str:
-                length = number("Q")
-                if length > 1_000_000:
-                    raise ValueError("not a GGUF header")
-                return file.read(length).decode("utf-8", "replace")
 
-            def value(kind: int):
-                return text() if kind == 8 else number(_GGUF_NUMBERS[kind])
+def facts_in(file: BinaryIO) -> dict:
+    """The same for the beginning of a file that is elsewhere."""
+    facts: dict = {}
 
-            if file.read(4) != b"GGUF" or number("I") < 2:
-                return {}
-            number("Q")                                     # how many tensors
-            for _ in range(min(number("Q"), 10_000)):
-                key, kind = text(), number("I")
-                if key.startswith("tokenizer."):
-                    break                                   # lists of 100,000 words
-                if kind == 9:
-                    of = number("I")
-                    for _ in range(min(number("Q"), 1_000_000)):
-                        value(of)
-                else:
-                    facts[key] = value(kind)
+    def number(form: str):
+        size = struct.calcsize("<" + form)
+        return struct.unpack("<" + form, file.read(size))[0]
+
+    def text() -> str:
+        length = number("Q")
+        if length > 1_000_000:
+            raise ValueError("not a GGUF header")
+        return file.read(length).decode("utf-8", "replace")
+
+    def value(kind: int):
+        return text() if kind == 8 else number(_GGUF_NUMBERS[kind])
+
+    try:
+        if file.read(4) != b"GGUF" or number("I") < 2:
+            return {}
+        number("Q")                                         # how many tensors
+        for _ in range(min(number("Q"), 10_000)):
+            key, kind = text(), number("I")
+            if key.startswith("tokenizer."):
+                break                                       # lists of 100,000 words
+            if kind == 9:
+                of = number("I")
+                for _ in range(min(number("Q"), 1_000_000)):
+                    value(of)
+            else:
+                facts[key] = value(kind)
     except (OSError, ValueError, KeyError, struct.error):
-        logger.debug("header of %s not read", path, exc_info=True)
+        logger.debug("GGUF header not read", exc_info=True)
     return facts
 
 

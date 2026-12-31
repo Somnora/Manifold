@@ -2521,7 +2521,8 @@ def compile_serving_plan(model: dict, request: PlanRequest,
     prefix_on = prefix != "off" and not vectors
 
     # Only a size that was read; a guess refuses no machine.
-    download_gb = weights_gb if str(weights_basis).startswith("exact") else None
+    download_gb = (weights_gb if str(weights_basis).startswith("exact")
+                   and model.get("source") != "local" else None)
     fitted = [_fit_option(model, request, engine, recipe, opt, weights_gb,
                           target, concurrency, download_gb) for opt in options]
     ranked = sorted(
@@ -2568,16 +2569,16 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             f"Manifold does not launch a machine on that guess. Choose the "
             f"machine yourself (instance_type) once the real size is "
             f"checked, or run it on a machine that is connected already")
-    # A person may still name one: a model of one's own is on a filesystem, where
-    # nobody can read its size before a machine runs, and the form of the pages let
-    # nobody launch one for it (Phase 624).
+    # A person may still name one. The form of the pages let nobody launch one for a
+    # model of one's own, whose size only its filesystem can tell (Phase 624).
     choose_machine = (
-        require_fit and not deployable and (best is None or weights_from_name)
+        require_fit and not deployable
         and not (cluster_refusal or model.get("refused") or no_engine)
         and (repo_code is not True or request.allow_remote_code)
-        and (bool(weights_from_name) or weights_gb is None)
         and any(c["kind"] == "launch" and c["verdict"] != "no" and not c["blocked"]
                 and c["capacity"] != "none" for c in fitted))
+    if choose_machine and model.get("unread"):
+        warnings.append(model["unread"])
     if best is not None:
         # Said once more where it will be read: the chosen machine was not
         # checked against a quantized checkpoint's GPU requirement.
@@ -2747,7 +2748,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
         "model_id": request.model_id,
         "workload": request.workload,
         "model": {k: model.get(k) for k in (
-            "source", "reachable", "error", "refused", "hf_commit_sha", "gated",
+            "source", "filesystem", "reachable", "error", "refused", "hf_commit_sha", "gated",
             "params_b", "weights_gb", "weights_basis", "architectures",
             "model_type", "gives", "task", "is_gguf", "quantization_config",
             "max_position_embeddings", "num_hidden_layers",

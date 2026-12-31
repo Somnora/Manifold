@@ -2947,8 +2947,10 @@ export type ModelPlanResponse = {
   memory?: Record<string, unknown> | null;
   verdict?: string | null; // null: there is no machine to judge
   deployable?: boolean;
-  // How large the model is nobody could read, so a person names the machine.
+  // How much memory the model needs nobody can tell, so a person names the machine.
   choose_machine?: boolean;
+  // `filesystem`: where a model of one's own was found.
+  model?: { filesystem?: string | null };
   // Whether the server needs the Python from the model's repo. null: the repo
   // brings some, and Manifold does not know.
   requires_remote_code?: boolean | null;

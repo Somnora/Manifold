@@ -1263,6 +1263,13 @@ class ModelInspector:
         return None, status == 429 or status >= 500
 
 
+async def read_files(ref: str, fetch: Fetch) -> dict:
+    """The same for files that are elsewhere (own_models.py). `fetch` answers what
+    HuggingFace would: the page with its list of files, and each JSON file."""
+    meta, _again = await ModelInspector(fetch=fetch)._lookup(ref, "")
+    return meta
+
+
 _DEFAULT_INSPECTOR = ModelInspector()
 
 

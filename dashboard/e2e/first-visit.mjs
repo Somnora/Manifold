@@ -889,7 +889,7 @@ const install = async (status) => {
   await asked.waitFor();
   ok(await asked.inputValue() === "/data/models/mails", "the way to a machine takes a model of one's own along");
   await page.getByRole("button", { name: "Find machines that fit" }).click();
-  await plan.getByText(/^How large this model is could not be read/).waitFor();
+  await plan.getByText(/^Manifold cannot tell how much memory this model needs/).waitFor();
   const run = plan.getByRole("button", { name: "Launch and run it" });
   ok(await plan.locator('input[type="radio"]:checked').count() === 0 && await run.isDisabled(),
      "none is picked for a model whose size nobody can read");
@@ -907,6 +907,23 @@ const install = async (status) => {
   await form.getByText("not today").waitFor();
   ok(deployed.model_id === "/data/models/mails" && deployed.filesystem === "manifold-data" &&
      deployed.region === "us-east-1", `that is what is sent (${JSON.stringify(deployed)})`);
+
+  // With the storage's keys Manifold reads the model itself, and says where it is (Phase 625).
+  await page.route((url) => url.pathname === "/models/plan", async (route) => {
+    const sent = route.request().postDataJSON();
+    const said = await (await route.fetch({
+      postData: JSON.stringify({ ...sent, model_id: "Qwen/Qwen3-8B" }) })).json();
+    await route.fulfill({ json: { ...said, model_id: sent.model_id,
+      model: { ...said.model, source: "local", filesystem: "manifold-data" } } });
+  });
+  await page.goto(`${BASE}/models?action=deploy&model=%2Fdata%2Fmodels%2Fmails`,
+    { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Find machines that fit" }).click();
+  await plan.locator('input[type="radio"]:checked').waitFor();
+  await usable.first().locator('input[type="radio"]').check();
+  await disk.locator('option[value="manifold-data"]').waitFor({ state: "attached" });
+  ok(await disk.inputValue() === "manifold-data",
+     "a model that was found on a filesystem is launched with that one, though nobody named it");
   await page.close();
 }
 
