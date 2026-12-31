@@ -95,7 +95,7 @@ parameters:
     min: 0
     max: 50
     default: 0
-    description: Percent of the rows (0 to 50) that are not trained on but kept in eval-<output_name>.jsonl, so that llm-eval can test the student on something new. 0 = none.
+    description: So many percent of the rows are kept out of the training, in eval-<output_name>.jsonl. With them llm-eval compares the student with its teacher on something new. 10 is usual, 0 = none.
   - name: env_file
     type: string
     default: ""

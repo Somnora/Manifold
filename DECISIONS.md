@@ -27612,3 +27612,15 @@ says before it begins when no row has what its config reads: files from before t
 - The page chooses `alpaca` when somebody comes from that button: an agent and the API would still fall into it.
 
 **Not measured:** a real training on such rows. The chat is the same as in the `alpaca` format.
+
+## 2026-12-31 - Phase 632: how many rows are held back is asked before the training
+
+"Compare it with its teacher" stands on the card of a trained model, and needs rows that the training has not seen. Those are held back in the very first job, by a
+setting under "More options" that is 0. Whoever followed the buttons heard of it when the model was trained and paid for.
+
+**Decided:** that setting stands outside the fold of its form (`NOT_LATER` in `jobGoals.ts`). The form of the comparison says when no job in the history held rows
+back, and what does as well: new rows that the teacher answers and that the model was not trained on.
+
+**Alternatives:**
+- 10 percent by itself: a trial with five rows, which docs/data-pipeline.md recommends, then ends with an error, because one row in ten of five is none.
+- A key in the templates that names such settings: one job has one.

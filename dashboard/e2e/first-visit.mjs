@@ -372,8 +372,11 @@ const install = async (status) => {
   // Which values a parameter takes was found out by the job's own script, on a
   // machine that had been launched for it.
   await template.selectOption("llm-synthesize");
+  const format = named("output_format"), share = named("holdout_pct"), limit = named("limit");
+  await share.waitFor();
+  ok(await share.isVisible() && !await format.isVisible(),
+     "how many rows are held back is asked in front: after the training it is too late");
   await page.getByText(/^More options/).click();
-  const format = named("output_format");
   ok((await format.locator("option").allTextContents()).join() === "records,alpaca",
      "a parameter with two values is a choice of two");
   await named("input_path").fill("rows.csv");
@@ -381,16 +384,17 @@ const install = async (status) => {
   await format.selectOption("alpaca");
   ok(await page.locator("pre").getByText("alpaca").first().waitFor().then(() => true, () => false),
      "and what is chosen is in the config");
-  const share = named("holdout_pct");
   await share.fill("60");
   ok(await page.getByText("'holdout_pct' takes 0 to 50, not 60").waitFor().then(() => true, () => false) &&
      await page.getByText("holdout_pct, 0 to 50").count() === 1 &&
      await share.evaluate((e) => !e.checkValidity()),
      "a number outside of its range is refused, and the range stands there");
+  await share.fill("10");
+  await limit.fill("-1");
   await page.getByText(/^More options/).click();
-  const closed = !await share.isVisible();
+  const closed = !await limit.isVisible();
   await page.getByRole("button", { name: "Queue job" }).click();
-  ok(closed && await share.waitFor().then(() => true, () => false), "a closed fold opens for the field that is wrong");
+  ok(closed && await limit.waitFor().then(() => true, () => false), "a closed fold opens for the field that is wrong");
   await page.close();
 }
 {
@@ -591,6 +595,7 @@ const install = async (status) => {
   ok(joined === "lora-merge,kept-tags-lora,kept-tags-lora-merged",
      `a finished training leads to the job that joins it with its model (${joined})`);
 
+  let held = 10;
   const made = (id, template, parameters) => ({ ...job, id, template, parameters, status: "succeeded",
     auto_manage: false, lifecycle: null, depends_on: [], deps: [], files: undefined, results: undefined,
     instance_id: box.id, output_paths: ["/lambda/nfs/second-data/models"] });
@@ -599,7 +604,7 @@ const install = async (status) => {
     const { tasks } = await (await route.fetch()).json();
     return route.fulfill({ json: { tasks: [...tasks,
       made("made-rows", "llm-synthesize", { input_path: "mails.csv", instruction: "tag", output_name: "mails",
-        holdout_pct: 10 }),
+        holdout_pct: held }),
       made("made-judge", "llm-judge", { input_name: "mails.jsonl", criteria: "short" }),
       made("made-merge", "lora-merge", { adapter_dir: "mails-lora", output_name: "mails-8b" }),
       made("made-small", "gguf-quantize", { model_dir: "mails-8b", output_name: "mails-8b" })] } });
@@ -675,6 +680,15 @@ const install = async (status) => {
   const test = String(await Promise.all(["eval_name", "student_path", "output_name"].map((n) => field(n).inputValue())));
   ok(test === "eval-mails.jsonl,mails-8b,mails-8b-scores" && await compare.getByText("From your jobs:").count() === 0,
      `a form offers what earlier jobs wrote for it (${test})`);
+  held = 0;
+  await visit(page, `${BASE}/jobs`, "/templates");
+  await page.getByRole("button", { name: "Compare a trained model with its teacher" }).click();
+  await compare.getByText("No job in the history held rows back.").waitFor();
+  const nothing = await offered("eval-mails.jsonl").count();
+  await offered("Have the teacher answer new rows").click();
+  ok(nothing === 0 && await until(() => field("holdout_pct").isVisible()) &&
+     await page.getByLabel("Template", { exact: true }).inputValue() === "llm-synthesize",
+     "a comparison without held-back rows says where to get new ones");
   await page.getByLabel("Template", { exact: true }).selectOption("lora-merge");
   await page.locator('[name="output_name"]').fill("my-own-name");
   await offered("kept-tags-lora").click();

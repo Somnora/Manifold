@@ -52,6 +52,7 @@ import {
   jobsByGoal,
   jobTitle,
   namesJobs,
+  NOT_LATER,
   whereItRan,
   wroteTo,
 } from "@/lib/jobGoals";
@@ -729,13 +730,32 @@ export default function JobsPage() {
                       <span>if you have none. You say what to teach.</span>
                     </p>
                   ) }),
+                  // Nobody can hold rows back after the training, but new ones do as well.
+                  ...(selected === "llm-eval" && tasks && !("eval_name" in writtenBefore(selected)) && { eval_name: () => (
+                    <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                      <span>No job in the history held rows back.</span>
+                      <button
+                        type="button"
+                        className="rounded border border-zinc-300 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100"
+                        onClick={() => {
+                          choose("llm-synthesize");
+                          formRef.current?.scrollIntoView({ behavior: "smooth" });
+                        }}
+                      >
+                        Have the teacher answer new rows
+                      </button>
+                      <span>that your model was not trained on, and write the name of that file here.</span>
+                    </p>
+                  ) }),
                 }}
                 decided={asked && template.needs_model ? {
                   [template.needs_model.port]: String(asked.port),
                   ...(template.needs_model.unless && { [template.needs_model.unless]: "" }),
                 } : undefined}
-                front={template.needs_model?.unless && !asking.looking
-                  ? [template.needs_model.unless] : undefined}
+                front={[
+                  ...(template.needs_model?.unless && !asking.looking ? [template.needs_model.unless] : []),
+                  ...(NOT_LATER[selected] ?? []),
+                ]}
               >
                 {template.needs_model && (
                   <AskedModel

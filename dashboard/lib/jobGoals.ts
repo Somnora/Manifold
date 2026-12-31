@@ -116,6 +116,11 @@ const WORDS: Record<string, string> = {
   num: "number of", pct: "percent", rdma: "RDMA", url: "address",
 };
 
+// Optional settings that are too late to think of afterwards, by their job. They stand
+// outside "More options": a model that was trained on every row cannot be compared with its
+// teacher on any of them (Phase 632).
+export const NOT_LATER: Record<string, string[]> = { "llm-synthesize": ["holdout_pct"] };
+
 /** The settings that somebody chose for a job: not those that its template has
  *  anyway. The form sends all of them, 21 for a model server. */
 export function chosenFor(
