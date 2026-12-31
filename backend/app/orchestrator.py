@@ -103,7 +103,7 @@ from .connections import (
     TailscaleConnectionManager,
     backoff_delay,
 )
-from .db import Database, node_status_from_launch, utcnow
+from .db import LIVE_LAUNCH_STATUSES, Database, node_status_from_launch, utcnow
 from .disk import disk_is_full, hash_file, keep_room
 from .estimates import free_instead, is_arm
 from .lambda_api import (
@@ -253,6 +253,13 @@ RSYNC_NOT_EVERYTHING = 23       # some files could not be read or written
 # How long a machine is gone before the bell says that it ended without us. One
 # answer of a cloud can lack a machine that runs, and a restart takes a moment.
 SAY_IT_ENDED_SECONDS = 60.0
+# After that a machine that its cloud still lists was not ended by a request
+# that got no answer.
+UNHEARD_ENDING_SECONDS = 600.0
+# How long a termination that a restart cut short waits for the machine, to save
+# its files first.
+ENDING_WAITS_SECONDS = 600.0
+ENDING_LOOKS_EVERY_SECONDS = 2.0
 # How long a machine does not answer before it can be restarted from here.
 RESTART_AFTER_SECONDS = 120.0
 
@@ -819,6 +826,27 @@ def going_on(what: str):
         yield
     except (OSError, sqlite3.OperationalError, UnicodeError) as exc:
         logger.warning("could not %s: %s", what, exc)
+
+
+def answer_lost(exc: BaseException) -> bool:
+    """True when a cloud call got NO usable answer: the request may have
+    been carried out, and only the reply was lost (review finding conf4).
+
+    - ProviderUnreachable: a timeout, a transport error, a 5xx, a body that
+      could not be read. Except its subclass ProviderAuthRefused: a 401/403
+      is the cloud refusing the key, so nothing was done.
+    - ProviderCreateUnconfirmed: a create whose outcome nobody could tell.
+    - LambdaAPIError with a 5xx status, except Manifold's own placeholder
+      for an install with no Lambda key ("manifold/not-configured", 503),
+      which never sends anything.
+    Every other cloud error is an answer that refused: a 4xx, a quota."""
+    if isinstance(exc, ProviderAuthRefused):
+        return False
+    if isinstance(exc, (ProviderUnreachable, ProviderCreateUnconfirmed)):
+        return True
+    if isinstance(exc, LambdaAPIError):
+        return exc.status >= 500 and not exc.code.startswith("manifold/")
+    return False
 
 
 def found_no_gpu(launch: dict) -> bool:
@@ -1389,6 +1417,10 @@ class Orchestrator:
         self._turned_off: dict = {}
         self._going_down: set[str] = set()
         self._ended_elsewhere: dict[str, tuple[dict, float, dict | None]] = {}
+        # Manifold stops: a termination that is cancelled now goes on at the
+        # next start. And those that the last stop left (Phase 581).
+        self.closing = False
+        self._left_endings: dict[str, asyncio.Task] = {}
         # TOFU host-key pins live next to the database (both are local state).
         self.host_keys = HostKeyStore(
             str(Path(settings.db_path).with_name("host_keys.json"))
@@ -4775,6 +4807,35 @@ class Orchestrator:
                     f"{instance_id}: launched by {owner}, terminated by "
                     f"{caller} with confirm_owner")
 
+        # Written down until it is over, so that it is not forgotten when
+        # Manifold ends meanwhile (Phase 581).
+        ending = None
+        with going_on("write down that a machine is being ended"):
+            ending = self.db.begin_ending(
+                instance_id, asked_by=caller, force=force, save_here=save_here,
+                lose_home_files=lose_home_files, reason=reason)
+        cut_short = unheard = False
+        try:
+            return await self._save_and_end(
+                instance_id, force=force, caller=caller, save_here=save_here,
+                lose_home_files=lose_home_files, reason=reason)
+        except asyncio.CancelledError:
+            cut_short = self.closing
+            raise
+        except Exception as exc:
+            unheard = answer_lost(exc)
+            raise
+        finally:
+            with going_on("write down that ending a machine is over"):
+                if unheard:
+                    self.db.ending_unheard(instance_id)
+                elif ending and not cut_short:
+                    self.db.forget_ending(ending)
+
+    async def _save_and_end(self, instance_id: str, *, force: bool, caller: str | None,
+                            lose_home_files: bool | None, save_here: bool,
+                            reason: str) -> dict:
+        """What terminate() does once it is allowed to."""
         if save_here and not force:
             self._save_here.add(instance_id)
         report = home = None
@@ -4900,6 +4961,8 @@ class Orchestrator:
         provider_name = (launch['provider'] if launch
                          else self.clouds.cloud_of(instance_id) or 'lambda')
         self._ending.add(instance_id)
+        with going_on("write down that a cloud is told to end a machine"):
+            self.db.ending_sent(instance_id)
         try:
             await self.providers.get_provider(provider_name).terminate_instance(instance_id)
             self.clouds.changed(provider_name, ended=instance_id)
@@ -6040,6 +6103,7 @@ class Orchestrator:
           burning money behind a row that reads as over. Repairing it makes
           cost right from that moment on.
         """
+        told = {row["instance_id"]: row for row in self.db.endings() if row["sent_at"]}
         for launch in self.db.list_launches():
             instance_id = launch.get("lambda_instance_id")
             if not instance_id:
@@ -6060,8 +6124,16 @@ class Orchestrator:
             instance = live.get(instance_id)
             if instance is not None:
                 self._not_listed_since.pop(instance_id, None)
+                sent = told.get(instance_id)
+                if (sent and not sent["asked_by"] and
+                        (_interval_seconds(sent["sent_at"], utcnow()) or 0)
+                        > UNHEARD_ENDING_SECONDS):
+                    self.db.forget_endings(instance_id)     # it never got there
 
-            if status == "active" and instance is None:
+            if (instance is None and instance_id in told
+                    and status in LIVE_LAUNCH_STATUSES):
+                self._write_down_our_ending(launch, told[instance_id])
+            elif status == "active" and instance is None:
                 # OBSERVED: it was running for us, and its own provider now
                 # does not list it. terminated_at is legitimate here;
                 # resolved_at is stamped alongside it so the cost model can
@@ -6218,6 +6290,23 @@ class Orchestrator:
         return not (getattr(cloud, "instance_id_is_name", False)
                     and (launch.get("terminated_at")
                          or launch.get("resolved_at")))
+
+    def _write_down_our_ending(self, launch: dict, row: dict) -> None:
+        """Its cloud was told to end this machine and lists it no more; only
+        the answer was never heard, because Manifold ended or the network did.
+        The log and the bell said "Manifold did not end it" (Phase 581)."""
+        instance_id = launch["lambda_instance_id"]
+        self.db.update_launch(launch["id"], status="terminated",
+                              terminated_at=row["sent_at"], resolved_at=utcnow())
+        self._worklog_instance(launch, instance_id, row["choices"]["reason"] or
+                               f"requested by {row['asked_by'] or 'backend'}")
+        self.db.delete_endpoints_for_instance(instance_id)
+        self.db.forget_scratch_caches(instance_id)
+        self.db.record_audit(
+            row["asked_by"] or "backend", "instance_terminated",
+            f"{instance_id}; told its cloud at {row['sent_at']}, whose answer never "
+            f"arrived; it is not listed any more")
+        self.db.forget_endings(instance_id)
 
     def _settle_unconfirmed_create(self, launch: dict, live: dict,
                                    gone: dict | None = None) -> None:
@@ -6421,8 +6510,107 @@ class Orchestrator:
         self.db.record_audit("backend", "unconfirmed_create_resolved",
                              f"launch {launch['id']}: {detail}")
 
+    # -- terminations that a stop cut short (Phase 581) --------------------------------
+
+    def being_ended(self) -> set[str]:
+        """The machines that somebody asked to end, and that is not over."""
+        return {row["instance_id"] for row in self.db.endings() if row["asked_by"]}
+
+    def finish_endings(self) -> None:
+        """At a start: go on with what was asked of the last backend. The
+        machine costs money, and whoever asked believes that it is gone."""
+        newest: dict[str, dict] = {}
+        for row in self.db.endings():
+            if row["instance_id"] in newest:        # asked twice, ended once
+                self.db.forget_ending(newest[row["instance_id"]]["id"])
+            newest[row["instance_id"]] = row
+        for instance_id, row in newest.items():
+            if instance_id not in self._left_endings:
+                self._left_endings[instance_id] = asyncio.create_task(
+                    self._finish_ending(row))
+
+    async def _finish_ending(self, row: dict) -> None:
+        instance_id = row["instance_id"]
+        try:
+            if await self._can_go_on(row):
+                await self._end_after_all(row)
+        except asyncio.CancelledError:
+            raise                       # stopped again: the row stays
+        except Exception:   # noqa: BLE001 - it says so in the log and stays as it is
+            logger.exception("could not go on ending %s", instance_id)
+        with going_on("forget a termination that is over"):
+            self.db.forget_ending(row["id"])
+
+    async def _can_go_on(self, row: dict) -> bool:
+        """Wait for the connection: without it nobody can save the files, and
+        terminate() would go ahead all the same."""
+        instance_id, waited = row["instance_id"], 0.0
+        while True:
+            if self._has_ended(instance_id, self.db.find_launch_by_instance(instance_id)):
+                return False            # the sweep has written it down
+            listed = instance_id in (self._live_ids or ())
+            if not row["asked_by"]:
+                if listed or waited >= ENDING_WAITS_SECONDS:
+                    return False        # the backend's own: it decides again
+            elif (self.connection_state(instance_id) == ConnectionState.CONNECTED
+                    or row["choices"]["force"] and listed):
+                return True
+            elif waited >= ENDING_WAITS_SECONDS:
+                launch = self.db.find_launch_by_instance(instance_id)
+                if listed or not self._may_conclude(launch, self._listed_providers or set()):
+                    self._say_it_still_runs(instance_id, "it has no connection to it, so it "
+                                                         "cannot save its files first")
+                return False
+            await asyncio.sleep(ENDING_LOOKS_EVERY_SECONDS)
+            waited += ENDING_LOOKS_EVERY_SECONDS
+
+    async def _end_after_all(self, row: dict) -> None:
+        instance_id, choices = row["instance_id"], row["choices"]
+        name = self.db.machine_name(instance_id)
+        launch = self.db.find_launch_by_instance(instance_id) or {}
+        self.db.note("backend", "termination_goes_on",
+                     f"{instance_id}: asked for by {row['asked_by']} at {row['asked_at']}, and "
+                     f"cut short when Manifold ended")
+        try:
+            result = await self.terminate(
+                instance_id, force=choices["force"], caller=row["asked_by"],
+                confirm_owner=launch.get("created_by") or "",
+                lose_home_files=choices["lose_home_files"],
+                save_here=choices["save_here"], reason=choices["reason"])
+        except HomeFilesAtRisk as exc:
+            self._say_it_still_runs(instance_id, f"{describe_home(exc.home)}, would be "
+                                                 f"deleted with it")
+        except TerminationBlocked:
+            pass            # the bell says which files, or that it is turned off
+        except Exception as exc:   # noqa: BLE001 - whatever it is, the machine costs money
+            self._say_it_still_runs(instance_id, str(exc) or type(exc).__name__)
+        else:
+            report = result["rescue"]
+            if self.notifier is not None:
+                self.notifier.notify(
+                    "ran_unwatched", f"{name} is ended now",
+                    f"Manifold was closed before it was done with that, so it went on at "
+                    f"this start: "
+                    f"{'nothing was saved, as asked' if report is None else summarize(report)}.",
+                    ref=instance_id)
+
+    def _say_it_still_runs(self, instance_id: str, why: str) -> None:
+        if self.notifier is None:
+            return
+        rate = (self.db.find_launch_by_instance(instance_id) or {}).get("hourly_rate_cents")
+        runs = "still runs" if instance_id in (self._live_ids or ()) else "may still run"
+        self.notifier.notify(
+            "ran_unwatched", f"{self.db.machine_name(instance_id)} {runs}",
+            f"Manifold was closed while this machine was being ended, and could not go on "
+            f"with that: {why}.{f' It costs ${rate / 100:.2f} an hour.' if rate else ''} End it again on "
+            f"the Machines page.", ref=instance_id)
+
     async def shutdown(self) -> None:
         """Close background tasks and connections (instances keep running)."""
+        self.closing = True
+        for task in self._left_endings.values():
+            task.cancel()
+        await asyncio.gather(*self._left_endings.values(), return_exceptions=True)
         if self._ends:      # the cloud is being told already: a few seconds
             await asyncio.wait(self._ends.values(), timeout=10)
         saving = [*self._rescues.values(), *self._ends.values()]

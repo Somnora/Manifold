@@ -69,7 +69,9 @@ client:
   at a rate you set, and is called one.
 - **Termination saves before it destroys.** Shutting down first rescues
   ephemeral files per your data-safety policy, and refuses if something
-  could not be saved. There is exactly one explicit "burn it" override.
+  could not be saved. There is exactly one explicit "burn it" override. When
+  Manifold is closed before that is done, it says that the machine is not ended
+  yet, and goes on with it when you open it again.
 - **Nothing listens on the network.** A GPU machine exposes sshd and
   nothing else (in Tailscale mode, also tailscaled's own port). A node of a
   multi-node cluster also admits its private mesh's UDP port, behind a host

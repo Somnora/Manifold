@@ -5068,7 +5068,8 @@ class Dispatcher:
         """Manifold stops. Its machines do not, and until it is opened again
         nothing ends them, idle or past their limit (Phase 260)."""
         try:
-            machines = self._what_runs()
+            ends = self.orchestrator.being_ended()      # say_what_is_not_ended's
+            machines = [m for m in self._what_runs() if m[0] not in ends]
             if not machines:
                 return
             many = len(machines) > 1
@@ -5084,6 +5085,28 @@ class Dispatcher:
                 self.notifier.notify("ran_unwatched", title, said)
         except Exception:   # noqa: BLE001 - never in the way of a stop
             logger.exception("could not say which machines run on")
+
+    def say_what_is_not_ended(self, *, ping: bool) -> None:
+        """The stop has waited for these terminations, and not for ever: saving
+        many files takes longer. The next start goes on with them (Phase 581)."""
+        try:
+            ends = self.orchestrator.being_ended()
+            machines = [m for m in self._what_runs() if m[0] in ends]
+            if not machines:
+                return
+            many = len(machines) > 1
+            title = (f"{len(machines)} machines are not ended yet" if many
+                     else f"{machines[0][1]} is not ended yet")
+            dollars = self._in_dollars(machines, 1)
+            cost = (f" Until then {'they cost' if many else 'it costs'} {dollars} an hour."
+                    if dollars else "")
+            said = (f"Manifold was closed before it was done with that, and goes on when you "
+                    f"open it again.{cost}")
+            logger.warning("%s. %s", title, said)
+            if ping and self.notifier is not None:
+                self.notifier.notify("ran_unwatched", title, said)
+        except Exception:   # noqa: BLE001 - never in the way of a stop
+            logger.exception("could not say which machines are not ended")
 
     def _tell_what_nobody_watched(self) -> None:
         """Nobody ends an idle machine while this computer sleeps or Manifold

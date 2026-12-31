@@ -1764,8 +1764,13 @@ def create_app(
                 logger.info("closed %d model comparison(s) left running by the "
                             "previous backend", len(stopped))
 
+        # Phase 581: a machine that somebody asked to end while the previous
+        # backend went away.
+        async def finish_endings():
+            orchestrator.finish_endings()
+
         left_open = [resume_launches, close_autopilot_runs, pause_sessions,
-                     close_comparisons]
+                     close_comparisons, finish_endings]
 
         async def close_what_was_left() -> bool:
             """In this order, before any request. False: this computer's disk
@@ -1810,6 +1815,7 @@ def create_app(
         # and watches `stop_begun`; when a stop hangs, it ends the process
         # and writes this row itself.
         app.state.stop_begun = True
+        orchestrator.closing = True
         db.note("backend", "backend_stopped",
                 getattr(app.state, "stop_reason", "lifespan shutdown"))
         # Only when a person closed it: `uvicorn --reload` stops at every save.
@@ -1852,6 +1858,7 @@ def create_app(
         await app.state.demo.stop()
         await app.state.google_login.stop()
         await brains.aclose()
+        dispatcher.say_what_is_not_ended(ping=hasattr(app.state, "stop_reason"))
         await orchestrator.shutdown()
         await lambda_client.close()
         db.close()

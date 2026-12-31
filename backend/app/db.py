@@ -556,6 +556,18 @@ CREATE TABLE IF NOT EXISTS saved_copies (
     measured_at     TEXT NOT NULL
 );
 
+-- Terminations that are under way (Phase 581). A row goes when its termination
+-- is over, so one that stands there at a start was cut short by the end of the
+-- last backend.
+CREATE TABLE IF NOT EXISTS endings (
+    id              TEXT PRIMARY KEY,
+    instance_id     TEXT NOT NULL,
+    asked_at        TEXT NOT NULL,
+    asked_by        TEXT,               -- NULL: the backend itself, which asks again when it still wants to
+    choices         TEXT NOT NULL,      -- force, lose_home_files, save_here, reason, as JSON
+    sent_at         TEXT                -- when its cloud was told; the answer may never have come
+);
+
 CREATE TABLE IF NOT EXISTS watches (
     id              TEXT PRIMARY KEY,
     created_at      TEXT NOT NULL,
@@ -3983,6 +3995,37 @@ class Database:
             "SELECT * FROM watches WHERE id = ?", (watch_id,)
         ).fetchone()
         return self._watch_row(row) if row else None
+
+    # -- terminations under way (Phase 581) -----------------------------------------
+
+    def begin_ending(self, instance_id: str, *, asked_by: str | None, **choices) -> str:
+        ending_id = uuid.uuid4().hex[:12]
+        self._execute(
+            "INSERT INTO endings (id, instance_id, asked_at, asked_by, choices) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (ending_id, instance_id, utcnow(), asked_by, json.dumps(choices)))
+        return ending_id
+
+    def endings(self) -> list[dict]:
+        """The oldest first."""
+        rows = self._execute("SELECT * FROM endings ORDER BY asked_at, rowid").fetchall()
+        return [{**dict(r), "choices": json.loads(r["choices"])} for r in rows]
+
+    def ending_sent(self, instance_id: str) -> None:
+        self._execute("UPDATE endings SET sent_at = ? WHERE instance_id = ?",
+                      (utcnow(), instance_id))
+
+    def ending_unheard(self, instance_id: str) -> None:
+        """Its cloud was told and did not answer: whoever asked knows that,
+        and asks again. Only "was that us?" stays open."""
+        self._execute("UPDATE endings SET asked_by = NULL WHERE instance_id = ?",
+                      (instance_id,))
+
+    def forget_ending(self, ending_id: str) -> None:
+        self._execute("DELETE FROM endings WHERE id = ?", (ending_id,))
+
+    def forget_endings(self, instance_id: str) -> None:
+        self._execute("DELETE FROM endings WHERE instance_id = ?", (instance_id,))
 
     def list_watches(self) -> list[dict]:
         rows = self._execute(

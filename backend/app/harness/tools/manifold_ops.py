@@ -70,14 +70,8 @@ from app.job_files import folder_place, place
 from app.lambda_api import LambdaAPIError
 from app.model_compiler import parser_advice
 from app.orchestrator import (HomeFilesAtRisk, LaunchRejected, TerminationBlocked,
-                              TerminationRefused, TurnedOff)
-from app.providers.base import (
-    ProviderAuthRefused,
-    ProviderCreateUnconfirmed,
-    ProviderError,
-    ProviderUnreachable,
-    price_note,
-)
+                              TerminationRefused, TurnedOff, answer_lost)
+from app.providers.base import ProviderError, price_note
 from app.run_capsules import manual_job_snapshot
 from app.serving import port_collisions
 
@@ -847,7 +841,7 @@ HANDLERS: dict[str, Handler] = {
 SHIELDED_OPS = frozenset(OPS) - READ_OPS
 
 # Refusals: a guard said no, or the cloud answered with an error. Mostly
-# raised before the op did anything; _answer_lost() picks out the cloud
+# raised before the op did anything; answer_lost() picks out the cloud
 # errors that are NOT an answer (a timeout, a 5xx), after which a write may
 # have happened.
 REFUSALS = (LaunchRejected, TerminationBlocked, TerminationRefused, ToolProblem,
@@ -921,37 +915,16 @@ def _start_as_principal(principal: str | None,
     return asyncio.create_task(bound())
 
 
-def _answer_lost(exc: BaseException) -> bool:
-    """True when a cloud call got NO usable answer: the request may have
-    been carried out, and only the reply was lost (review finding conf4).
-
-    - ProviderUnreachable: a timeout, a transport error, a 5xx, a body that
-      could not be read. Except its subclass ProviderAuthRefused: a 401/403
-      is the cloud refusing the key, so nothing was done.
-    - ProviderCreateUnconfirmed: a create whose outcome nobody could tell.
-    - LambdaAPIError with a 5xx status, except Manifold's own placeholder
-      for an install with no Lambda key ("manifold/not-configured", 503),
-      which never sends anything.
-    Every other cloud error is an answer that refused: a 4xx, a quota."""
-    if isinstance(exc, ProviderAuthRefused):
-        return False
-    if isinstance(exc, (ProviderUnreachable, ProviderCreateUnconfirmed)):
-        return True
-    if isinstance(exc, LambdaAPIError):
-        return exc.status >= 500 and not exc.code.startswith("manifold/")
-    return False
-
-
 def _ok_for(op: str, exc: BaseException) -> bool | None:
     """`ok` for an op that raised. False when it provably did nothing: a
     refusal, or any failure of a read op. None (unknown) when an op that
     spends or changes something may have taken effect anyway: it broke in
     an unexpected way (a timeout, a dropped connection, a bug), or its
-    cloud write got no answer (_answer_lost). Never False for "could not
+    cloud write got no answer (answer_lost). Never False for "could not
     determine" (CLAUDE.md)."""
     if op in READ_OPS:
         return False
-    if op in CLOUD_WRITE_OPS and _answer_lost(exc):
+    if op in CLOUD_WRITE_OPS and answer_lost(exc):
         return None
     if isinstance(exc, REFUSALS):
         return False

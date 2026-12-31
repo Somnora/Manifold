@@ -26626,3 +26626,25 @@ that one off would not hear this.
 **Why:** Tried with a real backend that was killed after 11 of 1,500 files were back: the
 next one said so to the model and nowhere else. The folder is the person's, and other
 programs build from it.
+
+## 2026-12-30 - Phase 581: a termination that Manifold's end cut short goes on
+
+**Decided:** A termination is written down (table `endings`) before its files are saved, and
+the row goes when it is over, refused or stopped by whoever asked. A row that is there at a
+start was cut short. Manifold waits up to ten minutes for the connection to that machine,
+because without one nobody can save its files, and then ends it with the answers that were
+given the first time. The bell says that it is ended, or that it still runs and why. A quit
+says which machines are not ended yet. The row also holds when the cloud was told: a machine
+that is gone after that counts as ended by us, also when the answer never arrived.
+
+**Alternatives:** Waiting longer with the quit: a crash or a power cut does not wait, and the
+system ends an app that does not close. Only a message at the next start: the person has
+decided already, and the machine costs money until they decide again. Ending it at once at
+the start: its files were half saved. Asking again by itself when a cloud gives no answer
+while Manifold runs: whoever asked is told that, and can. Going on with the terminations of
+the idle check and of jobs: both look again anyway, and what was true then may not be now.
+
+**Why:** Tried with a real backend that was closed while a machine's files were being saved.
+A quit waits a minute for that. After it the machine ran on, and at the next start nothing
+knew that somebody had wanted it gone. A kill after the cloud had carried it out was told as
+"Manifold did not end it. Somebody did on the cloud's own page or with its key".
