@@ -128,6 +128,24 @@ ok(text.includes("Nothing else is known to be running."), "the empty list says w
 ok(!text.includes(NOTHING), `"${NOTHING}" is not said`);
 ok((await chip.innerText()).trim() === "$0.00/hr + ?", "the header does not claim $0");
 await shot("silent-nothing-known");
+// It is the default cloud, and another one is set up (Phase 574).
+const elsewhere = page.getByRole("link", { name: "Choose another default cloud" });
+ok((await elsewhere.count()) === 0, "a silent cloud that is not the default one is only named");
+const prefs = await (await fetch(`${BASE}/preferences`)).json();
+prefs.preferences.providers.default_provider = "gcp";
+await page.route(`${BASE}/preferences`, (route) => route.fulfill({ json: prefs }));
+await open();
+await elsewhere.waitFor({ timeout: 30000 });
+await elsewhere.click();
+const choice = page.locator("#default-cloud");
+await choice.getByText("Until Google Cloud answers").waitFor({ timeout: 30000 });
+const offered = await choice.innerText();
+ok(/Google Cloud\s+does not answer now/.test(offered) && !/Lambda AI\s+does not/.test(offered),
+   "where another one is chosen, the one that does not answer is marked");
+await shot("silent-default");
+await page.unroute(`${BASE}/preferences`);
+await open();
+await notes.first().waitFor({ timeout: 30000 });
 const seenOn = (what) => notes.first().getByText(what).waitFor({ timeout: 30000 })
   .then(() => true, () => false);
 await notes.first().getByRole("button", { name: "Sign in to Google" }).click();

@@ -26507,3 +26507,17 @@ who did name the cloud: they asked about that one.
 **Why:** The owner's default cloud is Google and the login on that computer has expired,
 while all machines are at Lambda. An agent that names no cloud read "Your Google login on
 this computer has expired" and had no way to know that there is another cloud.
+
+## 2026-12-30 - Phase 574: the pages say when the default cloud cannot be used
+
+**Decided:** The note about a cloud that does not answer says, when it is the default cloud
+and another one is set up, that launches which name no cloud are refused, and links to the
+choice. Settings, Default cloud marks a cloud that does not answer now, with its reason; it
+said "set up" there, which means only that there is a login or a key.
+
+**Alternatives:** Proposing a certain cloud: which one is the owner's choice, and the page
+does not know what for. A bell: the note stands on the first page as long as it is true.
+
+**Why:** On the owner's computer the default became Google in August, for one trial. The
+72 other launches are Lambda's, the Google login has expired since, and only agents ran
+into it. Phases 571 and 573 tell the agents; this tells the person who can change it.

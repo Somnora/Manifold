@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { api, ApiError, type Preferences } from "@/lib/api";
+import { WithLinks } from "@/components/WithLinks";
 import { cloudName } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 
@@ -29,6 +30,14 @@ export function DefaultProviderPanel({
   const [changed, setChanged] = useState<Preferences | null>(null);
   const prefs = changed ?? data?.preferences;
   const providers = data?.registered_providers ?? [];
+  // Set up is not the same as usable: a login expires.
+  const { data: fleet } = usePolling(() => api.fleet(), 15000);
+  const silent = (name: string) =>
+    fleet?.clouds_not_answering.find((cloud) => cloud.provider === name);
+  // The card is there once the choice is loaded, after the browser looked for it.
+  const here = useCallback((card: HTMLElement | null) => {
+    if (window.location.hash === "#default-cloud") card?.scrollIntoView();
+  }, []);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
@@ -64,8 +73,15 @@ export function DefaultProviderPanel({
     );
   }
 
+  const usual = prefs.providers.default_provider;
+  const problem = configured(usual) !== false && silent(usual)?.problem;
+
   return (
-    <section className="rounded-lg border border-zinc-200 bg-white p-4">
+    <section
+      id="default-cloud"
+      ref={here}
+      className="scroll-mt-20 rounded-lg border border-zinc-200 bg-white p-4"
+    >
       <div className="flex items-baseline justify-between">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
           Default cloud
@@ -91,7 +107,7 @@ export function DefaultProviderPanel({
               <input
                 type="radio"
                 name="default-provider"
-                checked={prefs.providers.default_provider === name}
+                checked={usual === name}
                 onChange={() => void choose(name)}
                 className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-teal-400"
               />
@@ -107,10 +123,14 @@ export function DefaultProviderPanel({
                       : "needs its API key, on this page"}
                   </span>
                 )}
-                {ready === true && (
-                  <span className="ml-1.5 text-xs text-zinc-400">
-                    set up
-                  </span>
+                {ready !== false && silent(name) ? (
+                  <span className="ml-1.5 text-xs text-amber-700">does not answer now</span>
+                ) : (
+                  ready === true && (
+                    <span className="ml-1.5 text-xs text-zinc-400">
+                      set up
+                    </span>
+                  )
                 )}
               </span>
             </label>
@@ -118,7 +138,14 @@ export function DefaultProviderPanel({
         })}
       </div>
 
-      {configured(prefs.providers.default_provider) === false && (
+      {problem && (
+        <p className="mt-3 rounded border border-amber-300/40 bg-amber-50 px-2 py-1 text-[11px] text-amber-700">
+          Until {cloudName(usual)} answers, a launch that names no cloud is
+          refused. If you use another cloud now, choose it here.{" "}
+          <WithLinks text={problem} />
+        </p>
+      )}
+      {configured(usual) === false && (
         <p className="mt-3 rounded border border-amber-300/40 bg-amber-50 px-2 py-1 text-[11px] text-amber-700">
           Until this one is set up, a launch that names no cloud is refused
           and told what is missing. A launch that names another cloud works.

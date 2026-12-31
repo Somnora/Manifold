@@ -8,14 +8,17 @@ import { ONCE, usePolling } from "@/lib/usePolling";
 // the missing key as an error on every page. null while nobody has answered: not
 // guessed.
 export function useSetUp(cloud: string): boolean | null {
+  return useCloudsSetUp()?.[cloud] ?? null;
+}
+
+export function useCloudsSetUp(): Record<string, boolean | undefined> | null {
   const { data } = usePolling(() => api.settingsStatus(), ONCE);
   if (!data) return null;
-  if (data.mock) return true;
   return {
-    lambda: data.lambda_configured,
-    gcp: data.gcp_configured,
-    shadeform: data.shadeform_configured,
-  }[cloud] ?? null;
+    lambda: data.mock || data.lambda_configured,
+    gcp: data.mock || data.gcp_configured,
+    shadeform: data.mock || data.shadeform_configured,
+  };
 }
 export const useLambda = () => useSetUp("lambda");
 export const useGoogle = () => useSetUp("gcp");
