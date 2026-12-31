@@ -427,7 +427,8 @@ STOP_TEXT = {
     "spend_limit_reached": "Paused: {error} /limit gpu <dollars> raises one of this "
                            "session; then send a message to go on.",
     "context_exhausted": "Paused: the conversation no longer fits the model's context "
-                         "window. {error} Fork it from an earlier step to go on.",
+                         "window. {error} Go on with a model that reads more (/use <model>), "
+                         "or fork it from an earlier step.",
     "access_revoked": "Paused: {error} An admin has to restore that access before it can "
                       "go on, or fork the session when the key that created it was revoked.",
 }
@@ -1115,6 +1116,8 @@ class AgentCLI:
                 params={"stream": "false", "after": 0, "wait_seconds": 0},
             )
             self.cursor = int(ev.get("next_after") or 0)
+            if model:
+                await self._use_model(model)
             if limits:
                 await self._req("PUT", f"/harness/sessions/{self.session_id}/limits",
                                 json_body=limits)
@@ -1426,6 +1429,14 @@ class AgentCLI:
                 elif line.startswith("data:"):
                     data_lines.append(line[5:].lstrip(" "))
 
+    async def _use_model(self, model: str) -> None:
+        """The session goes on with this model. No change when it has it."""
+        res = await self._req("PUT", f"/harness/sessions/{self.session_id}/model",
+                              json_body={"model": model})
+        if res["model_ref"] != res["previous_model_ref"]:
+            self.ui.line(f"This session goes on with {res['model_ref']}, "
+                         f"no longer with {res['previous_model_ref']}.")
+
     # -- REPL slash commands ---------------------------------------------------
 
     def _name_silent_clouds(self, fleet: dict) -> None:
@@ -1457,6 +1468,7 @@ class AgentCLI:
             self.ui.line(
                 "Slash commands:\n"
                 "  /model [name]         list the models that are ready, or let this one take the next turn\n"
+                "  /use <name>           go on with another model from here\n"
                 "  /gpu                  show live GPU instances, $/hr, and local runners\n"
                 "  /swarm [goal]         list the session's helpers, or start one that writes code\n"
                 "  /diff                 show files changed across session checkpoints\n"
@@ -1506,6 +1518,14 @@ class AgentCLI:
                 self.ui.line(f"  - {name}  [{status}{rate}{tps}]")
             for m in aliases:
                 self.ui.line(f"  - {m['id']}  [alias{', can use a paid API' if m.get('paid_api') else ''}]")
+            return "continue"
+
+        if cmd == "/use":
+            if not self.session_id or not arg:
+                self.ui.error("usage: /use <model>, in a session. /model lists the names."
+                              if self.session_id else "no active session")
+                return "continue"
+            await self._use_model(arg)
             return "continue"
 
         if cmd == "/gpu":
@@ -1856,7 +1876,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="manifold-agent",
         description="Interactive terminal coding agent CLI backed by Manifold's guarded harness.",
     )
-    p.add_argument("-m", "--model", help="Model id, gateway alias, or brain ref")
+    p.add_argument("-m", "--model", help="Model id, gateway alias, or brain ref. "
+                   "With --resume the session goes on with this model")
     p.add_argument(
         "--auto-gpu", action="store_true",
         help="Plan, confirm, deploy, and wait for a GPU serving --model before opening the session",

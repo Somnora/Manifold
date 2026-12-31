@@ -1045,6 +1045,8 @@ BASE_BODIES = {
     ("POST", "/harness/subagents/{subagent_id}/cancel"): {"cleanup_worktree": True},
     ("PUT", "/harness/sessions/{session_id}/limits"): {
         "token_budget": 100000, "spend_limit_usd": 2.5},
+    ("PUT", "/harness/sessions/{session_id}/model"): {
+        "model": "other-model", "context_window": 32000, "tool_mode": "auto"},
     ("PUT", "/harness/sessions/{session_id}/tier-policy"): {
         "deep_model": "cloud-70b", "auto_escalate_after_failures": 2,
         "max_escalations": 5, "require_approval": False},

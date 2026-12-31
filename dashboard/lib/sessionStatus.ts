@@ -53,7 +53,7 @@ const PAUSED: Record<string, Omit<SessionStop, "tone">> = {
   tool_call_not_run: {
     title: "Paused: it kept writing tool calls that cannot be run",
     detail: null,
-    next: "Resume lets it try again. If this happens often, use a model that is better at calling tools.",
+    next: "Resume lets it try again. If this happens often, Change model, to one that is better at calling tools.",
   },
   no_answer: {
     title: "Paused: it stopped without an answer",
@@ -73,7 +73,7 @@ const PAUSED: Record<string, Omit<SessionStop, "tone">> = {
   context_exhausted: {
     title: "Paused: the conversation no longer fits the model's context",
     detail: null,
-    next: "Fork from an earlier step to go on.",
+    next: "Change model, to one that reads more, or fork from an earlier step.",
   },
   access_revoked: {
     title: "Paused: this session may no longer use something it needs",
@@ -108,7 +108,7 @@ export function describeStop(
       tone: "red",
       title: "Failed",
       detail: session.last_error || reason || null,
-      next: "Resume tries again.",
+      next: "Resume tries again. If its model is gone, Change model.",
     };
   }
   if (session.status !== "paused") return null;

@@ -34,6 +34,7 @@ import {
 } from "@/components/GlobalApprovalBanner";
 import { formatDate, formatMoney } from "@/lib/format";
 import { NoModelYet } from "@/components/NoModelYet";
+import { ChangeModel } from "@/components/ChangeModel";
 import { StartItsModel } from "@/components/StartItsModel";
 import { useSessionModels } from "@/lib/sessionModels";
 import { useProposal } from "@/lib/useProposal";
@@ -644,7 +645,18 @@ export default function WorkbenchPage() {
                           ` · MCP: ${session.mcp_servers.join(", ")}`}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {mayChangeModel(session) && (
+                        <ChangeModel
+                          key={session.id}
+                          session={session}
+                          onChanged={(model, goOn) => {
+                            setActionMsg(`This session has ${model} now.`);
+                            if (goOn) resume();
+                            else refreshSession();
+                          }}
+                        />
+                      )}
                       <button
                         type="button"
                         onClick={sealCapsule}
@@ -1116,6 +1128,18 @@ export default function WorkbenchPage() {
         />
       )}
     </div>
+  );
+}
+
+// A session at rest. A helper keeps the model that its session chose; a fork has a
+// parent as well, and the step it began at.
+function mayChangeModel(session: HarnessSessionView): boolean {
+  const helper = !!session.parent_session_id && session.forked_from_step == null;
+  return (
+    !helper &&
+    !session.running &&
+    session.status !== "cancelled" &&
+    session.status !== "waiting_approval"
   );
 }
 

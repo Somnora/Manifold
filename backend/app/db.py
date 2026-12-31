@@ -725,6 +725,9 @@ CREATE TABLE IF NOT EXISTS harness_sessions (
     -- was created. NULL = not a docker session, or one created before this
     -- column (it uses config.yaml's harness.sandbox_image).
     sandbox_image         TEXT,
+    -- The newest step when the session got another model (Phase 584); NULL:
+    -- model_ref answered every step.
+    model_since_step      INTEGER,
     -- The repository Manifold's git works on, found once when the session
     -- was created (JSON: git_dir, common_dir, work_tree, reason). A
     -- restarted backend uses it rather than finding the repository again,
@@ -1132,6 +1135,8 @@ class Database:
         self._ensure_column("detached_commands", "reason", "TEXT")
         # Phase 129: the image a docker session was given (see the schema).
         self._ensure_column("harness_sessions", "sandbox_image", "TEXT")
+        # The newest step when the session got another model (Phase 584).
+        self._ensure_column("harness_sessions", "model_since_step", "INTEGER")
         # Phase 134: a helper's copy, as it was last merged, and the work a
         # deleted copy still held.
         self._ensure_column("harness_subagents", "integrated_commit", "TEXT")
@@ -4391,7 +4396,8 @@ class Database:
     # so a read row can be written back.
     HARNESS_SESSION_FIELDS = (
         "id", "title", "created_by", "workspace_kind", "workspace_root",
-        "instance_id", "sandbox", "sandbox_image", "git_pin", "model_ref", "status",
+        "instance_id", "sandbox", "sandbox_image", "git_pin", "model_ref",
+        "model_since_step", "status",
         "status_reason", "system_prompt", "tools_json", "system_prompt_hash", "tool_mode",
         "tool_mode_reason", "context_window", "context_window_source",
         "max_output_tokens", "temperature", "gated_classes", "mcp_servers",
@@ -4411,7 +4417,7 @@ class Database:
     # into tools_json), and status / status_reason / run_seq, which only the
     # compare-and-set methods below write, so no caller can step around them.
     HARNESS_SESSION_UPDATABLE = (
-        "title", "system_prompt", "tools_json", "system_prompt_hash",
+        "title", "model_ref", "model_since_step", "system_prompt", "tools_json", "system_prompt_hash",
         "tool_mode", "tool_mode_reason", "context_window",
         "context_window_source", "max_output_tokens", "temperature",
         "token_budget", "tokens_used", "tokens_estimated", "spend_limit_usd",

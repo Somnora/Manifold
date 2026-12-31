@@ -463,6 +463,11 @@ def tool_protocol(tools: list[dict]) -> str:
     return render_fallback_tools(tools) + "\n\n" + FALLBACK_PROTOCOL
 
 
+def with_tool_protocol(system_prompt: str, tools: list[dict]) -> str:
+    """A session's prompt as build_system_prompt writes it in fallback mode."""
+    return system_prompt + "\n\n" + tool_protocol(tools)
+
+
 def without_tool_protocol(system_prompt: str, tools: list[dict]) -> str | None:
     """A fallback session's prompt as a server with tool calling of its own would
     have got it. None when the part to take out is not in it word for word: an

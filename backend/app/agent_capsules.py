@@ -469,6 +469,11 @@ def seal_session_capsule(
         ),
     }
 
+    if session.get("model_since_step") is not None:
+        # It got the model after this step (Phase 584). Each reply says which
+        # one wrote it, under meta.model.
+        serving_recipe["model_since_step"] = session["model_since_step"]
+
     est_cost = cost_usd
     if est_cost is None and spend_fn is not None:
         try:
@@ -549,6 +554,7 @@ def export_capsule_markdown(capsule: dict[str, Any]) -> str:
     def _fmt(v: Any) -> str:
         return "not known" if v is None else str(v)
 
+    since = (verified.get("serving_recipe") or {}).get("model_since_step")
     lines = [
         f"# Record of an agent session `{verified['id']}`",
         "",
@@ -557,7 +563,9 @@ def export_capsule_markdown(capsule: dict[str, Any]) -> str:
         f"- **Version of its format:** `{verified['schema_version']}`",
         f"- **Created at:** `{verified['created_at']}` (by `{verified.get('created_by') or 'unknown'}`)",
         f"- **Session:** `{verified['session_id']}`",
-        f"- **Model:** `{verified['model_ref']}` (it answered as: {_known(verified.get('resolved_model'))})",
+        f"- **Model:** `{verified['model_ref']}` (it answered as: {_known(verified.get('resolved_model'))})"
+        + (f", since step {since}. Each step below says which model wrote it."
+           if since is not None else ""),
         f"- **Folder:** `{verified.get('workspace_kind')}` (git commit: {_known(verified.get('workspace_git_commit'))})",
         f"- **Check at the end:** **{ver_label}**"
         + (f" (`{verified['verification_command']}`)" if verified.get("verification_command") else "")
@@ -592,7 +600,8 @@ def export_capsule_markdown(capsule: dict[str, Any]) -> str:
         if role == "tool":
             lines.append(f"### Step {step}: tool `{t.get('tool_name')}`")
         else:
-            lines.append(f"### Step {step}: {role}")
+            wrote = (t.get("meta") or {}).get("model") if since is not None else None
+            lines.append(f"### Step {step}: {role}" + (f", by {wrote}" if wrote else ""))
         if t.get("content"):
             text = str(t["content"])
             shown = text[:STEP_CHARS]

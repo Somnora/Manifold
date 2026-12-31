@@ -26694,3 +26694,33 @@ agent session on such a model could ever go on, also when the same model was sta
 because it had another name then, and a session cannot change its model. After a kill the server
 lived on, no page showed it, and starting the model again loaded it a second time. Windows has
 no `ps`, so there a server that outlived a crash is left alone.
+
+## 2026-12-31 - Phase 584: a session is not bound to the model it began with
+
+A session's model was fixed when it was made, also for its forks. Once the machine that served the model
+was ended, or the conversation no longer fit what the model reads, nothing could be done with that
+conversation any more, and Resume failed for good. `manifold-agent --resume <session> --model <model>`
+took the model and said nothing about not using it, also after `--auto-gpu` had paid for a machine for it.
+
+**Decided:** `PUT /harness/sessions/{id}/model`, **Change model** in the Workbench, `/use` in the terminal,
+`harness_set_model` for agents. Only while nothing runs in the session, and only to a model that can
+answer now; otherwise the session stays as it was. The window and the way to call tools are asked anew.
+The system prompt keeps its words, and only the part about calls written as text is added or taken out.
+What the old server counted is forgotten (`prefix_epoch` goes up), so the new window is held against an
+estimate. `model_since_step` says after which step the model changed: a new server may still refuse tools
+at its first answer, although replies of another model stand before it, and the session's record says who
+wrote what. Mistral 7B, Nemo and Small of 2024 refuse ids of tool calls that are not nine letters and
+digits, and other models write longer ones: they are rewritten after such a refusal, for every client of
+the gateway.
+
+**Alternatives:**
+- A fork with another model: the conversation would be there twice, and somebody whose model is gone does
+  not look for a fork. A fork can still be made first, to keep the one with the old model.
+- Changing it while the session runs: a reply that is being written would end somewhere in the middle, and
+  the deeper model for one turn already covers that wish.
+- Taking another model by itself when the own one is gone: it may be a paid one, or one too weak for the
+  work. That is a person's decision, or the agent's that runs the session.
+- Letting a helper change: its session chose the model for the role, and can start another helper.
+- Rewriting the ids for every model: it would change the prefix that servers have cached, for nothing.
+
+**Why:** the conversation is what the work was put into; the model is what can be replaced.

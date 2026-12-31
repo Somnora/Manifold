@@ -249,6 +249,41 @@ await away.waitFor({ state: "detached", timeout: 10000 });
 ok(started?.model === NAME && started.ctx_size === 16384 && resumed === 1,
    `the model is started and the session goes on (${started?.model}, ${resumed})`);
 
+// 10. Any other model that is gone, on a machine that was ended (Phase 584): the session
+// was bound to it, so its conversation was lost for work.
+brains = [{ ref: REF, kind: "local", label: NAME, model: NAME, detail: "", ready: true }];
+const wanted = [];
+await page.route(/\/harness\/sessions\/b\/(model|resume)$/, (route) => {
+  const what = route.request().url().split("/").at(-1);
+  wanted.push([what, route.request().postDataJSON()?.model]);
+  if (what === "resume") return route.fulfill({ json: {} });
+  if (wanted.length === 1)
+    return route.fulfill({ status: 409, json: { detail: `model "${wanted[0][1]}" is not available: no route` } });
+  const before = views.b.model_ref;
+  views.b.model_ref = wanted.at(-1)[1];
+  return route.fulfill({ json: { model_ref: views.b.model_ref, previous_model_ref: before } });
+});
+Object.assign(views.b, { status: "failed", last_error: "no model named org/large", model_ref: "org/large" });
+Object.assign(views.a, { parent_session_id: "b", forked_from_step: null });
+const change = page.getByRole("button", { name: "Change model", exact: true });
+await page.goto(`${BASE}/workbench?session=a`, { waitUntil: "domcontentloaded" });
+await talk("Alpha").waitFor({ timeout: 30000 });
+ok(await change.count() === 0, "a helper keeps the model that its session chose");
+await choose("Beta");
+await change.click();
+const other = page.getByRole("dialog");
+ok((await other.innerText()).includes("It has org/large now."), "it says which model the session has");
+await other.getByRole("button", { name: NAME }).click();
+ok(await other.getByLabel(/^Model/).inputValue() === REF, "what runs now can be chosen");
+await other.getByRole("button", { name: "Use it and go on" }).click();
+await other.getByText("is not available: no route").waitFor({ timeout: 10000 });
+ok(await other.getByLabel(/^Model/).inputValue() === REF, "a refusal is said, and the choice stays");
+await other.getByRole("button", { name: "Use it and go on" }).click();
+await other.waitFor({ state: "detached", timeout: 10000 });
+await sleep(500);
+ok(JSON.stringify(wanted) === JSON.stringify([["model", REF], ["model", REF], ["resume", undefined]]),
+   `the session has it, and goes on (${wanted.map(([what]) => what)})`);
+
 await browser.close();
 console.log(fail.length ? `\n${fail.length} FAILED` : "\nall passed");
 process.exit(fail.length ? 1 : 0);

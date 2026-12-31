@@ -112,7 +112,7 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "harness": (
         "harness_start_session", "harness_list_sessions",
         "harness_get_session", "harness_send_message", "harness_wait_events",
-        "harness_interrupt", "harness_resume", "harness_fork",
+        "harness_interrupt", "harness_resume", "harness_set_model", "harness_fork",
         "harness_rollback", "harness_list_mcp_servers",
         "spawn_harness_subagent", "get_harness_swarm",
         "integrate_subagent_diff", "cancel_harness_subagent",
@@ -3884,7 +3884,7 @@ HARNESS_NEXT_STEP = {
     "tool_call_not_run": (
         "The model kept writing tool calls in a form that cannot be run (last_error in "
         "harness_get_session). harness_resume lets it try again; a model that is better "
-        "at calling tools does more."),
+        "at calling tools (harness_set_model) does more."),
     "no_answer": (
         "Its replies held no finished answer and no tool call. harness_resume lets it try "
         "again; if they ended at the output limit (last_error in harness_get_session), a "
@@ -3897,8 +3897,8 @@ HARNESS_NEXT_STEP = {
     "context_exhausted": (
         "What must be kept no longer fits the context window (last_error in "
         "harness_get_session has both numbers). harness_resume tries again "
-        "and pauses again if it still does not fit; harness_fork from an earlier step is "
-        "the way on."),
+        "and pauses again if it still does not fit; the way on is a model that reads more "
+        "(harness_set_model), or harness_fork from an earlier step."),
     "access_revoked": (
         "The session's folder is no longer allowed, or the current config no longer "
         "allows its sandbox or one of its MCP servers (last_error in harness_get_session "
@@ -3910,7 +3910,8 @@ HARNESS_NEXT_STEP = {
         "session. harness_rollback is refused (409) only when the folder or sandbox was "
         "revoked: a revoked MCP server does not block it. Tell the user."),
     "failed": (
-        "last_error in harness_get_session says why. harness_resume tries again."),
+        "last_error in harness_get_session says why. harness_resume tries again. When its "
+        "model is gone, give it another one first: harness_set_model."),
     "cancelled": "Ended for good.",
 }
 
@@ -4107,7 +4108,7 @@ async def harness_wait_events(session_id: str, after: int = 0,
     asking), command_allow_granted, command_allow_revoked,
     checkpoint_created, compaction, rollback, error, steer_queued (a message
     was queued; deferred=true: its run waits for a rollback), steer_consumed
-    (the model read it), access_revoked, model_retry, machine_waiting, tool_mode_switched,
+    (the model read it), access_revoked, model_retry, machine_waiting, tool_mode_switched, model_changed,
     checkpoint_unavailable, context_truncation_suspected. Long texts other
     than the model's answers are cut, and say so: harness_get_session
     returns a turn whole.
@@ -4169,6 +4170,17 @@ async def harness_resume(session_id: str, token_budget: int | None = None,
         body["spend_limit_usd"] = spend_limit_usd
     return await _call("harness_resume", "POST", f"/harness/sessions/{session_id}/resume",
                        note=note, args={"session_id": session_id, **body}, body=body)
+
+
+@mcp.tool()
+async def harness_set_model(session_id: str, model: str, note: str = "") -> dict:
+    """Give a session that is not running another model, such as when its own
+    is gone, too weak, or reads too little. `model` as in
+    harness_start_session. The conversation, folder and limits stay. Then
+    harness_send_message, or harness_resume when it is paused or failed."""
+    return await _call("harness_set_model", "PUT", f"/harness/sessions/{session_id}/model",
+                       note=note, args={"session_id": session_id, "model": model},
+                       body={"model": model})
 
 
 @mcp.tool()

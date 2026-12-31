@@ -137,8 +137,9 @@ keeps the prompt it was created with.
   `manifold-agent`, or with `PUT .../limits`. Then `resume`, or send a message.
 - `context_exhausted` (what must be kept no longer fits the context window,
   even after the rest was summarized; `last_error` has both numbers): `resume`
-  tries again and pauses again if it still does not fit; fork from an earlier
-  step to go on. With Ollama or LM Studio, raise its context length and resume: see
+  tries again and pauses again if it still does not fit. Give the session a model
+  that reads more ("Another model for a session" below), or fork from an earlier
+  step. With Ollama or LM Studio, raise its context length and resume: see
   [local-hub.md](local-hub.md#ollama-and-lm-studio-read-only-4096-tokens-unless-you-say-otherwise).
 - `access_revoked` (the session's folder is no longer allowed, or the
   current config no longer allows its sandbox or one of its MCP servers;
@@ -260,6 +261,7 @@ another program or an MCP tool changed meanwhile.
 | `POST /harness/sessions/{id}/interrupt` | `{"cancel": false}`. Stops the run: the reply so far is kept, a running command is killed, a pending approval expires. Ends `paused`, or `cancelled` with `cancel: true` (a plain interrupt sent while a `cancel: true` is still stopping the run does not undo the cancel). Once the stop is accepted the run starts nothing new (no model request, tool call or approval card). While the call waits (up to 30 s) the run is cancelled again every 0.1 s until it has ended, except while a rollback or a command's stop is finishing. Works while the session is running, waiting for an approval, or holding a message whose run waits for a rollback; 409 in any other state |
 | `POST /harness/sessions/{id}/resume` | `{"token_budget"?, "spend_limit_usd"?}`. Continues a paused or failed session, optionally with a new token budget or spend limit |
 | `PUT /harness/sessions/{id}/limits` | `{"token_budget"?, "spend_limit_usd"?}`. Sets, raises or (with `null`) takes away a limit, whatever the session is doing; a running one is held to it before its next model call. What is left out stays |
+| `PUT /harness/sessions/{id}/model` | `{"model": ..., "context_window"?, "tool_mode"?}`. The session goes on with another model ("Another model for a session" below). 409 while it runs, for a cancelled session, for a helper, and when the model cannot answer now |
 | `POST /harness/sessions/{id}/fork` | `{"from_step": N, "title"?, "rollback": false}`. A new idle session with the history up to step N (moved back to the nearest complete step), sharing the same workspace and MCP servers. `"rollback": true` also puts the workspace back to how it was after that step (below). Its gated classes are the parent's plus the current `harness.gated_classes`; its sandbox is the parent's |
 | `POST /harness/sessions/{id}/rollback` | `{"checkpoint_id": ...}`. Restores the workspace (below). Without a `checkpoint_id` it undoes the newest change that is not undone yet, so each call goes one step further back; 409 when none is left. `/undo` in `manifold-agent` is this |
 | `DELETE /harness/sessions/{id}/command-allows/{allow_id}` | takes back one command allowed for the session: it asks again from its next run. Works while the session runs; a command already started is not stopped |
@@ -1104,6 +1106,28 @@ session's view is the total.
 What a coordinator is told about a helper's checks is what still holds: a
 check that passed counts only until files may have changed after it.
 
+## Another model for a session
+
+A session is not bound to the model that it began with. While it is at rest,
+give it another one: **Change model** above the conversation in the Workbench,
+`/use <model>` in `manifold-agent` (or `--resume <session> --model <model>`),
+`harness_set_model` for an agent, or `PUT /harness/sessions/{id}/model`. It then
+goes on with a message, or with Resume when it is paused or failed. That is the
+way on when the machine that served its model has been ended, when the
+conversation no longer fits what the model reads, or when the work turns out too
+hard for it.
+
+The conversation, the folder, the tools, the checkpoints, the approvals and the
+limits stay. What belongs to a model is asked anew: how many tokens it reads, and
+whether it calls tools itself or writes them as text. When it reads less than the
+conversation holds, the older part is summarized before its first answer. A
+deeper model that becomes the session's own is taken off as the deeper one.
+
+The new model has to be there: one that cannot answer now is refused, and the
+session stays as it was. A helper keeps the model that its session chose. A
+session's record says after which step the model changed, and each reply in it
+which model wrote it.
+
 ## A deeper model for one turn
 
 A session can work on a small model and give single hard turns to a larger one. Name it when you start the session ("Deeper
@@ -1520,7 +1544,8 @@ Agents connected to Manifold's MCP server (see
 `harness_list_sessions`, `harness_get_session`, `harness_send_message`,
 `harness_wait_events` (called with `next_after` until it says `done`; when
 the session is not running, `next_step` says what to do),
-`harness_interrupt`, `harness_resume`, `harness_fork`, `harness_rollback` and
+`harness_interrupt`, `harness_resume`, `harness_set_model`, `harness_fork`,
+`harness_rollback` and
 `harness_list_mcp_servers`. Approvals use the existing
 `get_pending_approvals` and `decide_approval`. Each bridge call is audited
 (actor `mcp`); for a `local` session the row keeps only the workspace kind

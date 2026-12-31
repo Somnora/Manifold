@@ -12,6 +12,7 @@ anything in it gets words (`name_empty_replies`). The rest is done only after a
 server has refused (`cure_for`), since other models do better without it.
 """
 
+import hashlib
 import re
 
 
@@ -100,6 +101,7 @@ def name_empty_replies(messages):
 _ONE_CALL = re.compile(r"single tool.calls? at once", re.IGNORECASE)
 _PLAIN = re.compile(r"system role (is )?not supported|roles must alternate|"
                     r"only user and assistant roles", re.IGNORECASE)
+_NINE = re.compile(r"tool call ids? .*length (?:of |>= )?9\b", re.IGNORECASE)
 
 
 def one_call_at_a_time(messages: list[dict]) -> list[dict]:
@@ -154,11 +156,34 @@ def users_and_replies_only(messages: list[dict]) -> list[dict]:
     return out
 
 
+def _nine(call_id: object) -> object:
+    if not isinstance(call_id, str) or re.fullmatch(r"[a-zA-Z0-9]{9}", call_id):
+        return call_id
+    return hashlib.sha256(call_id.encode("utf-8", "surrogatepass")).hexdigest()[:9]
+
+
+def ids_of_nine(messages: list[dict]) -> list[dict]:
+    """The conversation with the ids of its tool calls as Mistral writes them:
+    nine letters and digits. Mistral 7B, Nemo and Small of 2024 refuse any other,
+    so a conversation that another model began (Phase 584)."""
+    out = []
+    for message in messages:
+        if message.get("tool_calls"):
+            message = {**message, "tool_calls": [
+                {**call, "id": _nine(call.get("id"))} for call in message["tool_calls"]]}
+        if message.get("tool_call_id"):
+            message = {**message, "tool_call_id": _nine(message["tool_call_id"])}
+        out.append(message)
+    return out
+
+
 def cure_for(refusal: str):
     """What makes a conversation acceptable that a template refused with these
     words, or None: then it is something that we cannot change."""
     if _ONE_CALL.search(refusal):
         return one_call_at_a_time
+    if _NINE.search(refusal):
+        return ids_of_nine
     if _PLAIN.search(refusal):
         return users_and_replies_only
     return None

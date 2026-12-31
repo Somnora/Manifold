@@ -83,7 +83,8 @@ TEXT_NOT_STARTED = (
 # describe the parent's runs, not the fork's.
 FORK_COPIED_FIELDS = (
     "workspace_kind", "workspace_root", "instance_id", "sandbox", "sandbox_image",
-    "git_pin", "model_ref", "system_prompt", "tools_json", "system_prompt_hash",
+    "git_pin", "model_ref", "model_since_step", "system_prompt", "tools_json",
+    "system_prompt_hash",
     "tool_mode", "tool_mode_reason", "context_window",
     "context_window_source", "max_output_tokens", "temperature",
     "gated_classes", "mcp_servers", "manifold_ops", "token_budget",

@@ -372,6 +372,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     # Phase 126: take back one "allow for this session". The runtime narrows
     # it further: the session's creator or an admin, admin only when local.
     ("PUT", "/harness/sessions/{session_id}/limits"): "operator",
+    ("PUT", "/harness/sessions/{session_id}/model"): "operator",
     ("DELETE", "/harness/sessions/{session_id}/command-allows/{allow_id}"): "operator",
     # Phase 123: seal agent capsules, run model shootouts, export training sets.
     ("POST", "/harness/sessions/{session_id}/seal-capsule"): "operator",

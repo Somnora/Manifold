@@ -2433,6 +2433,12 @@ export const api = {
       body: JSON.stringify(limits),
     }),
 
+  setHarnessSessionModel: (sessionId: string, model: string) =>
+    request<{ model_ref: string; previous_model_ref: string }>(
+      `/harness/sessions/${sessionId}/model`,
+      { method: "PUT", body: JSON.stringify({ model }) },
+    ),
+
   forkHarnessSession: (
     sessionId: string,
     body: { from_step: number; title?: string; rollback?: boolean },

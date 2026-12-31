@@ -444,7 +444,8 @@ Use it to hand a long job to an open-weight model on the user's GPU.
    checkpoints. Long texts in both answers are shortened and say so;
    `harness_get_session(id, turns_after=<step before it>, max_turns=1)`
    returns one turn whole.
-5. `harness_interrupt` stops a run (cancel=true ends it for good);
+5. `harness_set_model` gives a session at rest another model, such as when
+   its own is gone. `harness_interrupt` stops a run (cancel=true ends it);
    `harness_fork` branches from a step; `harness_rollback(checkpoint_id)`
    restores the workspace, saving the current state first.
 6. Work that splits up: `spawn_harness_subagent(session_id, role="coder",

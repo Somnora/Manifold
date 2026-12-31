@@ -1208,6 +1208,12 @@ class HarnessLimitsRequest(RequestModel):
     spend_limit_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
+class HarnessModelRequest(RequestModel):
+    model: str = Field(min_length=1, max_length=300)
+    context_window: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER)
+    tool_mode: str = Field(default="auto", max_length=16)
+
+
 class HarnessForkRequest(RequestModel):
     from_step: int = Field(ge=0)
     title: str | None = Field(default=None, max_length=200)
@@ -7723,6 +7729,19 @@ def create_app(
         try:
             return harness.set_limits(
                 session_id, req.model_dump(exclude_unset=True),
+                principal=current_principal(), role=current_role())
+        except HarnessError as exc:
+            raise _harness_refusal(exc) from exc
+
+    @app.put("/harness/sessions/{session_id}/model")
+    async def set_harness_session_model(session_id: str, req: HarnessModelRequest):
+        """Another model for a session that is not running (Phase 584). Its
+        conversation, folder and limits stay. It goes on with a message or
+        with POST .../resume."""
+        try:
+            return await harness.set_model(
+                session_id, req.model, context_window=req.context_window,
+                tool_mode=req.tool_mode,
                 principal=current_principal(), role=current_role())
         except HarnessError as exc:
             raise _harness_refusal(exc) from exc

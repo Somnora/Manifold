@@ -219,8 +219,8 @@ A healthy machine answers in a couple of seconds:
 ```
 manifold doctor: MCP handshake self-test (deadline 15s per spawn)
   --    probing the command a client spawns: /Applications/Manifold.app/Contents/MacOS/manifold-backend --mcp
-  OK    mcp handshake: initialize 1180ms, tools/list 240ms (88 tools)
-  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (88 tools each)
+  OK    mcp handshake: initialize 1180ms, tools/list 240ms (89 tools)
+  OK    mcp handshake, 2 clients at once: initialize 1240ms and 1310ms (89 tools each)
   clean: a client that spawns this command gets the tools.
 ```
 
@@ -279,7 +279,7 @@ its logs are the next place to look.
 ## Showing an agent only some of the tools
 
 An agent reads the definition of every tool it is given, in every session.
-All 88 are about 70,000 characters. To show an agent fewer, set
+All 89 are about 70,000 characters. To show an agent fewer, set
 `MANIFOLD_MCP_TOOLS` where its other settings for Manifold are:
 
 ```json
@@ -297,7 +297,7 @@ commas in between (`everyday,harness` or `everyday,launch_cluster`):
 | `jobs` | 14 | templates, jobs and their logs, run capsules |
 | `models` | 8 | planning and serving a model, LoRA adapters, the gateway |
 | `clusters` | 7 | several machines as one |
-| `harness` | 20 | Manifold's own coding agent, its helpers, model comparisons |
+| `harness` | 21 | Manifold's own coding agent, its helpers, model comparisons |
 | `local` | 8 | model servers and downloads on this computer |
 | `shared` | 10 | the playbook, the work log, approvals, research keys, notes shared between agents |
 

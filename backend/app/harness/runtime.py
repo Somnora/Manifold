@@ -913,6 +913,13 @@ class _CallState:
     spilled_to: str | None = None
 
 
+def _has_answered(session: dict, turns: list[dict]) -> bool:
+    """Whether the model that the session has now wrote any of its replies."""
+    since = session.get("model_since_step")
+    return any(t["role"] == "assistant" and (since is None or t["step_index"] > since)
+               for t in turns)
+
+
 class _WindowChanged(Exception):
     """Nothing was sent: the model reads another number of tokens than the
     session was measured against."""
@@ -2626,6 +2633,92 @@ class HarnessRuntime:
         now = self.db.get_harness_session(session_id)
         return {"session_id": session_id, "token_budget": now["token_budget"],
                 "spend_limit_usd": now["spend_limit_usd"]}
+
+    async def set_model(self, session_id: str, model: str, *, principal: str | None,
+                        role: str, context_window: int | None = None,
+                        tool_mode: str = "auto") -> dict:
+        """The session goes on with another model (Phase 584), while nothing
+        runs in it. Its conversation, tools, folder and limits stay; what
+        belongs to a model is asked anew: how much it reads, and whether it
+        calls tools itself or writes them as text."""
+        session = self._control_session(session_id, principal, role)
+        model = (model or "").strip()
+        _refuse_lone_surrogates(model=model)
+        if not model:
+            raise HarnessError(422, "model must not be empty")
+        if tool_mode not in TOOL_MODES:
+            raise HarnessError(422, f"tool_mode must be one of {', '.join(TOOL_MODES)}")
+        self._refuse_another_model(session)
+        self._require_access(session, principal=principal, role=role, at="set_model")
+        before = session["model_ref"]
+        if model == before:
+            return self._model_answer(session, before)
+        # In the creator's name, as every request of the session.
+        info = await self.resolve_model_info(
+            model, principal=session.get("created_by"),
+            context_window=context_window, tool_mode=tool_mode)
+        # No await from here on: a run that began meanwhile has the old one.
+        session = self._control_session(session_id, principal, role)
+        self._refuse_another_model(session)
+        tools = json.loads(session["tools_json"] or "[]")
+        prompt, mode, reason = (session["system_prompt"], info["tool_mode"],
+                                info["tool_mode_reason"])
+        if (session["tool_mode"], mode) == ("native", "fallback"):
+            prompt = prompts.with_tool_protocol(prompt, tools)
+        elif (session["tool_mode"], mode) == ("fallback", "native"):
+            shorter = prompts.without_tool_protocol(prompt, tools)
+            if shorter is None:
+                mode, reason = "fallback", ("kept: the instructions of this session were "
+                                            "written by an older version of Manifold")
+            else:
+                prompt = shorter
+        turns = self.db.list_harness_turns(session_id)
+        self.db.update_harness_session(
+            session_id, model_ref=model,
+            model_since_step=turns[-1]["step_index"] if turns else None,
+            system_prompt=prompt, tool_mode=mode, tool_mode_reason=reason,
+            system_prompt_hash=system_prompt_hash(prompt, session["tools_json"]),
+            context_window=info["context_window"],
+            context_window_source=info["context_window_source"],
+            # What the old model's server counted says nothing about this one.
+            last_prompt_tokens=None, last_call_epoch=None,
+            prefix_epoch=session["prefix_epoch"] + 1)
+        self._replay_reasoning[session_id] = info["attempt_kind"] in REPLAY_REASONING_KINDS
+        policy = self.db.get_harness_tier_policy(session_id)
+        if policy is not None and policy["deep_model"] == model:
+            # Its deeper model is its own now, so there is nothing to switch to.
+            self.db.delete_harness_tier_policy(session_id)
+        elif policy is not None:
+            self.db.update_harness_tier_policy(session_id, fast_model=model)
+        self.events.publish(session_id, "model_changed",
+                            {"from": before, "to": model, "tool_mode": mode})
+        detail: dict = {"session": session_id, "tool_mode": mode}
+        if session["workspace_kind"] != "local":
+            detail.update({"from": before, "to": model})
+        self.db.record_audit(principal or "api", "harness_session_model",
+                             json.dumps(detail, sort_keys=True))
+        return self._model_answer(self._session_or_404(session_id), before)
+
+    def _refuse_another_model(self, session: dict) -> None:
+        sid = session["id"]
+        if self._stopping:
+            raise HarnessError(503, "the backend is shutting down")
+        if session["status"] in BUSY_STATUSES or sid in self._tasks:
+            raise HarnessError(409, f"session {sid} is running: interrupt it first, or wait "
+                                    f"until it has answered")
+        if session["status"] == "cancelled":
+            raise HarnessError(409, f"session {sid} is cancelled")
+        if self.db.get_harness_subagent(sid) is not None:
+            raise HarnessError(409, f"session {sid} is a helper: the session that started it "
+                                    f"chose its model")
+
+    def _model_answer(self, session: dict, before: str) -> dict:
+        return {"session_id": session["id"], "model_ref": session["model_ref"],
+                "previous_model_ref": before, "tool_mode": session["tool_mode"],
+                "context_window": session["context_window"],
+                "context_window_source": session["context_window_source"],
+                "deep_model": (self.db.get_harness_tier_policy(session["id"])
+                               or {}).get("deep_model")}
 
     # ==================================================================================
     # fork / rollback (DESIGN 11.2 + 20.12)
@@ -4490,7 +4583,7 @@ class HarnessRuntime:
                     return "continue"
                 if (session["tool_mode"] == "native" and not run.deep_model
                         and tools_unsupported(exc)
-                        and not any(t["role"] == "assistant" for t in turns)):
+                        and not _has_answered(session, turns)):
                     self._switch_to_fallback(run, session, exc.message)
                     continue
             else:
@@ -4766,14 +4859,14 @@ class HarnessRuntime:
             generated_bytes=run.generated_bytes)
 
     def _switch_to_fallback(self, run: _Run, session: dict, server_message: str) -> None:
-        """The one sanctioned rewrite of messages[0] (DESIGN 11.3): before
-        any assistant turn exists, the server said it has no native tool
-        calling. The frozen prompt gains exactly the two sections
+        """The one sanctioned rewrite of messages[0] during a run (DESIGN
+        11.3): before the session's model has answered, its server said it
+        has no native tool calling. The frozen prompt gains exactly the two sections
         build_system_prompt adds in fallback mode (so the result equals a
         prompt built in fallback mode from the start); tools_json stays as
         it was (fallback requests never send it)."""
         tools = json.loads(session["tools_json"] or "[]")
-        prompt = session["system_prompt"] + "\n\n" + prompts.tool_protocol(tools)
+        prompt = prompts.with_tool_protocol(session["system_prompt"], tools)
         # The server's own words: storable, like any text a server wrote.
         reason = ce.storable_text(
             f"switched after the server refused native tools: {server_message[:300]}")

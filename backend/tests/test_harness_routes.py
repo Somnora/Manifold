@@ -82,6 +82,10 @@ PHASE_451_ROUTES = {
     ("PUT", "/harness/sessions/{session_id}/limits"): "operator",
 }
 
+PHASE_584_ROUTES = {
+    ("PUT", "/harness/sessions/{session_id}/model"): "operator",
+}
+
 PHASE_126_ROUTES = {
     ("DELETE", "/harness/sessions/{session_id}/command-allows/{allow_id}"): "operator",
 }
@@ -100,13 +104,15 @@ ALL_HARNESS_ROUTES = {
     **PHASE_123_ROUTES,
     **PHASE_126_ROUTES,
     **PHASE_451_ROUTES,
+    **PHASE_584_ROUTES,
     **PHASE_127_ROUTES,
 }
 
 HARNESS_MCP_TOOLS = {
     "harness_start_session", "harness_list_sessions", "harness_get_session",
     "harness_send_message", "harness_wait_events", "harness_interrupt",
-    "harness_resume", "harness_fork", "harness_rollback", "harness_list_mcp_servers",
+    "harness_resume", "harness_set_model", "harness_fork", "harness_rollback",
+    "harness_list_mcp_servers",
 }
 
 
