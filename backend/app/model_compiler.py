@@ -723,8 +723,8 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_tool_parser="openai", sglang_tool_parser="gpt-oss",
         vllm_reasoning_parser="openai_gptoss",
         sglang_reasoning_parser="gpt-oss", reasoning="always",
-        note="this model thinks before it answers; the openai_gptoss "
-             "reasoning parser keeps that out of the answer"),
+        note="this model thinks before it answers; the reasoning parser "
+             "of its family keeps that out of the answer"),
 )
 
 # Unknown families: vLLM's hermes parser is the most common tool format

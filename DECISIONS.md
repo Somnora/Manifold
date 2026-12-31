@@ -27073,3 +27073,27 @@ the model ourselves first: MLX and `llama-server` have a folder that other progr
 
 **Not covered:** `llama-server` from before it kept its files in the Hugging Face folder. A model of its old folder counts as not
 here, which matters only while the disk is nearly full or the model is larger than a Mac's memory.
+
+## 2026-12-31 - Phase 601: models to start with, for SGLang too
+
+The Jobs page has a shelf of models for `vllm-serve`. "Run a model for many agents at once (SGLang)" had an empty field: whoever chose it
+had to know the exact name of a model that SGLang can run, and the names of its parsers.
+
+**Decided:** the same shelf, with seven of the eighteen models: gpt-oss 20B, Qwen3.5 4B and 9B, MiniCPM5 2B, Qwen3.6 35B-A3B, Qwen3.8 27B
+and GLM-5.3. A model stands there only when SGLang's own cookbook starts it, on GPUs like those of its group and with options that our
+template has. Read on 2026-12-31. A click fills in what SGLang calls the parsers. The way to a machine keeps SGLang: the form
+that rents one is opened with it (`?engine=sglang`).
+
+Our planner alone would have let sixteen pass. The cookbook says more than arithmetic can:
+- Amazon's Ergo: an image of its own (`lmsysorg/sglang:ergo`) and options for its experts.
+- Kimi K2.7 Code: runs the Python from its repo, which Manifold refuses unless the owner allows it.
+- GLM-5.3 Flash and Qwen3.8 Flash Next: options for their experts and for their memory that our template does not take.
+- gpt-oss 120B: on eight GPUs, not one. Nemotron Cascade and the 4-bit files: not there.
+All of them can still be typed. The weekly shelf check plans the seven for SGLang as well.
+
+**Alternatives:** all that the planner lets pass: a click has to work the first time. More options in the template: they need a trial on
+real GPUs first. A shelf for the cluster jobs: their form is on another page, and their models are the ones that the cookbook gives options
+our templates do not take.
+
+**Not measured:** none of the seven was started with SGLang for this. The cookbook names newer cards than our smallest group: for the
+three models of the 24 GB group the memory is our arithmetic.

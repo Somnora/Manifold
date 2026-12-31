@@ -10,6 +10,7 @@ import {
   type Instance,
   type ModelFit,
   type ModelStatus,
+  type ShelfEngine,
   type Task,
   type Template,
   type RunCapsule,
@@ -36,7 +37,7 @@ import {
   type AutoManageState,
 } from "@/components/AutoManageControls";
 import { LifecyclePipeline } from "@/components/LifecyclePipeline";
-import { ModelShelf } from "@/components/ModelShelf";
+import { deployLink, ModelShelf } from "@/components/ModelShelf";
 import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
 import { formatBytes, formatDate, formatDuration } from "@/lib/format";
@@ -65,13 +66,24 @@ function isActiveJob(t: Task): boolean {
   );
 }
 
+// The jobs that have models to start with, and the program that each one runs.
+const SHELVES: Record<string, ShelfEngine | undefined> = {
+  "vllm-serve": "vllm",
+  "sglang-serve": "sglang",
+};
+
 export default function JobsPage() {
   const router = useRouter();
   const gpu = useGpuWords();
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateErrors, setTemplateErrors] = useState<Record<string, string>>({});
-  const { data: shelf } = usePolling(() => api.modelShelf(), ONCE);
   const [selected, setSelected] = useState("");
+  const engine = SHELVES[selected];
+  const { data: shelf } = usePolling(
+    async () => (engine ? api.modelShelf(engine) : null),
+    ONCE,
+    engine ?? "",
+  );
   const [showsScript, setShowsScript] = useState(false);
   // `at`: a preset that is clicked a second time is filled in again.
   const [seed, setSeed] = useState<{ model_id: string; parameters?: Record<string, unknown>; at: number } | null>(null);
@@ -222,7 +234,6 @@ export default function JobsPage() {
     targetInstance !== "" &&
     template?.role !== "server" &&
     !!template?.gpu?.min_vram_gib;
-  const isVllm = selected === "vllm-serve";
   const copiesResults =
     !!resultsTo && template?.role !== "server" && (copyResults ?? auto.enabled);
 
@@ -265,11 +276,10 @@ export default function JobsPage() {
     };
   }, [fitQuestion, fitModel, fitInstanceType, fitProvider]);
   // The wizard that rents a machine for a model, with the one that is typed here.
-  const deploy = `/models?action=deploy${
-    fitModel.trim() && !fitModel.startsWith("/")
-      ? `&model=${encodeURIComponent(modelName(fitModel))}`
-      : ""
-  }`;
+  const deploy = deployLink(
+    fitModel.trim() && !fitModel.startsWith("/") ? modelName(fitModel) : "",
+    engine,
+  );
   // Never the verdict on the model or the GPU before.
   const shownFit = fitQuestion && fit?.of === fitQuestion ? fit.answer : null;
 
@@ -578,9 +588,11 @@ export default function JobsPage() {
                 ))}
               </div>
 
-              {isVllm && shelf && (
+              {engine && shelf && (
                 <ModelShelf
+                  key={engine}
                   shelf={shelf}
+                  engine={engine}
                   cloud={fitProvider || usual}
                   machineType={fitInstanceType}
                   // What stands in the form: typing another name chooses none of them.
@@ -599,13 +611,9 @@ export default function JobsPage() {
                 onStop={() => stopSending.current?.abort()}
                 onModelChange={setFitModel}
                 initialFiles={training?.files}
-                suggested={
-                  isVllm ? shownFit?.parsers?.vllm
-                  : selected === "sglang-serve" ? shownFit?.parsers?.sglang
-                  : undefined
-                }
+                suggested={engine && shownFit?.parsers?.[engine]}
                 initialValues={
-                  isVllm && seed
+                  engine && seed
                     ? { model_id: seed.model_id, ...seed.parameters }
                     : training?.values
                 }

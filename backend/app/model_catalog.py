@@ -48,6 +48,12 @@ SIZES = [
 # `released`: the month in which these files were published on HuggingFace.
 # `recommended`: the one to begin with in its group.
 # `vram_gib`: a practical floor for all GPUs together, not a theoretical one.
+# `sglang`: it stands on the shelf of sglang-serve too, with what is different there
+# (Phase 601). Only what SGLang's own cookbook starts with options that our template
+# has, on GPUs like these, read on 2026-12-31. Our planner would let nine more pass.
+# But Ergo has an image of its own there, Kimi runs the Python from its repo, the two
+# Flash models for eight H100 take options for their experts, gpt-oss 120B gets eight
+# GPUs, and nothing is said about the 4-bit files.
 MODEL_PRESETS = [
     # -- one GPU with 24 GB ----------------------------------------------------
     {
@@ -69,6 +75,7 @@ MODEL_PRESETS = [
         "released": "2025-08",
         "license": "Apache-2.0",
         "note": "OpenAI's open model. Older, and very widely used.",
+        "sglang": {"recommended": True},
     },
     {
         "label": "Gemma 4 12B",
@@ -87,6 +94,7 @@ MODEL_PRESETS = [
         "released": "2026-02",
         "license": "Apache-2.0",
         "note": "Small and quick to load. Reads pictures too.",
+        "sglang": {},
     },
     {
         "label": "MiniCPM5 2B",
@@ -96,6 +104,7 @@ MODEL_PRESETS = [
         "released": "2026-09",
         "license": "Apache-2.0",
         "note": "The smallest here that calls tools.",
+        "sglang": {},
     },
     # -- one GPU with 40 GB ----------------------------------------------------
     {
@@ -127,6 +136,7 @@ MODEL_PRESETS = [
         "released": "2026-02",
         "license": "Apache-2.0",
         "note": "In full precision, with room for long documents. Reads pictures.",
+        "sglang": {"recommended": True},
     },
     # -- one GPU with 80 GB ----------------------------------------------------
     {
@@ -139,6 +149,7 @@ MODEL_PRESETS = [
         "recommended": True,
         "note": "Fast and good at code: 3B of its 35B work on each word. Reads "
                 "pictures.",
+        "sglang": {},
     },
     {
         "label": "Nemotron Cascade 3 30B",
@@ -158,6 +169,7 @@ MODEL_PRESETS = [
         "released": "2026-08",
         "license": "Apache-2.0",
         "note": "Slower and stronger. In full precision, reads pictures.",
+        "sglang": {},
     },
     {
         "label": "gpt-oss 120B",
@@ -223,6 +235,8 @@ MODEL_PRESETS = [
         "license": "GLM-5.3",
         "note": "Z.ai's 753B for code and long tasks. 756 GB to download.",
         "parameters": {"tensor_parallel": 8},
+        "sglang": {"recommended": True,
+                   "parameters": {"tensor_parallel": 8, "mem_fraction_static": 0.8}},
     },
     {
         "label": "Kimi K2.7 Code",
@@ -238,17 +252,33 @@ MODEL_PRESETS = [
 ]
 
 
-def presets() -> list[dict]:
+def presets(engine: str = "vllm") -> list[dict]:
     """The shelf as the Jobs page fills it in: each model with the parsers of
     its family, the ones that a deployment gives it. vllm-serve alone takes
     hermes for tool calls and none for thoughts. Most of these models think, so
     their thoughts stood in every answer, and the tool calls of 11 of them
     arrived as plain text (Phase 373). A family whose experts vLLM shares out over
-    the GPUs gets that too, as in a deployment (Phase 586): Ergo has no other way."""
-    return [{**preset, "parameters": {
-        **(parsers_by_name(preset["model_id"]) or {}).get("vllm", {}),
-        **_shares_experts(preset),
-        **preset.get("parameters", {})}} for preset in MODEL_PRESETS]
+    the GPUs gets that too, as in a deployment (Phase 586): Ergo has no other way.
+
+    For SGLang there are fewer models, and it calls the parsers by other names."""
+    shelf = []
+    for preset in MODEL_PRESETS:
+        different = preset.get("sglang") if engine == "sglang" else {}
+        if different is None:
+            continue
+        listed = {**preset, **different}
+        listed.pop("sglang", None)
+        shelf.append({**listed, "parameters": {
+            **(parsers_by_name(listed["model_id"]) or {}).get(engine, {}),
+            **(_shares_experts(listed) if engine == "vllm" else {}),
+            **listed.get("parameters", {})}})
+    return shelf
+
+
+def sizes(engine: str = "vllm") -> list[dict]:
+    """The groups in which this engine has a model."""
+    filled = {preset["tier"] for preset in presets(engine)}
+    return [size for size in SIZES if size["tier"] in filled]
 
 
 def _shares_experts(preset: dict) -> dict:
@@ -257,10 +287,10 @@ def _shares_experts(preset: dict) -> dict:
     return {"enable_expert_parallel": True} if several and recipe.prefer_expert_parallel else {}
 
 
-def machines_for(machines: dict[str, dict]) -> dict:
+def machines_for(machines: dict[str, dict], engine: str = "vllm") -> dict:
     """What a cloud has for the groups of the shelf (Phase 586): the cheapest machine
     for each, and for each machine the largest group that it can run. `machines` is
-    the answer of GET /instance-types for vllm-serve. A machine whose memory or
+    the answer of GET /instance-types for the engine's job. A machine whose memory or
     generation the cloud does not say is left out, and never guessed."""
     cheapest: dict[str, dict] = {}
     largest: dict[str, str] = {}
@@ -272,7 +302,7 @@ def machines_for(machines: dict[str, dict]) -> dict:
         cuda = GPU_ARCH_CAPABILITY.get(gpu_arch(*about))
         if not memory or not cuda or machine.get("unsuitable"):
             continue
-        for size in SIZES:
+        for size in sizes(engine):
             if (gpus < size["gpus"] or memory / gpus < size["gpu_gb"]
                     or cuda < size["cuda"]):
                 continue

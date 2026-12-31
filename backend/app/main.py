@@ -6378,10 +6378,10 @@ def create_app(
         return {"deleted": task_id}
 
     @app.get("/model-presets")
-    async def model_presets():
-        """Curated, ungated vLLM-serveable models, in groups by the GPU they need."""
-        from .model_catalog import SIZES, presets
-        return {"presets": presets(), "sizes": SIZES}
+    async def model_presets(engine: Literal["vllm", "sglang"] = "vllm"):
+        """Curated, ungated models for one engine, in groups by the GPU they need."""
+        from .model_catalog import presets, sizes
+        return {"presets": presets(engine), "sizes": sizes(engine)}
 
     @app.get("/local-presets")
     async def local_presets():
@@ -6390,12 +6390,13 @@ def create_app(
         return {"presets": LOCAL_PRESETS, "memory_gb": localmodels.memory_gb()}
 
     @app.get("/model-presets/machines")
-    async def model_presets_machines(provider: str = "lambda"):
+    async def model_presets_machines(
+            provider: str = "lambda", engine: Literal["vllm", "sglang"] = "vllm"):
         """The cheapest machine of one cloud for each group of the shelf, and the
         largest group that each of its machines can run (Phase 586). A question of
         its own: the shelf is there at once, also while a cloud does not answer."""
         from .model_catalog import machines_for
-        known = machines_for(await instance_types(provider, "vllm-serve"))
+        known = machines_for(await instance_types(provider, f"{engine}-serve"), engine)
         for machine in known["cheapest"].values():
             # Said beside its price, and not only when the launch is refused.
             machine["over_limit"] = orchestrator.price_over_budget(

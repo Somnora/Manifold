@@ -21,7 +21,8 @@ sys.path.insert(0, str(HERE.parent.parent / "backend"))
 
 from app.hf_lookup import inspect_model  # noqa: E402
 from app.model_catalog import LOCAL_PRESETS, STUDENT_PRESETS, presets  # noqa: E402
-from app.model_compiler import HardwareOption, PlanRequest, compile_serving_plan  # noqa: E402
+from app.model_compiler import (  # noqa: E402
+    HardwareOption, PlanRequest, compile_serving_plan, engine_has)
 
 # Each tier as Lambda sells it: machine, cards, memory a card, generation, RAM.
 TIERS = {
@@ -31,11 +32,11 @@ TIERS = {
     "8x H100 640GB": ("gpu_8x_h100_sxm5", 8, 80.0, "hopper", 1800),
     "8x B200 1.4TB": ("gpu_8x_b200_sxm6", 8, 180.0, "blackwell", 2900),
 }
-DEFAULT_CONTEXT = 32768     # vllm-serve's own
+DEFAULT_CONTEXT = 32768     # vllm-serve's own, and sglang-serve's
 LENT = 0.7                  # what a Mac lends to a model of its memory, at most
 
 
-def what_is_wrong(preset: dict, model: dict, serves: bool) -> list[str]:
+def what_is_wrong(preset: dict, model: dict, serves: str | None) -> list[str]:
     if model["refused"]:        # gone, private or gated
         return [f"is not given without a token: {model['refused']}"]
     if not model["reachable"]:
@@ -46,7 +47,7 @@ def what_is_wrong(preset: dict, model: dict, serves: bool) -> list[str]:
     name, gpus, vram, arch, ram = TIERS[preset["tier"]]
     context = preset["parameters"].get("max_context", DEFAULT_CONTEXT)
     plan = compile_serving_plan(
-        model, PlanRequest(model_id=preset["model_id"], engine_preference="vllm",
+        model, PlanRequest(model_id=preset["model_id"], engine_preference=serves,
                            target_context=context),
         [HardwareOption(kind="launch", provider="lambda", instance_type=name, gpus=gpus,
                         vram_per_gpu_gb=vram, gpu_arch=arch, price_usd_per_hour=1.0,
@@ -56,6 +57,8 @@ def what_is_wrong(preset: dict, model: dict, serves: bool) -> list[str]:
         wrong.append(f"does not fit {name}: {card['verdict']}")
     elif card["context_lowered_from"]:
         wrong.append(f"holds {card['context']} tokens on {name}, not {context}")
+    if not engine_has(serves, model["model_type"]):
+        wrong.append(f"is not in {serves}")
     if card["blocked"]:
         wrong.append(card["blocked"])
     if plan["requires_remote_code"] is not False:
@@ -86,14 +89,15 @@ def what_is_wrong_here(preset: dict, model: dict) -> list[str]:
 
 
 async def main() -> int:
-    shelf = [(p, True) for p in presets()] + [(p, False) for p in STUDENT_PRESETS]
-    shelf += [({**p, "model_id": p["model"].split(":")[0], "tier": "this computer"}, None)
+    shelf = [(p, engine) for engine in ("vllm", "sglang") for p in presets(engine)]
+    shelf += [(p, None) for p in STUDENT_PRESETS]
+    shelf += [({**p, "model_id": p["model"].split(":")[0], "tier": "this computer"}, "here")
               for p in LOCAL_PRESETS]
     failed = unread = 0
     for preset, serves in shelf:
         try:
             model = await inspect_model(preset["model_id"])
-            wrong = (what_is_wrong_here(preset, model) if serves is None
+            wrong = (what_is_wrong_here(preset, model) if serves == "here"
                      else what_is_wrong(preset, model, serves))
         except OSError as exc:
             unread += 1

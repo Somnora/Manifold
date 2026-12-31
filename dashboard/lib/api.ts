@@ -367,6 +367,8 @@ export type LocalPreset = {
   note: string;
 };
 export type ShelfSize = { tier: string; gpus: number; gpu_gb: number; like: string };
+// The programs that have models to start with: SGLang takes fewer of them.
+export type ShelfEngine = "vllm" | "sglang";
 export type ModelShelf = { presets: ModelPreset[]; sizes: ShelfSize[] };
 // What one cloud has for the shelf: the cheapest machine for each group, and the
 // largest group that each of its machines can run.
@@ -1704,12 +1706,13 @@ export const api = {
   // policy changes by editing policy.yaml and restarting.
   policy: () => request<PolicyDoc>("/policy"),
 
-  modelShelf: () => request<ModelShelf>("/model-presets"),
+  modelShelf: (engine: ShelfEngine) =>
+    request<ModelShelf>(`/model-presets?engine=${engine}`),
   localPresets: () =>
     request<{ presets: LocalPreset[]; memory_gb: number | null }>("/local-presets"),
-  presetMachines: (provider: string) =>
+  presetMachines: (provider: string, engine: ShelfEngine) =>
     request<PresetMachines>(
-      `/model-presets/machines?provider=${encodeURIComponent(provider)}`,
+      `/model-presets/machines?provider=${encodeURIComponent(provider)}&engine=${engine}`,
     ),
 
   // provider: the cloud whose catalog the type comes from, and required

@@ -4,7 +4,13 @@ import Link from "next/link";
 import { useState } from "react";
 import { Badge } from "@/components/Badge";
 import { WithLinks } from "@/components/WithLinks";
-import { api, type ModelPreset, type ModelShelf as Shelf, type ShelfSize } from "@/lib/api";
+import {
+  api,
+  type ModelPreset,
+  type ModelShelf as Shelf,
+  type ShelfEngine,
+  type ShelfSize,
+} from "@/lib/api";
 import { cloudName, formatMoney } from "@/lib/format";
 import { useCloudsSetUp } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
@@ -21,11 +27,18 @@ const month = (released: string) =>
     year: "numeric",
   });
 
+// To the form that rents a machine for a model. vLLM is what it takes by itself.
+export const deployLink = (model: string, engine?: ShelfEngine) =>
+  `/models?action=deploy${model && `&model=${encodeURIComponent(model)}`}${
+    engine === "sglang" ? "&engine=sglang" : ""
+  }`;
+
 // The models that start with one click, by the GPU that they need (Phase 586). They
 // were a heap of eighteen chips: what each is good for stood in a tooltip, and what
 // its machine costs nowhere.
 export function ModelShelf({
   shelf,
+  engine = "vllm",
   cloud,
   machineType,
   chosen,
@@ -33,6 +46,7 @@ export function ModelShelf({
   renting = false,
 }: {
   shelf: Shelf;
+  engine?: ShelfEngine;
   // Whose machines would run it. Null: not known yet.
   cloud: string | null;
   // The machine that the job would go to, if one is there.
@@ -55,9 +69,9 @@ export function ModelShelf({
       : null;
   // Asked for by itself: a cloud that does not answer keeps nobody from the models.
   const { data: machines } = usePolling(
-    async () => (priced ? api.presetMachines(priced) : null),
+    async () => (priced ? api.presetMachines(priced, engine) : null),
     ONCE,
-    priced ?? "",
+    `${priced ?? ""} ${engine}`,
   );
   const { presets, sizes } = shelf;
   const at = (tier: string | undefined) => sizes.findIndex((s) => s.tier === tier);
@@ -117,7 +131,7 @@ export function ModelShelf({
         {machines && !cheapest && priced && ` ${cloudName(priced)} lists none.`}{" "}
         {!renting && holds < shown && rent && (
           <Link
-            href={`/models?action=deploy&model=${encodeURIComponent(rent.model_id)}`}
+            href={deployLink(rent.model_id, engine)}
             className="font-medium text-teal-600 hover:underline"
           >
             Rent a machine for {rent.label}

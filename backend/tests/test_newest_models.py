@@ -8,13 +8,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import localmodels
+from app.dispatcher import coerce_parameters
 from app.hf_lookup import normalize_quantization
 from app.local_runners import validate_model_spec
 from app.main import create_app
 from app.model_catalog import (
-    LOCAL_PRESETS, MODEL_PRESETS, SIZES, STUDENT_PRESETS, machines_for, presets)
+    LOCAL_PRESETS, MODEL_PRESETS, SIZES, STUDENT_PRESETS, machines_for, presets, sizes)
 from app.model_compiler import (
     RECIPES, HardwareOption, PlanRequest, compile_serving_plan, match_recipe)
+from app.templates import load_templates
 from tests.conftest import make_settings
 from tests.test_provider_toggle import use_mock_gcp
 
@@ -56,6 +58,51 @@ def test_qwen_flash_next_is_known_by_its_type_and_by_its_name():
     assert not match_recipe("Qwen/Qwen3.8-27B", "qwen3_5")[0].prefer_expert_parallel
     assert not match_recipe("Qwen/Qwen3.8-27B", None)[0].prefer_expert_parallel
     assert sum("qwen4_exp" in recipe.model_types for recipe in RECIPES) == 1
+
+
+# -- the same shelf for SGLang (Phase 601) ---------------------------------------
+
+
+def test_sglang_has_only_what_its_own_cookbook_starts():
+    shelf = presets("sglang")
+    names = {p["model_id"] for p in shelf}
+    assert "openai/gpt-oss-20b" in names and names < {p["model_id"] for p in presets()}
+    # An image of its own, the Python from its repo, eight GPUs, no word about it.
+    assert not names & {"Amazon-FMR/Ergo", "moonshotai/Kimi-K2.7-Code", "openai/gpt-oss-120b",
+                        "RedHatAI/Qwen3.8-27B-INT4", "openbmb/MiniCPM5-15B-A2.5B-GPTQ"}
+    assert not any("sglang" in p for p in shelf + presets())
+    for size in sizes("sglang"):
+        group = [p for p in shelf if p["tier"] == size["tier"]]
+        assert [p["model_id"] for p in group if p.get("recommended")][1:] == [], size
+        assert any(p.get("recommended") for p in group), size
+        for preset in group:
+            assert preset["parameters"].get("tensor_parallel", 1) == size["gpus"]
+    assert len(sizes("sglang")) == 4 and sizes() == SIZES
+
+
+def test_a_click_fills_in_what_sglang_calls_it():
+    template = load_templates(REPO / "templates")[0]["sglang-serve"]
+    said = {}
+    for preset in presets("sglang"):
+        coerce_parameters(template, {"model_id": preset["model_id"], **preset["parameters"]})
+        said[preset["model_id"]] = preset["parameters"]
+    assert said["openai/gpt-oss-20b"] == {
+        "tool_call_parser": "gpt-oss", "reasoning_parser": "gpt-oss"}
+    assert said["zai-org/GLM-5.3"] == {
+        "tool_call_parser": "glm47", "reasoning_parser": "glm45", "tensor_parallel": 8,
+        "mem_fraction_static": 0.8}
+
+
+def test_the_page_asks_about_one_engine(client):
+    shelf = client.get("/model-presets?engine=sglang").json()
+    assert {p["tier"] for p in shelf["presets"]} == {s["tier"] for s in shelf["sizes"]}
+    told = client.get("/model-presets/machines?engine=sglang").json()
+    assert set(told["largest"].values()) <= {s["tier"] for s in shelf["sizes"]}
+    # Eight H100 have no group of their own there, and run what one of them runs.
+    eight = {"h100": machine("H100 (80 GB SXM5)", 8, 31.92)}
+    assert machines_for(eight)["largest"] == {"h100": "8x H100 640GB"}
+    assert machines_for(eight, "sglang")["largest"] == {"h100": "H100 80GB"}
+    assert client.get("/model-presets?engine=llamacpp").status_code == 422
 
 
 def machine(about, gpus, price, **more):

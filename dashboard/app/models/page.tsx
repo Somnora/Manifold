@@ -80,9 +80,10 @@ export default function ModelsHubPage() {
     lastSuccess: lrLast,
     refresh: refreshRunners,
   } = usePolling(() => api.localRunners(), 5000);
-  const { data: shelf } = usePolling(() => api.modelShelf(), ONCE);
+  const { data: shelf } = usePolling(() => api.modelShelf("vllm"), ONCE);
   // The model that a link of the Jobs page names.
   const [deployModel, setDeployModel] = useState("");
+  const [deployWith, setDeployWith] = useState("");
 
   const [actionErr, setActionErr] = useState("");
 
@@ -136,6 +137,7 @@ export default function ModelsHubPage() {
             else if (asked === "runner") setRunnerForm({});
           },
           model: setDeployModel,
+          engine: setDeployWith,
         }}
       />
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -590,13 +592,16 @@ export default function ModelsHubPage() {
         <DeployModelWizard
           shelf={shelf}
           asked={deployModel}
+          engine={deployWith}
           onClose={() => {
             setShowDeploy(false);
             setDeployModel("");
+            setDeployWith("");
           }}
           onDeployed={() => {
             setShowDeploy(false);
             setDeployModel("");
+            setDeployWith("");
             remember("tab", "models");
             refreshServers();
             refreshBrains();
@@ -671,11 +676,13 @@ const PURPOSES = {
 function DeployModelWizard({
   shelf,
   asked: askedModel,
+  engine: askedEngine,
   onClose,
   onDeployed,
 }: {
   shelf: ModelShelf | null;
   asked: string;
+  engine: string;
   onClose: () => void;
   onDeployed: () => void;
 }) {
@@ -689,7 +696,7 @@ function DeployModelWizard({
   const [targetCtx, setTargetCtx] = useState<number>(32768);
   const [enginePref, setEnginePref] = useState<
     "auto" | "vllm" | "sglang" | "llamacpp"
-  >("auto");
+  >(askedEngine === "sglang" ? askedEngine : "auto");
   const [providerFilter, setProviderFilter] = useState<
     "all" | "lambda" | "gcp" | "shadeform"
   >("all");

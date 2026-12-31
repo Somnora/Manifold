@@ -632,6 +632,21 @@ const install = async (status) => {
   ok(await page.getByRole("button", { name: /^MiniCPM5 15B/, pressed: false }).waitFor()
        .then(() => true, () => false),
      "whoever types another model has chosen none of them");
+  // SGLang had an empty field and no model to begin with (Phase 601).
+  await page.getByLabel("Template", { exact: true }).selectOption("sglang-serve");
+  await model(/^gpt-oss 20B recommended/).waitFor();
+  ok(await sizes.getByRole("button").count() === 4 && await model(/^MiniCPM5 15B/).count() === 0 &&
+     await typed.inputValue() === "",
+     "SGLang has models of its own to start with, and nothing of the other job is left in the form");
+  await model(/^gpt-oss 20B/).click();
+  const parser = page.locator('[name="tool_call_parser"]');
+  ok(await typed.inputValue() === "openai/gpt-oss-20b" && await parser.inputValue() === "gpt-oss",
+     `a click fills in what SGLang calls the form of its tool calls (${await parser.inputValue()})`);
+  await page.getByRole("link", { name: "Rent a machine for gpt-oss 20B", exact: true }).click();
+  await asked.waitFor();
+  ok(await asked.inputValue() === "openai/gpt-oss-20b" &&
+     await form.getByLabel("Program that runs it").inputValue() === "sglang",
+     "and the way to a machine keeps SGLang");
   await page.close();
 }
 
