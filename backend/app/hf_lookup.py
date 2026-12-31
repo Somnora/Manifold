@@ -21,6 +21,8 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
+from .mistral_params import as_config
+
 logger = logging.getLogger("manifold.hf")
 
 # Bytes per parameter by HF dtype name. F32 intentionally included: some
@@ -97,6 +99,10 @@ def _has_python(api: dict) -> bool:
                for sibling in api.get("siblings") or [])
 
 
+def _has_file(api: dict, name: str) -> bool:
+    return any(sibling.get("rfilename") == name for sibling in api.get("siblings") or [])
+
+
 def _is_gguf(names: list[str]) -> bool:
     """Whether the model in a repo with these files is there for llama.cpp only.
 
@@ -155,6 +161,8 @@ def _gives(repo: str, api: dict, names: list[str], architecture: str) -> str | N
         return None
     if _DRAFTS.search(architecture) and not architecture.endswith("ConditionalGeneration"):
         return "drafts"
+    if "config.json" not in names and repo.lower().endswith("-eagle"):
+        return "drafts"         # Mistral's: only the name says it, as SGLang goes by it
     if task == "text-ranking" or architecture.endswith(_SCORES):
         return "scores"
     if ("modules.json" in names or (task in _EMBEDS and architecture.endswith("Model"))
@@ -280,7 +288,7 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # them both ways: by element, which is too few parameters, and since some time
 # in 2026 by parameter, which is too many bytes. The file size tells which.
 _PACKED_METHODS = frozenset({"awq", "gptq", "bnb-4bit", "mxfp4", "mxfp6", "nvfp4",
-                             "int4", "int4-fp8"})
+                             "int4", "int4-fp8", "mixed"})
 
 _GGUF_QUANT_RE = re.compile(
     r"(?:^|[-_./])((?:UD-)?(?:IQ[1-4]_(?:XXS|XS|S|M|NL)"
@@ -732,6 +740,7 @@ def normalize_quantization(raw: Any) -> dict | None:
     elif qm == "modelopt":
         algo = str(raw.get("quant_algo") or "").upper()
         method = ("nvfp4" if "FP4" in algo else
+                  "mixed" if "MIXED" in algo else       # NVIDIA's newer NVFP4 files
                   "fp8" if "FP8" in algo else "modelopt")
     elif qm == "compressed-tensors":
         fmt = str(raw.get("format") or "").lower()
@@ -1206,7 +1215,14 @@ class ModelInspector:
                 if cstatus in (401, 403):
                     refused = _no_files(repo, gated=bool(api.get("gated")),
                                         has_token=bool(token))
-                if cstatus == 404 and _made_from(api):
+                if cstatus == 404 and _has_file(api, "params.json"):
+                    pstatus, params = await self._fetch(
+                        f"{self._base}/{repo}/resolve/{revision}/params.json", headers)
+                    if pstatus < 400 and isinstance(params, dict):
+                        config, note = as_config(params), None
+                    else:
+                        retry_soon = retry_soon or pstatus == 429 or pstatus >= 500
+                elif cstatus == 404 and _made_from(api):
                     made_from, again = await self._config_of(_made_from(api), headers)
                     retry_soon = retry_soon or again
         except Exception as exc:   # noqa: BLE001 - config is optional

@@ -27026,3 +27026,27 @@ than AWQ. `--load-format bitsandbytes` for SGLang: it works for the models that 
 nobody has tried it here.
 
 **Not measured:** none of the minimums on a real card.
+
+## 2026-12-31 - Phase 599: Mistral's own files are read
+
+The planner was asked about the 162 models that are downloaded and talked about most on HuggingFace. Mistral 5 (NemoChonk, 60,000
+downloads in two weeks) came back as "fits", as a model of unknown kind, on eight A100 for 22 dollars an hour. Its repo has a
+`params.json` and no `config.json`, and nobody here read that. vLLM 0.36.0 and SGLang 1.0.1 have no code for it: its maker names a
+fork. The machine would have been paid for in vain. Eleven more of the 30 newest repos of Mistral have only that file, among them the
+NVFP4 files of Mistral Small 4 and Large 3.
+
+**Decided:** `mistral_params.py` puts a `params.json` into the words of a `config.json`, as vLLM does. For the seven models that
+Mistral describes in both files the result is the same in every size that a plan counts with; the names differ. Mistral 5 is the type `mistral_large5`, which
+the table already named as in neither engine; the plan says that first. The weekly family check reads the same file, so Mistral's
+models are no longer left out there, and it says when a release has Mistral 5 (vLLM's main branch does).
+
+Two more things from the same 162 models:
+- NVIDIA's newer NVFP4 files call themselves MIXED_PRECISION, and were "not checked". 2.4 million downloads for one of them.
+- For a GGUF file of a family we do not know, the plan said that the form of its tool calls "is a guess". llama.cpp takes it from the
+  file. 23 of the 36 models with that warning lost it.
+
+**Alternatives:** refusing a model that no engine has: Phase 380 decided against it, because the template takes the newest image, which
+may have the model before our table says so. Naming the maker's fork as an image: code from outside a release, on a machine that has
+the user's token.
+
+**Not measured:** no model of Mistral was started for this.

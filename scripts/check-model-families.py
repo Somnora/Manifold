@@ -37,6 +37,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
+from app.mistral_params import as_config  # noqa: E402
 from app.model_compiler import (  # noqa: E402
     ENCODER_DECODERS, OLD_ENCODERS, SERVED_ANYWAY, cannot_load, engine_has,
     match_recipe, resolve_parsers)
@@ -52,6 +53,9 @@ SAME_REASONING = {
     "nano_v3": "nemotron_v3",                   # a file to load, now built in
     "minimax_m2": "minimax_m2_append_think",    # vLLM's own guide names ours
 }
+# What an engine may call Mistral 5: vLLM's main branch has the first two.
+MISTRAL_5 = {"Mistral5ForCausalLM", "Mistral5ForConditionalGeneration",
+             "MistralLarge5ForCausalLM", "MistralLarge5ForConditionalGeneration"}
 # Where we differ and mean it: part of the model's name, and why.
 ON_PURPOSE = {
     "DeepSeek-V3": "thinks only when it is asked to",
@@ -228,10 +232,9 @@ def check_engines(kinds: dict[str, tuple[str | None, str]]) -> int:
             continue
         types: dict[str, set[bool]] = {}
         for kind, architecture in kinds.values():
-            # Mistral's own files name another architecture than config.json.
-            if kind and architecture and "Mistral" not in architecture \
-                    and engine_has(engine, kind) is not None:
-                types.setdefault(kind, set()).add(architecture in has)
+            if kind and architecture and engine_has(engine, kind) is not None:
+                names = MISTRAL_5 if kind == "mistral_large5" else {architecture}
+                types.setdefault(kind, set()).add(bool(names & has))
         wrong = sorted(kind for kind, found in types.items()
                        if engine_has(engine, kind) not in found)
         for kind in wrong:
@@ -245,16 +248,18 @@ def check_engines(kinds: dict[str, tuple[str | None, str]]) -> int:
 
 
 def model_type(model_id: str) -> tuple[str | None, str]:
-    """Its type and architecture from config.json, as the app reads them.
-    None when it is gated."""
-    try:
-        config = get(f"https://huggingface.co/{model_id}/resolve/main/config.json")
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403, 404):
-            return None, ""
-        raise
-    config = json.loads(config)
-    return config.get("model_type"), (config.get("architectures") or [""])[0]
+    """Its type and architecture from config.json, as the app reads them; Mistral's
+    from its own file, which names what the engines have. None when it is gated."""
+    for name in (("params.json",) if model_id.startswith("mistralai/") else ()) + ("config.json",):
+        try:
+            config = json.loads(get(f"https://huggingface.co/{model_id}/resolve/main/{name}"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403, 404):
+                continue
+            raise
+        config = as_config(config) if name == "params.json" else config
+        return config.get("model_type"), (config.get("architectures") or [""])[0]
+    return None, ""
 
 
 def main() -> int:

@@ -62,7 +62,8 @@ MINIMUMS = {
         "compressed-tensors/nvfp4": (_SCHEMES + "w4a4_nvfp4.py", "CompressedTensorsW4A4Fp4"),
         "compressed-tensors/mxfp4": (_SCHEMES + "w4a4_mxfp4.py", "CompressedTensorsW4A4Mxfp4"),
         "modelopt/fp8": ("modelopt.py", "ModelOptFp8Config"),
-        "modelopt/nvfp4": ("modelopt.py", "ModelOptNvFp4Config")}),
+        "modelopt/nvfp4": ("modelopt.py", "ModelOptNvFp4Config"),
+        "modelopt/mixed": ("modelopt.py", "ModelOptMixedPrecisionConfig")}),
     "sglang": ("python/sglang/srt/layers/quantization/", {
         "fp8": ("fp8.py", "Fp8Config"),
         "mxfp4": ("mxfp4.py", "Mxfp4Config"),
@@ -71,7 +72,9 @@ MINIMUMS = {
         "compressed-tensors/int4": (_SCHEMES + "wNa16.py", "CompressedTensorsWNA16"),
         "compressed-tensors/mxfp4": (_SCHEMES + "w4a16_mxfp4.py", "CompressedTensorsW4A16Mxfp4"),
         "modelopt/fp8": ("modelopt_quant.py", "ModelOptFp8Config"),
-        "modelopt/nvfp4": ("modelopt_quant.py", "ModelOptFp4Config")}),
+        "modelopt/nvfp4": ("modelopt_quant.py", "ModelOptFp4Config"),
+        # What it says of a mixed file is what it says of an NVFP4 one.
+        "modelopt/mixed": ("modelopt_quant.py", "ModelOptFp4Config")}),
 }
 
 # The files that name every option of a server. SGLang's tests keep its two

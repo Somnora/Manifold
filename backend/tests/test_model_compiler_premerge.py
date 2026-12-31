@@ -719,6 +719,7 @@ def test_a_quant_method_with_no_recorded_minimum_says_it_was_not_checked():
     ({"quant_method": "compressed-tensors", "format": "pack-quantized"}, "sglang", a10, t4),
     ({"quant_method": "compressed-tensors", "format": "mxfp4-pack-quantized"}, "vllm", a10, t4),
     ({"quant_method": "modelopt", "quant_algo": "NVFP4"}, "vllm", t4, v100),
+    ({"quant_method": "modelopt", "quant_algo": "MIXED_PRECISION"}, "sglang", a10, t4),
 ])
 def test_four_bit_files_are_checked_against_the_gpu(raw, engine, runs, refuses):
     """Phase 598: five models of our own shelf said "whether this GPU can load it

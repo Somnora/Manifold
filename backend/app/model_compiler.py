@@ -75,10 +75,10 @@ QUANT_MIN_CAPABILITY: dict[str, dict[str, int]] = {
     "vllm": {"fp8": 75, "fbgemm_fp8": 80, "mxfp4": 80, "awq": 75, "gptq": 60,
              "compressed-tensors/fp8": 75, "compressed-tensors/int4": 75,
              "compressed-tensors/nvfp4": 75, "compressed-tensors/mxfp4": 80,
-             "modelopt/fp8": 80, "modelopt/nvfp4": 75},
+             "modelopt/fp8": 80, "modelopt/nvfp4": 75, "modelopt/mixed": 75},
     "sglang": {"fp8": 80, "mxfp4": 80, "awq": 75, "gptq": 60,
                "compressed-tensors/int4": 80, "compressed-tensors/mxfp4": 80,
-               "modelopt/fp8": 89, "modelopt/nvfp4": 80},
+               "modelopt/fp8": 89, "modelopt/nvfp4": 80, "modelopt/mixed": 80},
 }
 # What an engine cannot read at all as Manifold starts it. Files of bitsandbytes
 # are the most downloaded ones that people take for a smaller model.
@@ -2368,7 +2368,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             "read from its chat template, and is tried once the server runs")
     elif parser_confidence == "fallback":
         warnings.append(FALLBACK_RECIPE.note)
-    elif recipe.note:
+    elif recipe.note and recipe is not FALLBACK_RECIPE:     # llama.cpp goes by the template
         warnings.append(recipe.note)
     shown = None if vectors else sees_tools(model, recipe, engine)
     if shown is False and request.workload != "chat":
@@ -2390,7 +2390,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             f"knows: the server may refuse to load it")
     if model.get("refused"):
         if not model.get("error"):          # said above, in the same words
-            warnings.append(model["refused"])
+            warnings.insert(0, model["refused"])
     elif model.get("gated") or (recipe.gated_hint
                                 and not model.get("reachable")):
         warnings.append("gated repo: the server downloads it with the HF_TOKEN "
