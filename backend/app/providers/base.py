@@ -121,6 +121,9 @@ class CloudInstanceTypeSpec(BaseModel):
     gpu_ram_gb: int
     # The machine's own disk, without a filesystem. None = not known.
     disk_gb: Optional[int] = None
+    # The CUDA that the GPU driver of its system image came out with (12.8 is
+    # driver 570). None = not known, or Manifold puts the newest driver in.
+    driver_cuda: Optional[float] = None
     price_cents_per_hour: int
     # Where the price is known to be another one, or known at all: region (as
     # in regions_available) to cents. Empty: one price for every region.

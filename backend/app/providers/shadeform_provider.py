@@ -259,13 +259,13 @@ def offered_regions(row: dict) -> List[str]:
 
 
 def _image_rank(image: str) -> Tuple[float, float]:
-    """(ubuntu version, cuda version) of an image name such as
+    """(cuda version, ubuntu version) of an image name such as
     ubuntu22.04_cuda12.8_shade_os, for picking the newest."""
     match = re.match(r"^ubuntu(\d+(?:\.\d+)?)_cuda(\d+(?:\.\d+)?)_shade_os$",
                      image)
     if not match:
         return (0.0, 0.0)
-    return (float(match.group(1)), float(match.group(2)))
+    return (float(match.group(2)), float(match.group(1)))
 
 
 def choose_os(os_options: Any) -> Optional[str]:
@@ -278,7 +278,8 @@ def choose_os(os_options: Any) -> Optional[str]:
     images such as "ubuntu22.04"; what those ship is not documented, and
     which image is the default when `os` is omitted is not documented
     either. So the image is always chosen here and always sent: the newest
-    Ubuntu, then the newest CUDA.
+    CUDA, then the newest Ubuntu. A container brings its own Ubuntu, and
+    does not start with a driver that is too old for it (Phase 606).
     """
     candidates = [o for o in (os_options or [])
                   if isinstance(o, str) and _image_rank(o) != (0.0, 0.0)]
@@ -350,6 +351,7 @@ def spec_from_row(row: dict) -> Optional[CloudInstanceTypeSpec]:
         gpu_type=gpu_type,
         gpu_ram_gb=vram,
         disk_gb=disk if type(disk) is int and disk > 0 else None,
+        driver_cuda=_image_rank(choose_os(config.get("os_options")) or "")[0] or None,
         # Already integer cents: no conversion, no rounding.
         price_cents_per_hour=row["hourly_price"],
         regions_available=[region_name(cloud, region)

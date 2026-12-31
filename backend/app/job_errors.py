@@ -52,6 +52,10 @@ def _error_at(lines: list[str], at: int) -> str | None:
     return f"{name}: {text}" if text else name
 
 
+# What NVIDIA's part of Docker says when the driver is older than an image asks for.
+_OLD_DRIVER = re.compile(r"unsatisfied condition: (\w+[<>=]+[\d.]+)")
+
+
 def what_the_log_says(lines: Iterable[str], exit_code: int) -> str:
     """A sentence for the error of a job whose container ended with this code, or
     "" when its log names nothing. Without an error in the log it is the last line,
@@ -59,6 +63,9 @@ def what_the_log_says(lines: Iterable[str], exit_code: int) -> str:
     said = [_IN_FRONT.sub("", _COLOURS.sub("", line.rstrip().rsplit("\r", 1)[-1]))
             for line in list(lines)[-LOOK_AT:] if not line.startswith("[manifold]")]
     said = [line for line in said if line.strip()]
+    if driver := next(filter(None, map(_OLD_DRIVER.search, said)), None):
+        return (f". The GPU driver of this machine is too old for the image, which asks "
+                f"for {driver[1]}. Run the job on another machine")
     errors = [error for at in range(len(said)) if (error := _error_at(said, at))]
     if not any("root cause" in line for line in said):
         near = said[-60:]

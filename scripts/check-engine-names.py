@@ -12,7 +12,8 @@ settings and dataset types of a training with Axolotl: it had dropped `sharegpt`
 which the export of agent runs still named (Phase 286). And whether llama.cpp
 still tells the model of a repo from the files beside it as we do (Phase 393). And
 which GPUs vLLM and SGLang take for quantized files (Phase 598), and which one is the
-oldest that their images have code for (Phase 604).
+oldest that their images have code for (Phase 604), and with which GPU drivers the
+images start (Phase 606).
 Reads a few files of the newest releases. Costs nothing.
 
     cd backend && uv run python ../scripts/check-engine-names.py
@@ -20,6 +21,7 @@ Reads a few files of the newest releases. Costs nothing.
 
 import ast
 import itertools
+import json
 import re
 import sys
 import urllib.request
@@ -32,9 +34,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 from app import distill  # noqa: E402
 from app.harness import distill_export  # noqa: E402
 from app.hf_lookup import GGUF_DEFAULT_TAGS, GGUF_HELPERS  # noqa: E402
+from app.image_checker import parse_image_ref  # noqa: E402
 from app.model_compiler import (  # noqa: E402
-    _READS_FORM, ENGINE_MIN_CAPABILITY, FALLBACK_RECIPE, LLAMACPP_HAS, QUANT_MIN_CAPABILITY, QUANT_NOT_READ,
-    RECIPES)
+    _READS_FORM, CUDA_DRIVER, ENGINE_DRIVER, ENGINE_MIN_CAPABILITY, FALLBACK_RECIPE, LLAMACPP_HAS, QUANT_MIN_CAPABILITY, QUANT_NOT_READ,
+    RECIPES, driver_refuses)
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 
@@ -339,10 +342,70 @@ def check_oldest_gpu() -> int:
     return failed
 
 
+def image_settings(image: str) -> dict[str, str]:
+    """The environment that an image sets, read from its registry without a download."""
+    host, repo, tag = parse_image_ref(image)
+    login = ("https://auth.docker.io/token?service=registry.docker.io&"
+             if host == "registry-1.docker.io" else f"https://{host}/token?")
+    token = json.loads(get(f"{login}scope=repository:{repo}:pull"))["token"]
+
+    def ask(what: str) -> dict:
+        request = urllib.request.Request(f"https://{host}/v2/{repo}/{what}", headers={
+            "Authorization": f"Bearer {token}", "User-Agent": "check-engine-names",
+            "Accept": "application/vnd.oci.image.index.v1+json, "
+                      "application/vnd.docker.distribution.manifest.list.v2+json, "
+                      "application/vnd.oci.image.manifest.v1+json, "
+                      "application/vnd.docker.distribution.manifest.v2+json"})
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return json.loads(answer.read())
+    manifest = ask(f"manifests/{tag}")
+    if "manifests" in manifest:
+        manifest = ask("manifests/" + next(
+            one["digest"] for one in manifest["manifests"]
+            if one["platform"]["architecture"] == "amd64"))
+    config = ask(f"blobs/{manifest['config']['digest']}")["config"]
+    return dict(line.split("=", 1) for line in config.get("Env") or [])
+
+
+def starts_with(asks: str, cuda: float, driver: int, brand: str) -> bool:
+    """NVIDIA's own rule for NVIDIA_REQUIRE_CUDA: one of the parts between spaces has to
+    hold, with everything in it that stands between commas."""
+    has = {"cuda": cuda, "driver": driver}
+
+    def holds(condition: str) -> bool:
+        name, how, value = re.fullmatch(r"(\w+)(>=|<|=)([\w.]+)", condition).groups()
+        if name == "brand":
+            return value == brand
+        return has[name] >= float(value) if how == ">=" else has[name] < float(value)
+    return any(all(map(holds, part.split(","))) for part in asks.split())
+
+
+def check_drivers() -> int:
+    """With which GPU drivers the image of each engine starts: what it says itself,
+    against our table."""
+    failed = 0
+    for engine in ENGINE_DRIVER:
+        images = {yaml.safe_load(path.read_text(encoding="utf-8"))["image"]
+                  for path in sorted(TEMPLATES.glob(f"{engine}-*.yaml"))}
+        for image in sorted(images):
+            asks = image_settings(image).get("NVIDIA_REQUIRE_CUDA", "")
+            wrong = [f"{driver} on a {card}" for cuda, driver in CUDA_DRIVER.items()
+                     for brand, card in (("tesla", "A100"), ("geforcertx", "RTX4090"))
+                     if starts_with(asks, cuda, driver, brand)
+                     == bool(driver_refuses(engine, cuda, card))]
+            if wrong or not asks:
+                print(f"FAIL  {image} asks for {asks[:60] or 'nothing we can read'}..., and "
+                      f"ENGINE_DRIVER is wrong for driver {', '.join(wrong) or 'any'}")
+                failed += 1
+            else:
+                print(f"      {image} starts with the GPU drivers that we say")
+    return failed
+
+
 def main() -> int:
     failed = (check_lerobot() + check_axolotl() + check_options() + check_gguf_files()
               + check_llamacpp_kinds() + check_quantized()
-              + check_oldest_gpu())
+              + check_oldest_gpu() + check_drivers())
     for engine, (repo, files) in ENGINES.items():
         for tag, (kind, path) in itertools.product(
                 versions(engine, repo), files.items()):

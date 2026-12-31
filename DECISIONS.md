@@ -27178,3 +27178,28 @@ empty by default, so only who fills it in was concerned.
 person agreed to the price of one. Ending the machine when its job cannot run there: it would have been paid for.
 
 **Not changed:** a launch without a job takes any of the types, as before.
+
+## 2026-12-31 - Phase 606: a model server is not planned beside a GPU driver that its image refuses
+
+An image says in `NVIDIA_REQUIRE_CUDA` with which GPU drivers it starts, and Docker keeps to it: "unsatisfied condition: cuda>=13.2".
+vLLM's asks for CUDA 13.2 or one of the drivers 535, 570, 580 and 590, SGLang's for 13.4 or one of 535 to 610, and neither names a GeForce
+card. Google's machines get driver 580 or newer from us. Shadeform's come with the driver of their system image, and Manifold did not look
+at which one: 41 of the 208 machines on offer have CUDA 12.4 or 12.6, or a GeForce card with a driver older than the image's CUDA (31 December). Of the 31 that
+were free, 5. The server ended there after the boot and a download of many gigabytes, and its error showed only how Docker's message begins.
+
+**Decided:**
+- A machine type has `driver_cuda`, read from the name of the system image that Manifold launches. The planner and the form's list of machines
+  name a machine that the engine's image would refuse, with the reason, and do not choose it. What nobody knows refuses nothing.
+- `ENGINE_DRIVER` is what the images say. The weekly check reads it from the images in their registries again, by NVIDIA's own rule.
+- Of several system images of a machine the one with the newest CUDA is launched, then the newest Ubuntu. It was the other way round.
+- A job that Docker refused for its driver says so, on every cloud and for every image.
+
+**Alternatives:** `NVIDIA_DISABLE_REQUIRE`, which switches the check off: NVIDIA's table of compatible drivers has no 550 and no 560, so the
+server would fail one step later. Putting a new driver on the machine at boot: minutes of paid time, and a machine without a GPU when it goes
+wrong. Leaving these machines out: llama.cpp and every job for CUDA 12 runs on them.
+
+**Not changed:** a job that is sent to such a machine by hand is not refused, it says why it ended. Trainings with Axolotl and LeRobot start
+with driver 550, and not with 560.
+
+**Not measured:** no Shadeform machine was started. That an image named for CUDA 12.4 has driver 550 is how NVIDIA pairs them, Shadeform does
+not document it, so the reason says "should be".

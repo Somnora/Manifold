@@ -176,7 +176,7 @@ from . import placement
 from . import cluster_jobs
 from . import autowake as autowake_module
 from .model_compiler import (SERVING_TEMPLATES, HardwareOption, PlanRequest,
-                             cannot_load, compile_serving_plan, gguf_fit, gpu_arch,
+                             cannot_load, compile_serving_plan, driver_refuses, gguf_fit, gpu_arch,
                              parser_advice, parsers_by_name)
 from .ide_attach import write_ssh_config_block, get_ide_urls
 from .terminal_sessions import (
@@ -3015,6 +3015,7 @@ def create_app(
                 # names a price for are in price_usd_by_region.
                 **({"price_basis_region": basis_region} if basis_region
                    else {}),
+                **({"driver_cuda": t.driver_cuda} if t.driver_cuda else {}),
                 **({"quota_metric": quota_metrics[t.name]}
                    if t.name in quota_metrics else {}),
                 "specs": {"vcpus": t.vcpus, "memory_gib": t.ram_gb,
@@ -3064,12 +3065,15 @@ def create_app(
         if job is None:
             raise HTTPException(404, f"Unknown template '{template}'.")
         from .estimates import too_small
+        from .model_catalog import ENGINE_OF
         for name, machine in machines.items():
             why = (orchestrator.wrong_processor(job, instance_type=name, provider=provider)
                    or too_small(job, SimpleNamespace(
                        name=name, gpus=machine["specs"]["gpus"], gpu_ram_gb=None,
                        gpu_type=machine["gpu_description"],
-                       description=machine["description"])))
+                       description=machine["description"]))
+                   or driver_refuses(ENGINE_OF.get(template, ""),
+                                     machine.get("driver_cuda"), machine["description"]))
             if why:
                 machine["unsuitable"] = why
         return machines
@@ -8612,7 +8616,8 @@ def create_app(
                 description=getattr(spec, "description", "") or "",
                 instance_id=iid, free_vram_gb=free, busy=busy,
                 busy_note=busy_note, port=port,
-                ram_gb=getattr(spec, "ram_gb", None) or None))
+                ram_gb=getattr(spec, "ram_gb", None) or None,
+                driver_cuda=getattr(spec, "driver_cuda", None)))
         return options, skipped
 
     def _launch_options(specs: dict, only_type: str | None = None,
@@ -8676,7 +8681,7 @@ def create_app(
                     regions_offered=regions,
                     description=spec.description,
                     blocked=blocked, storage=near, disk_gb=spec.disk_gb,
-                    ram_gb=spec.ram_gb or None,
+                    ram_gb=spec.ram_gb or None, driver_cuda=spec.driver_cuda,
                     only_its_disk=not orchestrator.providers.get_provider(
                         provider).filesystem_supported))
         return options
