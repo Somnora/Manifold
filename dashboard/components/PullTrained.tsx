@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { WithLinks } from "@/components/WithLinks";
 import { api, type Instance, type PullFrom } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
@@ -28,6 +29,7 @@ export function PullTrained({
   const [name, setName] = useState(file);
   const [chosen, choose] = useState<Source | null>(null);
   const { data: filesystems, error } = usePolling(() => api.filesystems(), ONCE);
+  const { data: status } = usePolling(() => api.settingsStatus(), ONCE);
   const { data: pulls } = usePolling(
     async () => (pulling ? api.modelPulls() : null),
     2000,
@@ -57,6 +59,9 @@ export function PullTrained({
       ? ofFilesystem(on)
       : sources[0];
   if (!chosen && first && instances && (filesystems || error)) choose(first);
+  // Said before the click. Before, somebody was told after it (Phase 627).
+  const noKeys =
+    !!chosen?.from.filesystem && !!status && !status.mock && !status.s3_configured;
   const gone = chosen && !sources.some((s) => s.key === chosen.key);
 
   if (!chosen)
@@ -101,13 +106,18 @@ export function PullTrained({
             if (await onPull(chosen.from, name.trim()))
               setName((before) => (before === name ? "" : before));
           }}
-          disabled={busy || !name.trim() || !!gone}
+          disabled={busy || !name.trim() || !!gone || noKeys}
           title={gone ? `${chosen.label} is not connected.` : undefined}
           className="shrink-0 rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
         >
           {pulling ? "Pulling..." : "Pull"}
         </button>
       </div>
+      {noKeys && (
+        <p className="text-xs text-zinc-600">
+          <WithLinks text="Without a machine this needs Lambda's keys for its storage. They are saved under Settings, S3 storage keys." />
+        </p>
+      )}
       {now && (
         <p className="text-xs text-zinc-500">
           {formatBytes(now.bytes_done)}

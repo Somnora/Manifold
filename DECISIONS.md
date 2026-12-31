@@ -27557,3 +27557,12 @@ folder: "mails" says neither how large the model is nor how it writes its tool c
 **Alternatives:** the same in `parser_advice`, which whoever queues a server gets: a job would wait for Lambda's storage each time, up to 20 seconds.
 
 **Not measured:** Lambda's real storage.
+
+## 2026-12-31 - Phase 627: the form that brings a model here says what it needs
+
+Without a machine a trained model comes from Lambda's storage, which needs keys of its own (Phase 623). Whoever had none learned that after the click.
+
+**Decided:** the form says it as soon as a filesystem is chosen, with the way to Settings, and its button waits for the keys. Over the connection of a
+machine none are needed, so there nothing is said.
+
+**Alternatives:** leaving filesystems out of the list without keys: then nobody learns that this way exists.

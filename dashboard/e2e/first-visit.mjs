@@ -649,6 +649,20 @@ const install = async (status) => {
   await page.getByRole("button", { name: "Pull", exact: true }).click();
   await until(() => pulled.length === 2);
   ok(pulled[1]?.instance_id === box.id && !pulled[1].filesystem, "or over the connection of one that is chosen");
+  // Without the storage's keys it was only said after the click (Phase 627).
+  const itsKeys = (url) => url.pathname === "/settings/status";
+  await page.route(itsKeys, async (route) => route.fulfill({ json: {
+    ...await (await route.fetch()).json(), mock: false, s3_configured: false } }));
+  await visit(page, `${BASE}/jobs`, "/templates");
+  await button("made-small", "Put it on this computer").click();
+  await page.getByText(/^Without a machine this needs Lambda's keys/).waitFor();
+  const press = page.getByRole("button", { name: "Pull", exact: true });
+  ok(await press.isDisabled() && await page.getByRole("link", { name: "Settings, S3 storage keys" }).count() === 1,
+     "without the keys of the storage the form says so, and where they go");
+  await from.selectOption(box.id);
+  ok(await until(() => press.isEnabled()) && await page.getByText(/^Without a machine this needs/).count() === 0,
+     "a machine that is there needs none");
+  await page.unroute(itsKeys);
 
   // The same from the other side: a form that wants the name of something that a job
   // wrote. The file with the held-back questions had to be known by heart.
