@@ -25,7 +25,7 @@ import { useUsualCloud } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
-import { ParameterForm } from "@/components/ParameterForm";
+import { modelField, ParameterForm } from "@/components/ParameterForm";
 import { EstimateWidget } from "@/components/EstimateWidget";
 import { CopyResults, ResultsLine, type ResultsGoTo } from "@/components/JobResults";
 import { TemplateEditor } from "@/components/TemplateEditor";
@@ -70,6 +70,7 @@ function isActiveJob(t: Task): boolean {
 const SHELVES: Record<string, ShelfEngine | undefined> = {
   "vllm-serve": "vllm",
   "sglang-serve": "sglang",
+  "llamacpp-serve": "llamacpp",
 };
 
 export default function JobsPage() {
@@ -86,7 +87,7 @@ export default function JobsPage() {
   );
   const [showsScript, setShowsScript] = useState(false);
   // `at`: a preset that is clicked a second time is filled in again.
-  const [seed, setSeed] = useState<{ model_id: string; parameters?: Record<string, unknown>; at: number } | null>(null);
+  const [seed, setSeed] = useState<{ model_id: string; parameters: Record<string, string>; at: number } | null>(null);
   // What a drafted training config fills into the form of axolotl-finetune,
   // and the files that come along with it. `at`: which draft it was.
   const [training, setTraining] = useState<{
@@ -598,7 +599,13 @@ export default function JobsPage() {
                   // What stands in the form: typing another name chooses none of them.
                   chosen={seed && fitModel === seed.model_id ? seed.model_id : ""}
                   onChoose={(p) =>
-                    setSeed((s) => ({ model_id: p.model_id, parameters: p.parameters, at: (s?.at ?? 0) + 1 }))}
+                    setSeed((s) => ({
+                      model_id: p.model_id,
+                      parameters: Object.fromEntries(
+                        Object.entries(p.parameters ?? {}).map(([name, value]) => [name, String(value)]),
+                      ),
+                      at: (s?.at ?? 0) + 1,
+                    }))}
                 />
               )}
 
@@ -614,7 +621,7 @@ export default function JobsPage() {
                 suggested={engine && shownFit?.parsers?.[engine]}
                 initialValues={
                   engine && seed
-                    ? { model_id: seed.model_id, ...seed.parameters }
+                    ? { [modelField(template)]: seed.model_id, ...seed.parameters }
                     : training?.values
                 }
                 said={said}

@@ -57,11 +57,13 @@ def what_is_wrong(preset: dict, model: dict, serves: str | None) -> list[str]:
         wrong.append(f"does not fit {name}: {card['verdict']}")
     elif card["context_lowered_from"]:
         wrong.append(f"holds {card['context']} tokens on {name}, not {context}")
-    if not engine_has(serves, model["model_type"]):
+    if serves != "llamacpp" and not engine_has(serves, model["model_type"]):
         wrong.append(f"is not in {serves}")
     if card["blocked"]:
         wrong.append(card["blocked"])
-    if plan["requires_remote_code"] is not False:
+    if serves == "llamacpp" and plan["parameters"]["model"] != preset["model_id"]:
+        wrong.append(f"is not in the repo: {plan['parameters']['model']} would be taken")
+    if serves != "llamacpp" and plan["requires_remote_code"] is not False:
         wrong.append("may need the code from its repo")
     if preset["parameters"].get("tensor_parallel", 1) != gpus:
         wrong.append(f"does not use the {gpus} cards of its tier")
@@ -89,7 +91,7 @@ def what_is_wrong_here(preset: dict, model: dict) -> list[str]:
 
 
 async def main() -> int:
-    shelf = [(p, engine) for engine in ("vllm", "sglang") for p in presets(engine)]
+    shelf = [(p, engine) for engine in ("vllm", "sglang", "llamacpp") for p in presets(engine)]
     shelf += [(p, None) for p in STUDENT_PRESETS]
     shelf += [({**p, "model_id": p["model"].split(":")[0], "tier": "this computer"}, "here")
               for p in LOCAL_PRESETS]

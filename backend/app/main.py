@@ -176,7 +176,7 @@ from . import placement
 from . import cluster_jobs
 from . import autowake as autowake_module
 from .model_compiler import (SERVING_TEMPLATES, HardwareOption, PlanRequest,
-                             cannot_load, compile_serving_plan, gpu_arch,
+                             cannot_load, compile_serving_plan, gguf_fit, gpu_arch,
                              parser_advice, parsers_by_name)
 from .ide_attach import write_ssh_config_block, get_ide_urls
 from .terminal_sessions import (
@@ -6378,7 +6378,7 @@ def create_app(
         return {"deleted": task_id}
 
     @app.get("/model-presets")
-    async def model_presets(engine: Literal["vllm", "sglang"] = "vllm"):
+    async def model_presets(engine: Literal["vllm", "sglang", "llamacpp"] = "vllm"):
         """Curated, ungated models for one engine, in groups by the GPU they need."""
         from .model_catalog import presets, sizes
         return {"presets": presets(engine), "sizes": sizes(engine)}
@@ -6391,7 +6391,8 @@ def create_app(
 
     @app.get("/model-presets/machines")
     async def model_presets_machines(
-            provider: str = "lambda", engine: Literal["vllm", "sglang"] = "vllm"):
+            provider: str = "lambda",
+            engine: Literal["vllm", "sglang", "llamacpp"] = "vllm"):
         """The cheapest machine of one cloud for each group of the shelf, and the
         largest group that each of its machines can run (Phase 586). A question of
         its own: the shelf is there at once, also while a cloud does not answer."""
@@ -9333,10 +9334,15 @@ def create_app(
         if spec is not None:
             gpu_description = spec.gpu_type or spec.description
             vram_gb = vram_from_spec(spec)
-        exact = await hf_lookup_fn(model, settings.hf_token) \
-            if hf_lookup_fn else None
+        exact = verdict = None
+        if spec is not None and not model.startswith("/") and (
+                "gguf" in model.lower() or split_model_ref(model)[1]):
+            exact, verdict = gguf_fit(await _model_metadata(model), model,
+                                      _launch_options({resolved: [spec]}))
+        elif hf_lookup_fn:
+            exact = await hf_lookup_fn(model, settings.hf_token)
         result = model_fit(model, instance_type, gpu_description,
-                           exact=exact, vram_gb=vram_gb)
+                           exact=exact, vram_gb=vram_gb, verdict=verdict)
         result["provider"] = resolved
         # The Jobs page offers them beside the fields (Phase 373).
         result["parsers"] = parsers_by_name(model)

@@ -27115,3 +27115,24 @@ plan of an old model: whoever names a model means it. A line in the description 
 well, and the answer says it.
 
 **Not measured:** whether an agent really asks. The description says that the list is newer than what it knows.
+
+## 2026-12-31 - Phase 603: models to start with for llama.cpp, and the right file of each
+
+The third job that serves a model, `llamacpp-serve`, had an empty field as well. Its files are the ones that make a large model small
+enough for a cheaper GPU, and it is the only one of the three that runs Qwen4 without the Python from its repo.
+
+**Decided:**
+- Eight files on a shelf of their own (`GGUF_PRESETS`), for one GPU with 24, 40 or 80 GB, each with the size of its file in the name.
+  Qwen4 35B-A3B is the one to begin with from 40 GB on. Agents get the list as in Phase 602. The weekly shelf check plans them, and
+  fails when a file is gone from its repo.
+- The form's check whether a model fits works for these files too. It guessed from the name: gpt-oss 20B was 42 GB, the file has 12.
+  Now it takes the size of the file and asks the planner, with one conversation of 32,768 tokens, as the job starts it. The share of the
+  memory alone is wrong here: Qwen4 fills 84% of 40 GB and still has room, because it keeps little for each token.
+- Which file is planned when the wanted size is not in the repo, or none was named: `Q4_K` was not in our order, so GLM-5.3 Flash was
+  planned with `Q2_K_S`, the crudest of three, and Qwen3.8 Flash Next in 8 bits for somebody who asked for 4. Now one with as many bits as
+  asked for goes first, then our order, then what is nearest to 4 bits. The warning names the file that was taken.
+
+**Alternatives:** these files on the shelf of vLLM's job: it cannot run them. Eight GPUs: llama.cpp works on them one after the other,
+vLLM is the better choice there. Refusing a size that is not there: the plan costs nothing, and says it.
+
+**Not measured:** none of the eight was started on a GPU for this. The small ones were planned with the same arithmetic as before.

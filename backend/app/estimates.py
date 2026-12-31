@@ -414,7 +414,8 @@ def free_instead(specs, wanted: str, region: str, *, may_launch,
 
 def model_fit(model_id: str, instance_type_name: str,
               gpu_description: str, exact: dict | None = None, *,
-              vram_gb: float | None = None, gpus: int | None = None) -> dict:
+              vram_gb: float | None = None, gpus: int | None = None,
+              verdict: str | None = None) -> dict:
     """Advisory pre-launch check: will this model's weights plausibly fit in
     that GPU's VRAM? Never blocks anything; the caller shows the note.
 
@@ -425,7 +426,8 @@ def model_fit(model_id: str, instance_type_name: str,
 
     `vram_gb` (Phase 114) is the total computed from the provider catalog
     (vram_from_spec); when absent it is parsed from the description, with
-    the GPU count from `gpus` or the description - never from the name."""
+    the GPU count from `gpus` or the description - never from the name.
+    `verdict`: what the planner found, where it was asked (Phase 603)."""
     if vram_gb is None:
         vram_gb = parse_vram_gb(instance_type_name, gpu_description,
                                 gpus=gpus)
@@ -456,14 +458,15 @@ def model_fit(model_id: str, instance_type_name: str,
     source = "" if exact else (" The size is estimated from the model's name, so take this "
                                "as a hint.")
     ratio = est_weights_gb / vram_gb
-    if ratio <= FIT_RATIO:
-        verdict, note = "fits", ""
-    elif ratio <= TIGHT_RATIO:
-        verdict = "tight"
+    if verdict not in ("fits", "tight", "no"):
+        verdict = ("fits" if ratio <= FIT_RATIO else
+                   "tight" if ratio <= TIGHT_RATIO else "no")
+    if verdict == "fits":
+        note = ""
+    elif verdict == "tight":
         note = (f"{sizes} That leaves little room for the text that it works on: it may "
                 f"read only a short one, or run out of memory. A larger GPU is safer.{source}")
     else:
-        verdict = "no"
         note = (f"{sizes} It will {'' if exact else 'probably '}not start there. Choose a larger machine, or a smaller "
                 f"model or version of it.{source}")
     return {**base, "verdict": verdict, "est_weights_gb": est_weights_gb,

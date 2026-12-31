@@ -647,6 +647,20 @@ const install = async (status) => {
   ok(await asked.inputValue() === "openai/gpt-oss-20b" &&
      await form.getByLabel("Program that runs it").inputValue() === "sglang",
      "and the way to a machine keeps SGLang");
+  // The same for llama.cpp, whose field has another name (Phase 603).
+  await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
+  await page.getByLabel("Template", { exact: true }).selectOption("llamacpp-serve");
+  await size(/^40 GB/).click();
+  await model(/^Qwen4 35B-A3B recommended/).click();
+  const file = page.locator('[name="model"]');
+  ok(await sizes.getByRole("button").count() === 3 &&
+     await file.inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" &&
+     await model(/^Qwen4 35B-A3B/).getAttribute("aria-pressed") === "true",
+     "llama.cpp has models to start with too, each with the size of its file");
+  await page.getByRole("link", { name: "Rent a machine for Qwen4 35B-A3B", exact: true }).click();
+  await asked.waitFor();
+  ok(await asked.inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+     "and the way to a machine takes that file along");
   await page.close();
 }
 

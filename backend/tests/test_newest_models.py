@@ -13,14 +13,15 @@ from fastapi.testclient import TestClient
 from app import localmodels, mcp_server
 from app.dispatcher import coerce_parameters
 from app.harness.tools import manifold_ops
-from app.hf_lookup import normalize_quantization
+from app.estimates import model_fit
+from app.hf_lookup import FixtureInspector, normalize_quantization, parse_model_metadata
 from app.local_runners import validate_model_spec
 from app.main import create_app
 from app.model_catalog import (
     LOCAL_PRESETS, MODEL_PRESETS, SIZES, STUDENT_PRESETS, machines_for,
     models_to_start_with, presets, sizes)
 from app.model_compiler import (
-    RECIPES, HardwareOption, PlanRequest, compile_serving_plan, match_recipe)
+    RECIPES, HardwareOption, PlanRequest, compile_serving_plan, gguf_fit, match_recipe)
 from app.templates import load_templates
 from tests.conftest import make_settings
 from tests.test_premerge_bridge import bridge  # noqa: F401 - a fixture
@@ -108,7 +109,60 @@ def test_the_page_asks_about_one_engine(client):
     eight = {"h100": machine("H100 (80 GB SXM5)", 8, 31.92)}
     assert machines_for(eight)["largest"] == {"h100": "8x H100 640GB"}
     assert machines_for(eight, "sglang")["largest"] == {"h100": "H100 80GB"}
-    assert client.get("/model-presets?engine=llamacpp").status_code == 422
+    assert client.get("/model-presets?engine=ollama").status_code == 422
+
+
+# -- and for llama.cpp (Phase 603) -------------------------------------------------
+
+
+def test_llama_cpp_has_files_that_name_their_size():
+    template = load_templates(REPO / "templates")[0]["llamacpp-serve"]
+    shelf = presets("llamacpp")
+    for preset in shelf:
+        assert "GGUF" in preset["model_id"].upper() and preset["model_id"].count(":") == 1
+        coerce_parameters(template, {"model": preset["model_id"], **preset["parameters"]})
+        assert len(preset["note"]) <= 100 and preset["license"]
+        assert re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", preset["released"])
+    for size in sizes("llamacpp"):
+        group = [p for p in shelf if p["tier"] == size["tier"]]
+        assert [p.get("recommended", False) for p in group] == [True] + [False] * (len(group) - 1)
+    assert [s["tier"] for s in sizes("llamacpp")] == ["A10 24GB", "A100 40GB", "H100 80GB"]
+
+
+def test_the_form_checks_the_file_and_not_the_name(tmp_path):
+    """A guess from "8B" said nothing about the quant that was chosen, and a share of
+    the memory nothing about the conversation beside it."""
+    app = create_app(make_settings(tmp_path), mock=True, env_path=tmp_path / ".env",
+                     hf_inspect_fn=FixtureInspector().inspect)
+    client = TestClient(app)
+
+    def said(model):
+        return client.get("/estimate/model-fit", params={
+            "model": model, "instance_type": "gpu_1x_a10"}).json()
+
+    small = said("bartowski/Qwen_Qwen3-8B-GGUF:Q4_K_M")
+    assert small["verdict"] == "fits" and small["est_weights_gb"] == pytest.approx(5.0, abs=0.1)
+    assert small["basis"].startswith("exact")
+    large = said("bartowski/Qwen_Qwen3-8B-GGUF:Q8_0")
+    assert large["est_weights_gb"] > 8
+    # 84% of 40 GB. A share of the memory called that tight, and it holds a conversation.
+    machine = HardwareOption(kind="launch", provider="lambda", instance_type="a100", gpus=1,
+                             vram_per_gpu_gb=40, gpu_arch="ampere", price_usd_per_hour=2,
+                             capacity="available", ram_gb=200)
+    moe = parse_model_metadata("org/m-GGUF", {
+        "siblings": [{"rfilename": "m-Q4_K_M.gguf", "size": 33_500_000_000}], "tags": ["gguf"],
+        "gguf": {"architecture": "qwen4_moe", "context_length": 262_144}}, None)
+    exact, verdict = gguf_fit(moe, "org/m-GGUF:Q4_K_M", [machine])
+    # Nobody knows what this one keeps for each token, so the share decides after all.
+    assert (exact["weights_gb"], verdict) == (33.5, "unknown")
+    told = model_fit("org/m-GGUF:Q4_K_M", "a100", "A100 (40 GB)", exact=exact, vram_gb=40,
+                     verdict=verdict)
+    assert told["verdict"] == "tight"
+    told = model_fit("org/m-GGUF:Q4_K_M", "a100", "A100 (40 GB)", exact=exact, vram_gb=40,
+                     verdict="fits")
+    assert (told["verdict"], told["note"]) == ("fits", "")
+    # A file on the machine has no size that we could read from here.
+    assert said("/data/models/mine-Q4_K_M.gguf")["verdict"] == "unknown"
 
 
 # -- agents choose from it too (Phase 602) -------------------------------------
@@ -153,7 +207,7 @@ async def test_both_lists_of_jobs_carry_them(client):
     of_sessions = await manifold_ops._list_templates(ctx, {}, "owner")
     for told in (of_autopilot, of_sessions):
         with_models = {t["name"] for t in told["templates"] if "models_to_start_with" in t}
-        assert with_models == {"vllm-serve", "sglang-serve"}
+        assert with_models == {"vllm-serve", "sglang-serve", "llamacpp-serve"}
 
 
 def machine(about, gpus, price, **more):

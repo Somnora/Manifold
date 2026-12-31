@@ -367,8 +367,8 @@ export type LocalPreset = {
   note: string;
 };
 export type ShelfSize = { tier: string; gpus: number; gpu_gb: number; like: string };
-// The programs that have models to start with: SGLang takes fewer of them.
-export type ShelfEngine = "vllm" | "sglang";
+// The programs that have models to start with, each one its own.
+export type ShelfEngine = "vllm" | "sglang" | "llamacpp";
 export type ModelShelf = { presets: ModelPreset[]; sizes: ShelfSize[] };
 // What one cloud has for the shelf: the cheapest machine for each group, and the
 // largest group that each of its machines can run.
@@ -1029,7 +1029,7 @@ export type ModelFit = {
   basis: string;
   // What each engine's template takes for a model of this family, going by the
   // name. null: the name does not say which family.
-  parsers?: Record<"vllm" | "sglang", Record<string, string>> | null;
+  parsers?: Partial<Record<ShelfEngine, Record<string, string>>> | null;
 };
 
 export type Utilization = {

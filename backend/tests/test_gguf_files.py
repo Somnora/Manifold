@@ -217,3 +217,20 @@ def test_a_repo_without_any_gguf_stays_what_it_was():
     assert meta["is_gguf"] is False and plan()["engine"] == "vllm"
     got = plan(engine_preference="llamacpp")
     assert got["engine"] == "vllm" and any("has none" in w for w in got["warnings"])
+
+
+@pytest.mark.parametrize("files, model_id, quant", [
+    # GLM-5.3 Flash: whoever named none got Q2_K_S, the crudest one of the three.
+    ({"M-Q2_K_S": 110.0, "M-Q2_K": 133.8, "M-Q4_K": 181.4}, "org/m-GGUF", "Q4_K"),
+    ({"M-Q2_K_S": 110.0, "M-Q2_K": 133.8, "M-Q4_K": 181.4}, "org/m-GGUF:Q4_K_M", "Q4_K"),
+    # Qwen3.8 Flash Next: 8 bits for somebody who asked for 4.
+    ({"M-IQ4_NL": 102.0, "M-NVFP4": 128.6, "M-Q2_K": 83.1, "M-Q8_0": 162.6},
+     "org/m-GGUF:Q4_K_M", "IQ4_NL"),
+    ({"M-Q2_K": 10.0, "M-Q3_K_L": 14.0, "M-Q3_K_S": 12.0}, "org/m-GGUF", "Q3_K_L"),
+    ({"M-Q2_K": 10.0, "M-Q3_K_S": 12.0}, "org/m-GGUF:Q8_0", "Q3_K_S"),
+    ({"M-Q4_K_M": 5.0, "M-Q5_K_M": 6.0, "M-F16": 16.0}, "org/m-GGUF:BF16", "F16")])
+def test_the_nearest_size_is_taken_and_not_the_first_by_name(files, model_id, quant):
+    """Phase 603."""
+    found, warnings = choice(files, model_id)
+    assert found["quant"] == quant
+    assert bool(warnings) == (":" in model_id)

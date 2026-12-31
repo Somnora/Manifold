@@ -1548,8 +1548,8 @@ class PlanRequest:
 
 
 # UD-Q4_K_M is Unsloth's Q4_K_M, and so are the others.
-GGUF_PREFERENCE = ("Q4_K_M", "Q4_K_XL", "Q5_K_M", "Q6_K", "Q8_0",
-                   "Q4_K_S", "IQ4_XS", "Q4_0", "BF16", "F16")
+GGUF_PREFERENCE = ("Q4_K_M", "Q4_K", "Q4_K_XL", "Q5_K_M", "Q6_K", "Q8_0",
+                   "Q4_K_S", "IQ4_NL", "IQ4_XS", "Q4_0", "BF16", "F16")
 _ONLINE_QUANTS = frozenset({"auto", "none", "fp8"})
 _VERDICT_RANK = {"fits": 0, "tight": 1, "unknown": 2, "no": 3}
 _CAPACITY_RANK = {"available": 0, "unknown": 1, "none": 2}
@@ -1700,6 +1700,24 @@ def select_engine(model: dict, request: PlanRequest
     return "vllm", warnings
 
 
+def gguf_fit(model: dict, ref: str, machine: list[HardwareOption]
+             ) -> tuple[dict | None, str | None]:
+    """For the fit check of the Jobs page: the size of the file that llama-server
+    loads for this name, and whether it fits this machine as llamacpp-serve starts it.
+    A share of the memory says too little: a file of 84% has room for a conversation
+    when the model keeps little for each token (Qwen4), and none when it keeps much."""
+    if not model.get("is_gguf"):
+        return None, None
+    plan = compile_serving_plan(
+        model, PlanRequest(model_id=ref, workload="chat", target_context=32768,
+                           max_num_seqs=1, engine_preference="llamacpp"),
+        machine, require_fit=False)
+    if not plan["candidates"] or plan.get("weights_gb") is None:
+        return None, None
+    return ({"params_b": None, "weights_gb": plan["weights_gb"], "gated": bool(model.get("gated"))},
+            plan["candidates"][0]["verdict"])
+
+
 def _gguf_choice(model: dict, request: PlanRequest
                  ) -> tuple[dict | None, list[str]]:
     """(the file that llama-server will load, warnings). Its `tag` is what the
@@ -1721,20 +1739,31 @@ def _gguf_choice(model: dict, request: PlanRequest
         hit = gguf_of_tag(files, wanted)
         if hit:
             return {**hit, "tag": wanted}, warnings
-        has = sorted({f["quant"] for f in files})
-        warnings.append(f"quant {wanted} is not in this repo (has "
-                        f"{', '.join(has)}); picked by the "
-                        f"default order instead")
     # A file with less than a tenth of the largest one is no whole model, whatever
     # its name: a LoRA, a draft in a form that llama.cpp does not know as one.
     largest = max((f["size_gb"] or 0 for f in files), default=0)
     whole = [f for f in files if f["tag"]
              and (f["size_gb"] is None or f["size_gb"] >= largest / 10)]
     by_quant = {f["quant"].upper().removeprefix("UD-"): f for f in reversed(whole)}
-    for quant in GGUF_PREFERENCE:
-        if quant in by_quant:
-            return by_quant[quant], warnings
-    return whole[0] if whole else {**gguf_of_tag(files, None), "tag": None}, warnings
+    known = [quant for quant in GGUF_PREFERENCE if quant in by_quant]
+    as_many_bits = [q for q in known if wanted and _bits(q) == _bits(wanted)]
+    if known:
+        found = by_quant[(as_many_bits or known)[0]]
+    elif whole:     # the first by name is the crudest one, as a rule: Q2_K, Q3_K_M
+        found = min(whole, key=lambda f: (abs(_bits(f["quant"]) - 4), -(f["size_gb"] or 0)))
+    else:
+        found = {**gguf_of_tag(files, None), "tag": None}
+    if wanted:
+        has = ", ".join(sorted({f["quant"] for f in files}))
+        warnings.append(f"quant {wanted} is not in this repo (has {has}): "
+                        f"planned with {found['quant']} instead")
+    return found, warnings
+
+
+def _bits(quant: str) -> int:
+    """About how many bits this quant keeps of each number: 4 for "UD-Q4_K_M"."""
+    number = re.search(r"\d+", quant)
+    return int(number[0]) if number else 16
 
 
 def _weights(model: dict, request: PlanRequest, engine: str

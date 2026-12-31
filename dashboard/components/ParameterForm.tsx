@@ -25,6 +25,10 @@ const FEW = 4;
 
 // The whole point of this component: it renders ANY template's parameter
 // schema. Adding a new template YAML requires zero frontend changes.
+// The field with the model of a job that has one: llamacpp-serve calls it `model`.
+export const modelField = (t: Template) =>
+  t.parameters.find((p) => p.name === "model_id" || p.name === "model")?.name ?? "model_id";
+
 export function ParameterForm({
   template,
   onSubmit,
@@ -53,9 +57,8 @@ export function ParameterForm({
   // What comes along from the start: the file of a field by the field's name,
   // and files that no field names.
   initialFiles?: { fields: Record<string, Picked>; more: Along[] };
-  // Fires with the effective model_id value (typed, seeded, or default) so
-  // the page can run the advisory model-vs-VRAM fit check. "" when the
-  // template has no model_id parameter.
+  // Fires with the model in the form (typed, seeded, or default) so the page
+  // can run the advisory model-vs-VRAM fit check. "" for a job without one.
   onModelChange?: (model: string) => void;
   // What the family of the chosen model needs in some fields. Only offered:
   // somebody's own version of a model can need something else.
@@ -84,6 +87,7 @@ export function ParameterForm({
   const [others, setOthers] = useState<Along[]>(() => initialFiles?.more ?? []);
 
   const currentValue = (p: TemplateParameter) => valueOf(p, values);
+  const modelParam = template.parameters.find((p) => p.name === modelField(template));
 
   // A preset's other values belong to its model, its parsers above all: with
   // those of another one a server can give empty answers. So the ones that
@@ -91,10 +95,10 @@ export function ParameterForm({
   function change(name: string, value: string) {
     setValues((v) => {
       const next = { ...v, [name]: value };
-      if (name !== "model_id" || !initialValues?.model_id) return next;
-      if (value === initialValues.model_id) return { ...initialValues, ...next };
+      if (name !== modelParam?.name || !initialValues?.[name]) return next;
+      if (value === initialValues[name]) return { ...initialValues, ...next };
       for (const [key, seeded] of Object.entries(initialValues)) {
-        if (key !== "model_id" && next[key] === seeded) delete next[key];
+        if (key !== name && next[key] === seeded) delete next[key];
       }
       return next;
     });
@@ -109,7 +113,6 @@ export function ParameterForm({
       change(name, `${names_file?.below ? "" : "inbox/"}${chosen[0].name}`);
   }
 
-  const modelParam = template.parameters.find((p) => p.name === "model_id");
   const modelValue = modelParam ? currentValue(modelParam) : "";
   useEffect(() => {
     onModelChange?.(modelValue);

@@ -252,6 +252,89 @@ MODEL_PRESETS = [
 ]
 
 
+# The same for llamacpp-serve (Phase 603): GGUF files, whose quant makes a model as
+# small as a GPU needs it. `model_id` goes into the job's field `model`. Qwen4 stands
+# only here: vLLM and SGLang run the Python from its repo.
+GGUF_PRESETS = [
+    {
+        "label": "MiniCPM5 15B",
+        "model_id": "openbmb/MiniCPM5-15B-A2.5B-GGUF:Q4_K_M",
+        "vram_gib": 24,
+        "tier": "A10 24GB",
+        "released": "2026-11",
+        "license": "Apache-2.0",
+        "recommended": True,
+        "note": "Fast for what it can do: 15B, of which 2.5B work on each word. "
+                "Calls tools.",
+    },
+    {
+        "label": "Gemma 4 12B",
+        "model_id": "google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0",
+        "vram_gib": 24,
+        "tier": "A10 24GB",
+        "released": "2026-06",
+        "license": "Apache-2.0",
+        "note": "Google's own 4-bit files. Reads pictures too.",
+    },
+    {
+        "label": "gpt-oss 20B",
+        "model_id": "ggml-org/gpt-oss-20b-GGUF:MXFP4",
+        "vram_gib": 24,
+        "tier": "A10 24GB",
+        "released": "2025-08",
+        "license": "Apache-2.0",
+        "note": "OpenAI's open model. Older, and very widely used.",
+    },
+    {
+        "label": "Qwen4 35B-A3B",
+        "model_id": "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+        "vram_gib": 40,
+        "tier": "A100 40GB",
+        "released": "2026-12",
+        "license": "Apache-2.0",
+        "recommended": True,
+        "note": "The newest here. vLLM and SGLang do not run it as it is.",
+    },
+    {
+        "label": "Qwen3.8 27B",
+        "model_id": "ggml-org/Qwen3.8-27B-GGUF:Q4_K_M",
+        "vram_gib": 40,
+        "tier": "A100 40GB",
+        "released": "2026-08",
+        "license": "Apache-2.0",
+        "note": "Careful and slower: all of its 27B work on each word.",
+    },
+    {
+        "label": "Qwen3.6 35B-A3B",
+        "model_id": "ggml-org/Qwen3.6-35B-A3B-GGUF:Q4_K_M",
+        "vram_gib": 40,
+        "tier": "A100 40GB",
+        "released": "2026-04",
+        "license": "Apache-2.0",
+        "note": "Good at code, and fast: 3B of its 35B work on each word.",
+    },
+    {
+        "label": "Qwen4 35B-A3B, 8-bit",
+        "model_id": "ggml-org/Qwen4-35B-A3B-GGUF:Q8_0",
+        "vram_gib": 80,
+        "tier": "H100 80GB",
+        "released": "2026-12",
+        "license": "Apache-2.0",
+        "recommended": True,
+        "note": "The newest here, in files that lose almost nothing.",
+    },
+    {
+        "label": "gpt-oss 120B",
+        "model_id": "ggml-org/gpt-oss-120b-GGUF:MXFP4",
+        "vram_gib": 80,
+        "tier": "H100 80GB",
+        "released": "2025-08",
+        "license": "Apache-2.0",
+        "note": "OpenAI's large open model. Older, and very widely used.",
+    },
+]
+
+
 def presets(engine: str = "vllm") -> list[dict]:
     """The shelf as the Jobs page fills it in: each model with the parsers of
     its family, the ones that a deployment gives it. vllm-serve alone takes
@@ -261,6 +344,8 @@ def presets(engine: str = "vllm") -> list[dict]:
     the GPUs gets that too, as in a deployment (Phase 586): Ergo has no other way.
 
     For SGLang there are fewer models, and it calls the parsers by other names."""
+    if engine == "llamacpp":        # it reads the parsers out of the file itself
+        return [{**preset, "parameters": {}} for preset in GGUF_PRESETS]
     shelf = []
     for preset in MODEL_PRESETS:
         different = preset.get("sglang") if engine == "sglang" else {}
@@ -288,7 +373,7 @@ def _shares_experts(preset: dict) -> dict:
 
 
 # The jobs that have models to start with, and the engine that each one runs.
-ENGINE_OF = {"vllm-serve": "vllm", "sglang-serve": "sglang"}
+ENGINE_OF = {"vllm-serve": "vllm", "sglang-serve": "sglang", "llamacpp-serve": "llamacpp"}
 
 
 def models_to_start_with(template: str) -> dict:
