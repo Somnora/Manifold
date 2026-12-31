@@ -446,28 +446,25 @@ def model_fit(model_id: str, instance_type_name: str,
         return {**base, "verdict": "unknown", "est_weights_gb": None,
                 "note": ""}
     if exact:
-        est_weights_gb, quant = exact["weights_gb"], "stored-dtype"
+        est_weights_gb = exact["weights_gb"]
     else:
-        bytes_pp, quant = parse_quant_bytes(model_id)
+        bytes_pp, _ = parse_quant_bytes(model_id)
         est_weights_gb = round(params_b * bytes_pp, 1)
-    count = "" if params_b is None else f"(~{params_b:g}B params) "
+    sizes = (f"This model takes about {est_weights_gb:.0f} GB, and the machine has "
+             f"{vram_gb:.0f} GB of GPU memory.")
+    # The page said this below every note, also below one with the real size.
+    source = "" if exact else (" The size is estimated from the model's name, so take this "
+                               "as a hint.")
     ratio = est_weights_gb / vram_gb
     if ratio <= FIT_RATIO:
         verdict, note = "fits", ""
     elif ratio <= TIGHT_RATIO:
         verdict = "tight"
-        note = (
-            f"Tight fit: ~{est_weights_gb:.0f} GB of {quant} weights "
-            f"{count}in {vram_gb:.0f} GB VRAM leaves little "
-            f"room for KV cache. Expect a small context window or an OOM; "
-            f"a bigger GPU is safer."
-        )
+        note = (f"{sizes} That leaves little room for the text that it works on: it may "
+                f"read only a short one, or run out of memory. A larger GPU is safer.{source}")
     else:
         verdict = "no"
-        note = (
-            f"Unlikely to fit: ~{est_weights_gb:.0f} GB of {quant} weights "
-            f"{count}will not load into {vram_gb:.0f} GB "
-            f"VRAM. Pick a bigger GPU or a smaller/more quantized model."
-        )
+        note = (f"{sizes} It will {'' if exact else 'probably '}not start there. Choose a larger machine, or a smaller "
+                f"model or version of it.{source}")
     return {**base, "verdict": verdict, "est_weights_gb": est_weights_gb,
             "note": note}

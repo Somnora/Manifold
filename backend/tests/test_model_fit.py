@@ -67,7 +67,8 @@ def test_the_night_we_lost_27b_int4_does_not_fit_an_a10():
     fit = model_fit("Qwen/Qwen3.5-27B-GPTQ-Int4", "gpu_1x_a10",
                     "A10 (24 GB PCIe)", gpus=1)
     assert fit["verdict"] in ("tight", "no")
-    assert fit["note"]
+    assert fit["note"].endswith("The size is estimated from the model's name, so take this "
+                                "as a hint.")
     assert "estimated from the model name" in fit["basis"]
 
 
@@ -159,7 +160,10 @@ def test_a_size_without_a_parameter_count_is_enough():
     fit = model_fit("acme/two-files", "gpu_1x_a10", "A10 (24 GB PCIe)", gpus=1,
                     exact={"params_b": None, "weights_gb": 25.4, "gated": False})
     assert fit["verdict"] == "no" and fit["params_b"] is None
-    assert fit["note"].startswith("Unlikely to fit: ~25 GB of stored-dtype weights will not")
+    # The page said "estimated from the model name" below this one as well (Phase 593).
+    assert fit["note"] == (
+        "This model takes about 25 GB, and the machine has 24 GB of GPU memory. It will not "
+        "start there. Choose a larger machine, or a smaller model or version of it.")
 
 
 def test_no_exact_falls_back_to_name_parse():

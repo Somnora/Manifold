@@ -26920,3 +26920,14 @@ beside a shelf that had moved on. `test_newest_models.py` compares them, so whoe
 
 **Not changed:** Ollama's names (`qwen3:8b`), whose list Manifold does not check, and the models of the made-up
 history in the demo.
+
+## 2026-12-31 - Phase 593: where the size of a model comes from
+
+Below the note about a model that is too large for a machine, the Jobs page said "Estimated from the model name, so
+treat it as a sanity check". It said so in every case. Mostly the size is the real one, asked of HuggingFace.
+
+**Decided:** the backend writes that sentence, because it knows which of the two it was, and only below an estimate.
+The note itself says two sizes and what to do, without fp16, KV cache and OOM: whoever picks a model on that page may
+never have run one.
+
+**Alternatives:** the page reads `basis` and chooses a sentence: the same knowledge in a second place.

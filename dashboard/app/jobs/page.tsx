@@ -688,8 +688,7 @@ export default function JobsPage() {
                         : "border-amber-200 bg-amber-50 text-amber-700"
                     }`}
                   >
-                    <WithLinks text={shownFit.note} /> Estimated from the model name, so treat it as a
-                    sanity check, not a guarantee.
+                    <WithLinks text={shownFit.note} />
                     {shownFit.verdict === "no" && serverTemplates.has(selected) && (
                       <>
                         {" "}
