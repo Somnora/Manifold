@@ -53,6 +53,7 @@ from .job_files import JobFiles, earlier_name, sha256_of_the_first
 from .job_results import JobResults
 from .model_compiler import (cannot_load, has_to_start_with, least_on_gpu_gb,
                              longest_text, too_much_context)
+from . import own_machine
 from .orchestrator import (CLUSTER_NODE_GONE_OUTCOMES, LaunchRejected, launch_progress,
                            Orchestrator, TerminationBlocked, TerminationRefused,
                            TurnedOff, launch_gone, nodes_are_separate_machines,
@@ -6515,6 +6516,8 @@ class Dispatcher:
                 purpose=(f"harness:{session} " if session else "")
                 + f"only for {_job(job)}",
                 allow_fallback_types=not job.get("exact_type"),
+                suits=lambda spec: own_machine.suits(
+                    self.orchestrator, template, spec, provider),
                 # Chain attribution (Phase 79): the loop launches, but the
                 # PERSON is whoever enqueued the job.
                 created_by=job.get("created_by"))

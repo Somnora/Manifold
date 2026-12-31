@@ -20,7 +20,9 @@ launch:
   backoff_max_seconds: 120
   # Ordered fallback instance types tried when the requested type has no
   # capacity, e.g. [gpu_1x_a10, gpu_1x_a100_sxm4]. Each fallback must still
-  # pass the budget guard or it is skipped.
+  # pass the budget guard or it is skipped, and so is one that the job cannot
+  # run on when the machine is only for that job. A model that is deployed gets
+  # the machine it was planned for, never one of these.
   fallback_instance_types: []
   # How long to wait for a launched instance to reach "active" with an IP.
   # SXM4/large multi-GPU boots routinely run 15-30+ min on Lambda's side;

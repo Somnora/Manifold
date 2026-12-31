@@ -18,6 +18,15 @@ MACHINE_ARGS = ("instance_type", "region", "filesystem", "provider")
 ON_THE_CARD = "launched only for this job, and terminated when the job ends"
 
 
+def suits(orchestrator, template, spec, provider: str) -> bool:
+    """Whether another type of config.yaml's `fallback_instance_types` may stand in
+    for the one that a job was queued with. Until Phase 605 any did: the job waited
+    for ever on a machine that was rented for it alone."""
+    return template is None or not (
+        orchestrator.wrong_processor(template, instance_type=spec.name, provider=provider)
+        or too_small(template, spec))
+
+
 async def check(orchestrator, template, parameters: dict, *, provider: str | None,
                 gpu_type: str | None, region: str | None,
                 filesystem: str | None, created_by: str | None) -> float:

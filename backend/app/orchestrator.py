@@ -433,6 +433,7 @@ class LaunchPlan:
     extra_filesystems: list[str] = field(default_factory=list)
     # The GPU of each candidate in words, for the machine's name.
     gpus: dict[str, str] = field(default_factory=dict)
+    fixed_type: bool = False         # config.yaml's fallback types do not count
     # Phase 118: set only for a node of a cluster with MORE than one node.
     # The boot script then puts the host firewall in first (admitting sshd
     # and this UDP port from the public network), and a tailscale mesh
@@ -472,6 +473,7 @@ class LaunchAdmission:
     added_count: int
     capacity_warnings: list[str]
     gpus: dict[str, str] = field(default_factory=dict)      # of each candidate
+    fixed_type: bool = False         # config.yaml's fallback types do not count
 
 
 @dataclass
@@ -1534,6 +1536,7 @@ class Orchestrator:
         extra_filesystems: list[str] | None = None,
         bootstrap: str = "",
         allow_fallback_types: bool = True,
+        suits: Callable[..., bool] | None = None,
     ) -> dict:
         """Validate and admit a launch; returns the persisted launch row.
 
@@ -1573,6 +1576,9 @@ class Orchestrator:
         its instance type: an autowake alias names one machine, and its
         operator approved that machine's price, so the launch tries that
         type only and never config.yaml's launch.fallback_instance_types.
+        `suits` is asked about each of those types (with its catalog entry)
+        when the machine is for one job that cannot run on every GPU: a type
+        that it says no to is not tried (Phase 605).
         Every guard is unchanged either way.
 
         Two steps since Phase 118, with nothing awaited between them: the
@@ -1590,7 +1596,7 @@ class Orchestrator:
             max_active_seconds=max_active_seconds, provider=provider,
             created_by=created_by, purpose=purpose,
             extra_filesystems=extra_filesystems, bootstrap=bootstrap,
-            allow_fallback_types=allow_fallback_types, added_count=1)
+            allow_fallback_types=allow_fallback_types, suits=suits, added_count=1)
         return self._commit_launch(admission, name=name)
 
     async def check_launch(self, **launch) -> "LaunchAdmission":
@@ -1628,6 +1634,7 @@ class Orchestrator:
         extra_filesystems: list[str] | None = None,
         bootstrap: str = "",
         allow_fallback_types: bool = True,
+        suits: Callable[..., bool] | None = None,
         added_count: int = 1,
         policy_label: str = "launch",
     ) -> "LaunchAdmission":
@@ -1859,14 +1866,17 @@ class Orchestrator:
                 created_by=created_by,
             )
 
-        # Fallback types must exist, independently fit the budget, AND
-        # pass the same policy the requested type passed; ones that don't
-        # are skipped rather than failing the launch.
+        # Fallback types must exist, suit what the machine is for,
+        # independently fit the budget, AND pass the same policy the
+        # requested type passed; ones that don't are skipped rather than
+        # failing the launch.
         candidates = [instance_type]
         fallbacks = (self.settings.launch.fallback_instance_types
                      if allow_fallback_types else ())
         for fb in fallbacks:
             if fb == instance_type or fb in candidates or fb not in types:
+                continue
+            if suits is not None and not suits(types[fb]):
                 continue
             if current_spend + types[fb].price_in(region) > budget_cents:
                 continue
@@ -1888,6 +1898,7 @@ class Orchestrator:
             ssh_key_file=key_file,
             price_cents=price,
             candidates=candidates,
+            fixed_type=not allow_fallback_types,
             prices={t: types[t].price_in(region) for t in candidates},
             idle_timeout_seconds=idle_timeout_seconds,
             max_lifetime_seconds=max_lifetime_seconds,
@@ -1995,6 +2006,7 @@ class Orchestrator:
             provider=admission.provider,
             extra_filesystems=list(admission.extra_filesystems),
             gpus=dict(admission.gpus),
+            fixed_type=admission.fixed_type,
         )
 
     def _commit_launch(self, admission: "LaunchAdmission", *,
@@ -6952,8 +6964,10 @@ class Orchestrator:
             error=f"No capacity after {attempts} "
                   f"attempt{'' if attempts == 1 else 's'}: no "
                   f"{' or '.join(plan.types_to_try)} is free in {plan.region}. "
-                  + (hint or "Try again later, launch in another region, or "
-                             "add fallback types in config.yaml."),
+                  + (hint or ("Try again later or launch in another region."
+                              if plan.fixed_type else
+                              "Try again later, launch in another region, or "
+                              "add fallback types in config.yaml.")),
         )
         return None
 

@@ -8899,16 +8899,14 @@ def create_app(
         capsule recording the model's HuggingFace commit."""
         return await _deploy(req, current_principal())
 
-    async def _deploy(req: ModelDeployRequest, principal: str, *,
-                      allow_fallback_types: bool = True) -> dict:
+    async def _deploy(req: ModelDeployRequest, principal: str) -> dict:
         """The body of POST /models/deploy, with the principal passed in.
 
         A function of its own since Phase 117 so an autowake alias wakes
         through EXACTLY this code (see _autowake_deploy) rather than a
         copy of it: the same planner, the same request_launch guards, the
         same capsule and audit row. `principal` is who the launch and the
-        task are attributed to. allow_fallback_types=False is passed only
-        by a caller that pinned its instance type."""
+        task are attributed to."""
         # Before anything is planned or launched (see enqueue_task).
         if not storable(req.model_dump()):
             raise HTTPException(422, UNSTORABLE_TEXT)
@@ -9052,7 +9050,10 @@ def create_app(
                 max_active_seconds=req.max_active_seconds,
                 provider=provider, created_by=principal,
                 purpose=req.purpose,
-                allow_fallback_types=allow_fallback_types)
+                # The model was measured against this machine, and the server's
+                # parameters are for it: a 61 GB model was sent to a 24 GB A10
+                # that stood in for an H100 (Phase 605).
+                allow_fallback_types=False)
         else:
             target_instance = req.target_instance_id or hardware.get(
                 "instance_id")
@@ -9154,8 +9155,7 @@ def create_app(
     async def _autowake_deploy(alias: dict, wake_id: str) -> dict:
         req = _autowake_request(
             alias, autowake_module.wake_purpose(alias, wake_id))
-        result = await _or_wake_refused(_deploy(
-            req, alias["created_by"], allow_fallback_types=False))
+        result = await _or_wake_refused(_deploy(req, alias["created_by"]))
         return {"launch": result["launch"], "task": result["task"]}
 
     async def _autowake_check(alias: dict) -> float:

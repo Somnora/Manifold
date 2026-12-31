@@ -27160,3 +27160,21 @@ generation: two to keep up for each job.
 **Not changed:** jobs across a cluster are not checked. A generation that nobody recognises refuses nothing.
 
 **Not measured:** Whisper on a B200. Its engine has the code since November, the CUDA libraries in the image are from before that GPU.
+
+## 2026-12-31 - Phase 605: a machine that stands in for a full one suits the job
+
+`launch.fallback_instance_types` were compared with the budget and the policy, not with what the machine was for. Tried with the mock cloud:
+a picture job whose A10 was full got a B200, for which its image has no code (Phase 604). It then waited for ever, "ready", beside a machine
+of $6.99 an hour that was rented for it alone. And a 61 GB model that was planned for an H100 was sent to an A10 with 24 GB. The list is
+empty by default, so only who fills it in was concerned.
+
+**Decided:**
+- `request_launch` takes `suits`, which is asked about each fallback type. A job with a machine of its own passes the checks that its first
+  machine passed: the processor, the GPU generation, the memory. A type that does not suit is not tried, and the job waits for its own.
+- A model that is deployed gets the machine it was planned for or none, as an alias that wakes and the agents already did.
+- "Add fallback types in config.yaml" is no longer advised where they do not count.
+
+**Alternatives:** a plan for each fallback type of a deploy: its parameters differ by machine (`tensor_parallel`, `--dtype half`), and the
+person agreed to the price of one. Ending the machine when its job cannot run there: it would have been paid for.
+
+**Not changed:** a launch without a job takes any of the types, as before.
