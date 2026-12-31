@@ -409,6 +409,11 @@ exits); start it first and point the batch jobs at that box with
 fine-tune with `stop_server=true`, or it waits. `llm-eval` asks a served
 model to judge unless `judge_base_url` names an API; beside a server that
 keeps the whole GPU the student answers on the CPU, which is slow.
+Serve the merged student with `deploy_model(purpose=...,
+model_id="/data/models/<name>")` and `target_instance_id`, or
+`auto_launch=true` with `filesystem`. With the user's S3 keys Manifold
+reads its size and parsers there; without them a new GPU needs
+`instance_type` too.
 `generate_training_config` asks a brain
 for the axolotl YAML and validates it, but returns it for the user to
 review: it saves nothing and starts nothing. Teacher/judge API keys ride
