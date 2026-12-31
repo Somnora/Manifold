@@ -261,7 +261,7 @@ CONFIG = ("base_model: x  # small\ndatasets:\n  - path: /data/synthesized/kept.j
 @pytest.fixture
 def broken_off(train):
     (train.data / "synthesized").mkdir()
-    (train.data / "synthesized" / "kept.jsonl").write_text("{}\n")
+    (train.data / "synthesized" / "kept.jsonl").write_text(rows_of(9))
     train(CONFIG, finished=False)
     for step in (9, 30, 200):
         checkpoint(train, step)
@@ -290,7 +290,7 @@ def test_another_training_does_not_go_on_from_it(broken_off, what):
             shutil.rmtree(folder)
         checkpoint(broken_off, 30)
     elif what == "data":
-        (broken_off.data / "synthesized" / "kept.jsonl").write_text("{}\n{}\n")
+        (broken_off.data / "synthesized" / "kept.jsonl").write_text(rows_of(9, 9))
     elif what == "no note":     # begun by an earlier version of Manifold
         (broken_off.data / "output" / "lora-out" / "manifold-run.json").unlink()
     result, there = broken_off(config, finished=what == "finished")
