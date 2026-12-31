@@ -61,7 +61,7 @@ export function PullTrained({
   if (!chosen && first && instances && (filesystems || error)) choose(first);
   // Said before the click. Before, somebody was told after it (Phase 627).
   const noKeys =
-    !!chosen?.from.filesystem && !!status && !status.mock && !status.s3_configured;
+    !!chosen && "filesystem" in chosen.from && !!status && !status.mock && !status.s3_configured;
   const gone = chosen && !sources.some((s) => s.key === chosen.key);
 
   if (!chosen)
