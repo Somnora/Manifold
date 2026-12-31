@@ -115,7 +115,7 @@ export default function JobsPage() {
   // What a job that has succeeded left for the next one: a training file or a model for
   // the panels below the form, and the filesystem it is on. `at`: which click it was.
   const [trainsOn, setTrainsOn] = useState({ file: "", at: 0 });
-  const [pulls, setPulls] = useState({ file: "", at: 0 });
+  const [pulls, setPulls] = useState({ file: "", on: "", at: 0 });
   const [filesOn, setFilesOn] = useState("");
   const [showGraph, setShowGraph] = useState(false);
   const [error, setError] = useState("");
@@ -256,7 +256,7 @@ export default function JobsPage() {
   const writtenBefore = (job: string) => writtenFor(job, tasks ?? [], templates);
   function goOn(step: NextStep, filesystem: string) {
     const at = Date.now();
-    if (step.pulls) setPulls({ file: step.pulls, at });
+    if (step.pulls) setPulls({ file: step.pulls, on: filesystem, at });
     if (!step.job) return;
     setSelected(step.job);
     setSeed(null);
@@ -267,12 +267,27 @@ export default function JobsPage() {
       setDrafting(true);
     } else formRef.current?.scrollIntoView({ behavior: "smooth" });
   }
+  // A model can come here without its machine only from a filesystem of Lambda.
+  const wroteModel = (tasks ?? []).some(
+    (t) => t.template === "gguf-quantize" && t.status === "succeeded",
+  );
+  const { data: lambdaDisks } = usePolling(
+    async () => (wroteModel ? api.filesystems() : null),
+    ONCE,
+    `${wroteModel}`,
+  );
   const cardOf = (t: Task) => {
     const template = templates.find((one) => one.name === t.template);
+    const disk = wroteTo(t.output_paths)[0]?.filesystem;
     return {
       task: t,
       template,
-      next: nextSteps(t, template, connected.some((i) => i.id === t.instance_id)),
+      next: nextSteps(
+        t,
+        template,
+        connected.some((i) => i.id === t.instance_id) ||
+          !!lambdaDisks?.some((f) => f.name === disk),
+      ),
       onNext: goOn,
     };
   };
@@ -929,6 +944,7 @@ export default function JobsPage() {
           <OwnItLocallyPanel
             key={pulls.at}
             pulls={pulls.file}
+            pullsFrom={pulls.on}
             instances={instances}
             onStarted={() => router.push("/models")}
           />

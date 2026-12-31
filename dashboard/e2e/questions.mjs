@@ -390,7 +390,9 @@ async function endedByName(page, box, fleet, launched) {
       named.push(new URL(route.request().url()).searchParams.get("confirm_owner"));
       return named.at(-1) === "night-agent" ? route.fulfill({ json: done }) : route.fulfill({
         status: 409, json: { detail: "launched by 'night-agent'", refused: true,
-          owner: "night-agent", purpose: "nightly evaluation", caller: "owner",
+          owner: "night-agent", caller: "owner",
+          // A job's is the name of its template, which nobody calls it by.
+          purpose: path.startsWith("/tasks/") ? "llm-eval" : "nightly evaluation",
           override: { confirm_owner: "night-agent" } } });
     });
     return named;
@@ -400,7 +402,8 @@ async function endedByName(page, box, fleet, launched) {
     await press();
     await question.waitFor();
     const text = await question.innerText();
-    ok(text.includes("nightly evaluation"), `${what}: the page asks, and says what it is for`);
+    ok(/nightly evaluation|as: Compare a trained model with its teacher\./.test(text),
+       `${what}: the page asks, and says what it is for`);
     await question.getByRole("button", { name: "Leave it" }).click();
     await sleep(300);
     ok(named.join() === "" && named.length === 1 && await page.getByText("launched by 'night-agent'").count() === 0,

@@ -89,14 +89,14 @@ function stepsAfter(task: Task, template: Template | undefined): NextStep[] {
     }));
 }
 
-/** `machineIsThere`: the machine that it ran on is still connected. A model comes to
- *  this computer over that connection. */
+/** `canPull`: a model that it wrote can come to this computer, from the machine that it ran
+ *  on or from the filesystem. */
 export const nextSteps = (
   task: Task,
   template: Template | undefined,
-  machineIsThere: boolean,
+  canPull: boolean,
 ): NextStep[] =>
-  stepsAfter(task, template).filter((s) => !s.later && (!s.pulls || machineIsThere));
+  stepsAfter(task, template).filter((s) => !s.later && (!s.pulls || canPull));
 
 export type Written = {
   name: string;

@@ -27474,3 +27474,25 @@ training file. Both directions read one list, `dashboard/lib/nextJobs.ts`, which
 the newest by itself: with two models in work it is the wrong one half of the time, and nobody would look.
 
 **Not changed:** a job whose history was cleared is not offered. Its files are still on the Storage page.
+
+## 2026-12-31 - Phase 623: a trained model comes to this computer after its machine has ended
+
+A job on a GPU of its own ends that machine when it is done. For the job that makes a small copy of a model this meant: the button "Put it on this computer" was
+gone with the machine, and the form for it said that no machine is connected. The file was still on the filesystem. The Storage page could download it, into the
+folder for downloads, where nothing starts it.
+
+**Decided:**
+
+- `POST /models/pull` takes a third source, `filesystem`, and reads the file from Lambda's storage as the Storage page does (Phase 507). It is the same pull as
+  the others: one at a time for a name, kept as `.partial` when it breaks off, and an earlier model of the name stays.
+- The storage has no checksum for a part of a file. What has arrived counts only when the note beside it names the same filesystem and the same version (ETag).
+  Otherwise the pull begins again.
+- The form lists machines and filesystems together. A connected machine that has the model comes first, because it needs no keys. The button is on the card when
+  the machine is there or the filesystem is one of Lambda's.
+
+**Alternatives:** a rented machine that only hands over the file: it costs money and minutes for what the storage does for nothing. Moving a file from the folder
+for downloads into the library: a second step that somebody has to know about.
+
+**Not changed:** the volumes of Google Cloud. They cannot be read without a machine.
+
+**Not measured:** Lambda's real storage. The tests use the stand-in for it, and those of Phase 507 a small S3 server.

@@ -2,13 +2,14 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { api, ApiError, type Instance, type LocalModel } from "@/lib/api";
+import { api, ApiError, type Instance, type LocalModel, type PullFrom } from "@/lib/api";
 import { useIntoView } from "@/lib/useIntoView";
 import { usePolling } from "@/lib/usePolling";
 import { ask } from "@/components/Ask";
-import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { PullTrained } from "@/components/PullTrained";
 import { StartRunner } from "@/components/StartRunner";
+import { WithLinks } from "@/components/WithLinks";
 import { formatBytes } from "@/lib/format";
 
 // The models on this computer: the one you trained (Phase 85), which lives on
@@ -19,13 +20,16 @@ export function OwnItLocallyPanel({
   instances,
   onModelsPage = false,
   pulls = "",
+  pullsFrom = "",
   onStarted,
 }: {
   instances: Instance[] | null;
   // There it starts open, with the download from Hugging Face above it.
   onModelsPage?: boolean;
-  // A model on a machine that somebody wants here: open, with its name filled in.
+  // A model that somebody wants here: open, with its name filled in. And the
+  // filesystem that it is on.
   pulls?: string;
+  pullsFrom?: string;
   onStarted: () => void;
 }) {
   const [open, setOpen] = useState(onModelsPage || pulls !== "");
@@ -64,6 +68,7 @@ export function OwnItLocallyPanel({
           instances={instances}
           onModelsPage={onModelsPage}
           pulls={pulls}
+          pullsFrom={pullsFrom}
           onStarted={onStarted}
         />
       )}
@@ -75,11 +80,13 @@ function Library({
   instances,
   onModelsPage,
   pulls,
+  pullsFrom,
   onStarted,
 }: {
   instances: Instance[] | null;
   onModelsPage: boolean;
   pulls: string;
+  pullsFrom: string;
   onStarted: () => void;
 }) {
   const {
@@ -91,14 +98,11 @@ function Library({
   } = usePolling(() => api.localModels(), 5000);
   const { data: runners } = usePolling(() => api.localRunners(), 5000);
   const [toRun, setToRun] = useState<string | null>(null);
-  const [pullName, setPullName] = useState(pulls);
   const all = useIntoView<HTMLDivElement>(pulls !== "", library !== null);
-  const machine = useMachine(instances);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
 
-  const source = machine.picked ?? machine.connected[0];
   // null: not known yet.
   const llama = runners?.engines.llamacpp ?? null;
   const runs = (name: string) =>
@@ -111,18 +115,18 @@ function Library({
     try {
       setNote(await action());
       refresh();
+      return true;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
+      return false;
     } finally {
       setBusy("");
     }
   }
 
-  const pull = () =>
+  const pull = (from: PullFrom, name: string) =>
     act("pull", async () => {
-      const r = await api.pullModel(source.id, pullName.trim());
-      // It took minutes, and the next name can stand there by now.
-      setPullName((now) => (now === pullName ? "" : now));
+      const r = await api.pullModel(from, name);
       return (
         `Pulled ${r.name} (${formatBytes(r.bytes)}) to your library.` +
         (r.earlier_kept_as
@@ -261,43 +265,14 @@ function Library({
         </>
       )}
 
-      {source ? (
-        <div className="flex flex-wrap items-end gap-2">
-          {machine.machines.length > 1 && (
-            <label className="block text-xs font-medium text-zinc-600">
-              Machine
-              <MachineSelect
-                of={machine}
-                className="mt-1 block rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
-              />
-            </label>
-          )}
-          <label className="block min-w-0 flex-1 text-xs font-medium text-zinc-600">
-            Pull a .gguf from {source.name || source.id}
-            <input
-              className="mt-1 block w-full min-w-0 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
-              value={pullName}
-              onChange={(e) => setPullName(e.target.value)}
-              placeholder="my-student.gguf"
-              title="The gguf-quantize output, a filename under <filesystem>/models."
-            />
-          </label>
-          <button
-            onClick={pull}
-            disabled={busy !== "" || !pullName.trim() || machine.lost !== ""}
-            title={machine.lost && `${source.name} is ${machine.lost}.`}
-            className="shrink-0 rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
-          >
-            {busy === "pull" ? "Pulling..." : "Pull"}
-          </button>
-        </div>
-      ) : (
-        <p className="text-[11px] text-zinc-500">
-          A model you trained on a machine comes here over that
-          machine&apos;s connection, so <strong>pull it before you
-          terminate</strong>. No machine is connected now.
-        </p>
-      )}
+      <PullTrained
+        instances={instances}
+        file={pulls}
+        on={pullsFrom}
+        busy={busy !== ""}
+        pulling={busy === "pull"}
+        onPull={pull}
+      />
 
       {note && (
         <p className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
@@ -306,7 +281,7 @@ function Library({
       )}
       {error && (
         <p className="whitespace-pre-wrap rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-          {error}
+          <WithLinks text={error} />
         </p>
       )}
       {toRun && (

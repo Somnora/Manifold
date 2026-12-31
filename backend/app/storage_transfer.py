@@ -117,6 +117,16 @@ class Download:
         self.total, self._mark = self._reading.total, self._reading.mark
         self._at = 0
 
+    @property
+    def mark(self) -> str:
+        """Another one when the file was changed."""
+        return self._mark
+
+    def go_on(self, at: int) -> None:
+        """The first `at` bytes arrived earlier."""
+        self.close()
+        self._at = at
+
     async def pieces(self) -> AsyncIterator[bytes]:
         try:
             while self._at < self.total:

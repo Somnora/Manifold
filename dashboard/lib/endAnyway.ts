@@ -1,5 +1,6 @@
 import { ask } from "@/components/Ask";
 import { ApiError } from "@/lib/api";
+import { jobTitle } from "@/lib/jobGoals";
 
 // What somebody else started, an agent with a token of its own for example,
 // is only ended by whoever names them (confirm_owner). The page showed that
@@ -25,7 +26,8 @@ export async function endAnyway<T>(
     const yes = await ask({
       title: `${verb} what ${owner} started?`,
       text:
-        (said.purpose ? `It is described as: ${said.purpose}. ` : "") +
+        // A job's is the name of its template.
+        (said.purpose ? `It is described as: ${jobTitle(String(said.purpose))}. ` : "") +
         `You did not start it. ` +
         (verb === "End"
           ? `If it looks idle, it may still be loading a model, so ask `

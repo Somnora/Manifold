@@ -400,8 +400,7 @@ a 500-row scorecard. Two ways to the GPU:
 ## 9. Own it locally
 
 A scorecard you like means the student is worth keeping. Right now it lives
-on a filesystem you reach by paying for an instance. Three steps take it off
-that filesystem for good.
+on a filesystem. Three steps bring it to your own computer.
 
 > **Stop the teacher before you train.** vLLM takes 90% of the card by
 > default, so on a 24 GB A10 a live teacher holds ~21.6 GB and
@@ -427,18 +426,20 @@ Q4; F16 skips quantization entirely. An earlier file of the same name stays, as
 `<name>-before-<time>.gguf`.
 
 **Pull it home.** Jobs page, or Models page -> **On this computer** ->
-**Own it locally** -> name the .gguf -> Pull.
-It comes down the managed SSH connection into your library at
-`<data dir>/models`, written to a `.partial` and renamed only when the last
+**Own it locally** -> name the .gguf -> Pull. The card of the finished job
+has a button that opens this form with the name filled in.
+It comes over the connection of a running machine, or straight from the
+filesystem, into your library at `<data dir>/models`, written to a `.partial` and renamed only when the last
 byte lands, so an interrupted transfer never leaves a half file that looks
 like a model. Start the same pull again and it goes on where it stopped, after
-making sure that the file on the instance is still the same one. Manifold says
+making sure that the file there is still the same one. Manifold says
 so before it starts when the model does not fit on this computer. An earlier
 model of the same name stays, as `<name>-before-<time>.gguf`.
 
-> **Pull before you terminate.** Once the machine is gone the file is still on the
-> filesystem. The Storage page can download it from there, with S3 keys and in a
-> region where Lambda offers that. Otherwise it takes another machine.
+> **When the machine has ended,** the file is still on the filesystem. The form
+> offers it "without a machine". That takes Lambda's S3 keys and a region where
+> Lambda offers this. Otherwise it takes another machine, so pull before you
+> terminate.
 
 **Run it.** With llama.cpp on your machine (`brew install llama.cpp`), **Run**
 beside the file starts it, and Manifold stops it when it quits. If Ollama is on

@@ -11,6 +11,8 @@ Phase 85 + Phase 121 upgrades:
 - Phase 162: a pull that succeeded has the right file. One pull at a time
   writes a model; one that goes on first makes sure that the file is still the
   same; the Hub's own SHA-256 is compared.
+- Phase 623: a filesystem's storage is a third source, for a model whose
+  machine has ended.
 - Phase 582: a note beside each .partial says where the rest of it is, so that
   a pull goes on after Manifold was closed (`recall`), and never on top of
   another file that has the same name.
@@ -43,6 +45,8 @@ import httpx
 from .connections import CommandTimeout
 from .disk import disk_is_full, hash_file, keep_room, replace_file
 from .hub_links import hub_path
+from .storage import StorageClient
+from .storage_transfer import Download
 from .uploads import UploadRefused, sha256_there
 
 logger = logging.getLogger("manifold.localmodels")
@@ -373,7 +377,7 @@ def is_installed(name: str, installed: list[str]) -> bool:
 class PullJob:
     pull_id: str
     name: str
-    source: str | None                    # "sftp" | "huggingface" | None: not known
+    source: str | None                    # "sftp" | "huggingface" | "storage" | None: not known
     status: str = "running"               # "running" | "succeeded" | "failed" | "cancelled"
                                           # | "unfinished": of an earlier Manifold
     bytes_done: int = 0
@@ -386,8 +390,10 @@ class PullJob:
     error: str | None = None
     started_at: str = field(default_factory=_utcnow)
     finished_at: str | None = None
-    # Where it comes from: hf_repo and hf_filename, or instance_id.
+    # Where it comes from: hf_repo and hf_filename, instance_id, or filesystem.
     origin: dict = field(default_factory=dict)
+    # What the storage calls this version of the file.
+    mark: str | None = None
     _final: Path | None = field(default=None, repr=False)
     _started_mono: float = field(default_factory=time.monotonic, repr=False)
     _task: asyncio.Task | None = field(default=None, repr=False)
@@ -434,6 +440,7 @@ class PullJob:
             "hf_repo": self.origin.get("hf_repo"),
             "hf_filename": self.origin.get("hf_filename"),
             "instance_id": self.origin.get("instance_id"),
+            "filesystem": self.origin.get("filesystem"),
         }
 
 
@@ -516,7 +523,7 @@ class PullManager:
         somebody has to say again where the rest is."""
         try:
             replace_file(note_path(job._final), json.dumps({
-                "source": job.source, "origin": job.origin,
+                "source": job.source, "origin": job.origin, "mark": job.mark,
                 "total_bytes": job.total_bytes, "expected_sha256": expected_sha256,
                 "started_at": job.started_at}))
         except OSError as exc:
@@ -693,6 +700,41 @@ class PullManager:
                 yield (start, int(total) if total.isdigit() else None,
                        sha256 if _SHA256_RE.match(sha256) else None,
                        nothing() if resp.status_code == 416 else resp.aiter_bytes())
+
+        return await self._pull(job, final, source, expected_sha256=expected_sha256)
+
+    async def pull_storage(
+        self,
+        *,
+        name: str,
+        final: Path,
+        storage: StorageClient,
+        filesystem: str,
+        key: str,
+        expected_sha256: str | None = None,
+        job: PullJob | None = None,
+    ) -> dict:
+        """From a filesystem, while no machine runs that has it."""
+        job = job or PullJob(pull_id=new_pull_id(), name=name, source="storage")
+        job.origin = {"filesystem": filesystem}
+
+        @contextlib.asynccontextmanager
+        async def source(there: int, digest: str):
+            note = read_note(final)
+            try:
+                file = await asyncio.to_thread(Download, storage, key)
+            except KeyError:
+                raise LocalModelError(f"{key} is not on {filesystem} any more") from None
+            try:
+                # The storage tells no checksum of a part. What has arrived counts when
+                # it came from this version of the file.
+                start = there if (note.get("origin"), note.get("mark")) == (
+                    job.origin, file.mark) else 0
+                file.go_on(start)
+                job.mark = file.mark
+                yield start, file.total, None, file.pieces()
+            finally:
+                file.close()
 
         return await self._pull(job, final, source, expected_sha256=expected_sha256)
 

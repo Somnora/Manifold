@@ -633,6 +633,22 @@ const install = async (status) => {
   const pull = page.getByPlaceholder("my-student.gguf");
   await pull.waitFor();
   ok(await pull.inputValue() === "mails-8b.gguf", "and a small copy to this computer, with its name filled in");
+  // Its machine does not have that filesystem: as after a job on a GPU of its own, which ends it.
+  const from = page.getByLabel("Pull a model from");
+  const pulled = [];
+  await page.route(`${BASE}/models/pull`, (route) => {
+    pulled.push(route.request().postDataJSON());
+    return route.fulfill({ status: 503, json: { detail: "No keys. They are saved under Settings, S3 storage keys." } });
+  });
+  await page.getByRole("button", { name: "Pull", exact: true }).click();
+  await page.getByRole("link", { name: "Settings, S3 storage keys" }).waitFor();
+  ok(JSON.stringify(pulled) === JSON.stringify([{ filesystem: "second-data", name: "mails-8b.gguf" }]) &&
+     await pull.inputValue() === "mails-8b.gguf",
+     `it comes from the filesystem, without a machine (${JSON.stringify(pulled)})`);
+  await from.selectOption(box.id);
+  await page.getByRole("button", { name: "Pull", exact: true }).click();
+  await page.waitForTimeout(500);
+  ok(pulled[1]?.instance_id === box.id && !pulled[1].filesystem, "or over the connection of one that is chosen");
 
   // The same from the other side: a form that wants the name of something that a job
   // wrote. The file with the held-back questions had to be known by heart.

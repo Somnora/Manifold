@@ -1016,9 +1016,10 @@ class ModelPullRequest(RequestModel):
     # Source 2 (HuggingFace Hub, Phase 121): direct resumable HTTP Range pull.
     hf_repo: str | None = Field(default=None, min_length=3, max_length=200)
     hf_filename: str | None = Field(default=None, min_length=5, max_length=256)
-    # The .gguf's bare filename under DATA_ROOT/models. Required for SFTP;
-    # optional for HuggingFace (defaults to basename of hf_filename).
+    # The .gguf's bare filename under DATA_ROOT/models. Optional for HuggingFace (defaults to basename of hf_filename).
     name: str | None = Field(default=None, min_length=1, max_length=128)
+    # Source 3 (Phase 623): the same file of a filesystem, without a machine.
+    filesystem: str | None = Field(default=None, min_length=1, max_length=128)
     # Optional expected SHA-256 hex digest verified while streaming.
     expected_sha256: str | None = Field(default=None, min_length=64, max_length=64)
     # False (default) waits for completion (HTTP 200); True runs in background
@@ -6625,160 +6626,97 @@ def create_app(
 
     @app.post("/models/pull")
     async def pull_model(req: ModelPullRequest):
-        """Bring a quantized GGUF model home into DATA_ROOT/models (Phase 85 + 121).
+        """Bring a GGUF model into the library on this computer. From one of:
 
-        Supports two mutually exclusive sources, both resumable via `.partial`
-        files and streaming SHA-256 verification:
-        - `instance_id` + `name`: resumable SFTP pull from a connected GPU
-          instance's persistent filesystem (`<filesystem>/models/<name>`).
-        - `hf_repo` + `hf_filename`: direct resumable HTTP Range pull from
-          HuggingFace Hub (uses `HF_TOKEN` from `.env` if set; never logged).
+        - `instance_id` + `name`: `<filesystem>/models/<name>` over the
+          connection of that machine.
+        - `filesystem` + `name`: the same file while no machine runs. Needs
+          Lambda's S3 keys, and a region where Lambda offers it.
+        - `hf_repo` + `hf_filename`: the HuggingFace Hub (with `HF_TOKEN`
+          from `.env` when it is set).
 
-        Default `background=False` waits and returns HTTP 200. Pass
-        `background=True` for HTTP 202 and poll `GET /models/pulls`.
+        One that breaks off goes on when it is asked for again. Waits until
+        the model is here; with `background=true` it answers 202 at once, see
+        GET /models/pulls.
         """
-        has_sftp = bool(req.instance_id)
-        has_hf = bool(req.hf_repo or req.hf_filename)
-        if has_sftp and has_hf:
+        if sum(map(bool, (req.instance_id, req.filesystem,
+                          req.hf_repo or req.hf_filename))) != 1:
             raise HTTPException(
-                422, "specify either instance_id (SFTP pull) or hf_repo + hf_filename (HuggingFace), not both")
-        if not has_sftp and not has_hf:
-            raise HTTPException(
-                422, "specify instance_id + name (SFTP pull) or hf_repo + hf_filename (HuggingFace pull)")
-
-        try:
-            expected_sha = localmodels.validate_sha256(req.expected_sha256)
-        except localmodels.LocalModelError as exc:
-            raise HTTPException(422, str(exc))
-
-        if has_sftp:
-            if not req.name:
-                raise HTTPException(422, "name is required for an instance SFTP pull")
-            try:
-                name = localmodels.validate_gguf_name(req.name)
-                final = localmodels.destination(_library(), name)
-            except localmodels.LocalModelError as exc:
-                raise HTTPException(422, str(exc))
-            _library()
-
-            conn = _connected(req.instance_id)
-            remote = _resolve_remote_path(req.instance_id, f"models/{name}")
-            try:
-                total = await conn.sftp_size(remote, or_root=True)
-            except FileNotFoundError:
-                raise HTTPException(
-                    404,
-                    f"{remote} is not on the instance. gguf-quantize writes "
-                    f"<output_name>.gguf into <filesystem>/models; check the job "
-                    f"finished and the name matches.")
-            except ConnectionError as exc:
-                raise HTTPException(409, str(exc))
-            except Exception as exc:
-                raise HTTPException(502, f"pull failed: {exc}")
-
-            if req.background:
-                job = localmodels.PullJob(
-                    pull_id=localmodels.new_pull_id(),
-                    name=name,
-                    source="sftp",
-                    total_bytes=total,
-                )
-                principal = current_principal()
-                async def _bg_sftp():
-                    res = await pull_manager.pull_sftp(
-                        name=name, final=final, conn=conn, remote_path=remote,
-                        total=total, instance_id=req.instance_id,
-                        touch_activity=dispatcher.touch_activity,
-                        expected_sha256=expected_sha, job=job,
-                    )
-                    db.record_audit(
-                        principal, "model_pull",
-                        f"{req.instance_id}:{remote} -> {final} ({res['bytes_done']} bytes)",
-                    )
-                started = pull_manager.start_background(job, _bg_sftp())
-                db.record_audit(principal, "model_pull_started",
-                                f"sftp {req.instance_id}:{remote} ({started['pull_id']})")
-                return SafeJSONResponse(status_code=202, content={"pull": started})
-
-            try:
-                res = await pull_manager.pull_sftp(
-                    name=name, final=final, conn=conn, remote_path=remote,
-                    total=total, instance_id=req.instance_id,
-                    touch_activity=dispatcher.touch_activity,
-                    expected_sha256=expected_sha,
-                )
-            except ConnectionError as exc:
-                raise HTTPException(409, str(exc))
-            except localmodels.LocalModelError:
-                raise               # _local_model_error
-            except Exception as exc:
-                raise HTTPException(502, f"pull failed: {exc}")
-
-            db.record_audit(current_principal(), "model_pull",
-                            f"{req.instance_id}:{remote} -> {final} "
-                            f"({res['bytes_done']} bytes)")
-            return {
-                "name": name,
-                "path": str(final),
-                "bytes": res["bytes_done"],
-                "sha256": res["sha256"],
-                "resumed_from_bytes": res["resumed_from_bytes"],
-                "earlier_kept_as": res["earlier_kept_as"],
-                "pull_id": res["pull_id"],
-                "suggested_ollama_name": localmodels.default_ollama_name(name),
-            }
-
-        # Source 2: HuggingFace Hub direct resumable pull.
-        if not req.hf_repo or not req.hf_filename:
+                422, "say where the model comes from, with one of: instance_id and name, "
+                     "filesystem and name, or hf_repo and hf_filename")
+        if not (req.hf_repo and req.hf_filename) and (req.hf_repo or req.hf_filename):
             raise HTTPException(
                 422, "both hf_repo and hf_filename are required for a HuggingFace pull")
         try:
-            hf_repo = localmodels.validate_hf_repo(req.hf_repo)
-            hf_filename = localmodels.validate_hf_filename(req.hf_filename)
-            raw_name = req.name or Path(hf_filename).name
-            name = localmodels.validate_gguf_name(raw_name)
+            expected = localmodels.validate_sha256(req.expected_sha256)
+            if req.hf_repo:
+                hf_repo = localmodels.validate_hf_repo(req.hf_repo)
+                hf_filename = localmodels.validate_hf_filename(req.hf_filename)
+            elif not req.name:
+                raise HTTPException(422, "name is required: the .gguf file in <filesystem>/models")
+            name = localmodels.validate_gguf_name(req.name or Path(hf_filename).name)
             final = localmodels.destination(_library(), name)
         except localmodels.LocalModelError as exc:
             raise HTTPException(422, str(exc))
-        _library()
-        hf_token = os.environ.get("HF_TOKEN", "")
+
+        job = localmodels.PullJob(pull_id=localmodels.new_pull_id(), name=name, source=None)
+        file = {"name": name, "final": final, "expected_sha256": expected, "job": job}
+        not_there = (
+            "This is the demo: no job really ran, so there is no model to bring here." if mock
+            else "gguf-quantize writes <output_name>.gguf into <filesystem>/models; check "
+                 "the job finished and the name matches.")
+        if req.instance_id:
+            conn = _connected(req.instance_id)
+            remote = _resolve_remote_path(req.instance_id, f"models/{name}")
+            try:
+                job.total_bytes = await conn.sftp_size(remote, or_root=True)
+            except FileNotFoundError:
+                raise HTTPException(404, f"{remote} is not on the instance. {not_there}")
+            except ConnectionError as exc:
+                raise HTTPException(409, str(exc))
+            except Exception as exc:
+                raise HTTPException(502, f"pull failed: {exc}")
+            job.source, said = "sftp", f"{req.instance_id}:{remote}"
+            pull = partial(
+                pull_manager.pull_sftp, conn=conn, remote_path=remote, total=job.total_bytes,
+                instance_id=req.instance_id, touch_activity=dispatcher.touch_activity, **file)
+        elif req.filesystem:
+            storage, key = await _storage_for(req.filesystem), f"models/{name}"
+            with _storage_errors():
+                found = await run_in_threadpool(storage.look, key)
+            if found is None:
+                raise HTTPException(404, f"{key} is not on {req.filesystem}. {not_there}")
+            job.source, job.total_bytes = "storage", found.size_bytes
+            said = f"{req.filesystem}:{key}"
+            pull = partial(pull_manager.pull_storage, storage=storage,
+                           filesystem=req.filesystem, key=key, **file)
+        else:
+            job.source, said = "huggingface", f"hf:{hf_repo}/{hf_filename}"
+            pull = partial(
+                pull_manager.pull_huggingface, hf_repo=hf_repo, hf_filename=hf_filename,
+                hf_token=os.environ.get("HF_TOKEN", ""), **file)
+
+        principal = current_principal()
+
+        async def whole() -> dict:
+            res = await pull()
+            db.record_audit(principal, "model_pull",
+                            f"{said} -> {final} ({res['bytes_done']} bytes)")
+            return res
 
         if req.background:
-            job = localmodels.PullJob(
-                pull_id=localmodels.new_pull_id(),
-                name=name,
-                source="huggingface",
-            )
-            principal = current_principal()
-            async def _bg_hf():
-                res = await pull_manager.pull_huggingface(
-                    name=name, final=final, hf_repo=hf_repo,
-                    hf_filename=hf_filename, hf_token=hf_token,
-                    expected_sha256=expected_sha, job=job,
-                )
-                db.record_audit(
-                    principal, "model_pull",
-                    f"hf:{hf_repo}/{hf_filename} -> {final} ({res['bytes_done']} bytes)",
-                )
-            started = pull_manager.start_background(job, _bg_hf())
-            db.record_audit(principal, "model_pull_started",
-                            f"hf:{hf_repo}/{hf_filename} ({started['pull_id']})")
+            started = pull_manager.start_background(job, whole())
+            db.record_audit(principal, "model_pull_started", f"{said} ({job.pull_id})")
             return SafeJSONResponse(status_code=202, content={"pull": started})
-
         try:
-            res = await pull_manager.pull_huggingface(
-                name=name, final=final, hf_repo=hf_repo,
-                hf_filename=hf_filename, hf_token=hf_token,
-                expected_sha256=expected_sha,
-            )
-        except localmodels.LocalModelError:
+            with _storage_errors():
+                res = await whole()
+        except ConnectionError as exc:
+            raise HTTPException(409, str(exc))
+        except (localmodels.LocalModelError, HTTPException):
             raise                   # _local_model_error
         except Exception as exc:
-            raise HTTPException(502, f"HuggingFace pull failed: {exc}")
-
-        db.record_audit(current_principal(), "model_pull",
-                        f"hf:{hf_repo}/{hf_filename} -> {final} "
-                        f"({res['bytes_done']} bytes)")
+            raise HTTPException(502, f"pull failed: {exc}")
         return {
             "name": name,
             "path": str(final),

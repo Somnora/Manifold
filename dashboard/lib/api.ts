@@ -1937,10 +1937,10 @@ export const api = {
   askableModels: () => request<{ models: AskableModel[] }>("/models/askable"),
   localModels: () => request<LocalModelLibrary>("/models/local"),
 
-  // Moves a whole model over SSH, so it gets a generous budget: the
+  // Moves a whole model, so it gets a generous budget: the
   // default 30s would report a failure while the transfer was still
   // running, and the user would start it again.
-  pullModel: (instanceId: string, name: string) =>
+  pullModel: (from: PullFrom, name: string) =>
     request<{
       name: string;
       path: string;
@@ -1949,7 +1949,7 @@ export const api = {
       suggested_ollama_name: string;
     }>("/models/pull", {
       method: "POST",
-      body: JSON.stringify({ instance_id: instanceId, name }),
+      body: JSON.stringify({ ...from, name }),
       // Four hours, not 30 minutes. The old budget happened to equal the
       // default idle timeout, so a big model hit the client abort and the
       // instance teardown at the same moment and the failure looked like a
@@ -2437,6 +2437,7 @@ export const api = {
 
   pullModelResumable: (body: {
     instance_id?: string;
+    filesystem?: string;
     name?: string;
     hf_repo?: string;
     hf_filename?: string;
@@ -3037,11 +3038,14 @@ export type HubFiles = {
   memory_gb: number | null; // of this computer
 };
 
+// Where a model that a job wrote is taken from: a machine, or its filesystem.
+export type PullFrom = { instance_id: string } | { filesystem: string };
+
 export type ModelPullJob = {
   pull_id: string;
   name: string;
   // Null: of an older Manifold, which did not write it down.
-  source: "sftp" | "huggingface" | null;
+  source: "sftp" | "huggingface" | "storage" | null;
   // "unfinished": Manifold was closed while it ran.
   status: "running" | "succeeded" | "failed" | "cancelled" | "unfinished";
   bytes_done: number;
@@ -3057,11 +3061,12 @@ export type ModelPullJob = {
   started_at: string | null;
   finished_at: string | null;
   // What has arrived of one that does not run, while it is still there. The
-  // same pull goes on from it: from the Hub, or from that machine.
+  // same pull goes on from it: from the Hub, that machine or that filesystem.
   kept_bytes: number | null;
   hf_repo: string | null;
   hf_filename: string | null;
   instance_id: string | null;
+  filesystem: string | null;
 };
 
 export type HarnessTierPolicy = {

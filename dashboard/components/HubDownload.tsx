@@ -81,7 +81,9 @@ export function HubDownload() {
         name: p.name,
         ...(p.instance_id
           ? { instance_id: p.instance_id }
-          : { hf_repo: p.hf_repo!, hf_filename: p.hf_filename! }),
+          : p.filesystem
+            ? { filesystem: p.filesystem }
+            : { hf_repo: p.hf_repo!, hf_filename: p.hf_filename! }),
         background: true,
       }),
     );
@@ -273,7 +275,12 @@ export function HubDownload() {
               <div>
                 <span className="font-semibold text-zinc-900">{p.name}</span>{" "}
                 <span className="text-zinc-500">
-                  {p.source === "sftp" ? "(from a machine) " : ""}·{" "}
+                  {p.source === "sftp"
+                    ? "(from a machine) "
+                    : p.filesystem
+                      ? `(from ${p.filesystem}) `
+                      : ""}
+                  ·{" "}
                   {STATE[p.status]} · {formatBytes(p.bytes_done)}
                   {p.total_bytes ? ` / ${formatBytes(p.total_bytes)}` : ""}
                   {p.speed_mbps != null ? ` · ${p.speed_mbps} MB/s` : ""}
@@ -298,7 +305,7 @@ export function HubDownload() {
               {/* Of several tries only the newest: they share one file. */}
               {p.kept_bytes != null && pullOf(p.name) === p && (
                 <div className="flex flex-wrap items-center gap-2 font-sans">
-                  {(p.instance_id || (p.hf_repo && p.hf_filename)) && (
+                  {(p.instance_id || p.filesystem || (p.hf_repo && p.hf_filename)) && (
                     <button
                       type="button"
                       disabled={busy !== ""}
