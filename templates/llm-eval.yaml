@@ -64,7 +64,7 @@ parameters:
   - name: instruction
     type: string
     default: ""
-    description: What was asked of each row, for a file in the records format. Rows in the alpaca format carry their own.
+    description: What was asked of each row, for a file that does not say it. Rows from llm-synthesize do.
   - name: port
     type: integer
     default: 8080
@@ -334,6 +334,11 @@ env:
             task = json.dumps(row["record"], ensure_ascii=False)
             if instruction:
                 task = instruction + "\n\n" + task
+            else:
+                try:        # the words it was trained in, from the row's chat
+                    task = str(row["messages"][0]["content"])
+                except (KeyError, IndexError, TypeError):
+                    pass    # a file from before Phase 631
             return task, stored_answer(row["synthesis"])
         return None, None
 

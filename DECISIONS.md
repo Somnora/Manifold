@@ -27596,3 +27596,19 @@ said of the same model that it cannot be served, because there is no config.json
 The plan is worked out by the same code as for a real model.
 
 **Alternatives:** saying nothing about models in the demo: then it would not show what the form does with them.
+
+## 2026-12-31 - Phase 631: what a model wrote can be trained on
+
+The Jobs page leads from "Have a model write training data" over its judge to the training (Phase 619). `llm-synthesize` has two formats, and the one that it
+takes by itself, `records`, had no chat in its rows. So whoever followed the buttons and left the folded field alone paid for a training that could not read one
+row. The guide said so and the page did not. It was found by walking through all six jobs with only what the pages offer.
+
+**Decided:** every row has `messages`, whatever its format. The rest of a row stays as it was, so whoever reads `synthesis_json` notices nothing. The judge now
+sees the instruction for such rows too, and `llm-eval` asks the student in the words that it was trained in, without `instruction` being typed again. The training
+says before it begins when no row has what its config reads: files from before this phase have no chat.
+
+**Alternatives:**
+- `alpaca` as the default: a job that somebody queues every week for its `synthesis_json` would write another shape.
+- The page chooses `alpaca` when somebody comes from that button: an agent and the API would still fall into it.
+
+**Not measured:** a real training on such rows. The chat is the same as in the `alpaca` format.

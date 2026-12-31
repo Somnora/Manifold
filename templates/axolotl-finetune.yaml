@@ -115,6 +115,12 @@ env:
             print(f"manifold: the rows were not measured beforehand "
                   f"({type(exc).__name__}: {str(exc)[:200]})", flush=True)
             return
+        if lengths and not any(lengths):
+            sys.exit(f"manifold: none of the {len(lengths)} rows that were measured has "
+                     f"what the config reads, so nothing was trained. For type: "
+                     f"chat_template that is a chat in messages, for type: alpaca "
+                     f"instruction, input and output. llm-synthesize writes the chat "
+                     f"into every row.")
         long = [n for n in lengths if n > limit]
         if not long:
             return

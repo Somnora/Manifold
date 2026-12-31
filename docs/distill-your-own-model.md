@@ -136,10 +136,8 @@ teacher:
 - `instruction`: the task you want the student to LEARN, written as if to a
   new employee. Example: "Tag this film shot. Reply with JSON only, keys:
   shot_size, camera_move, subject, mood."
-- `output_format`: **`alpaca`**. This is the distillation switch. Rows come
-  out as `{"instruction", "input", "output"}`, and the same once more as a
-  chat in `messages`, which axolotl trains on directly. The default `records`
-  shape is for data-extraction jobs and cannot be trained on.
+- `output_format`: leave it. Each row has the raw record, the teacher's answer,
+  and the same once more as a chat in `messages`, which axolotl trains on.
 - `output_name`: `distill` (files land at `synthesized/distill.jsonl`)
 - `holdout_pct`: **10**. One row in ten is held back into
   `synthesized/eval-distill.jsonl` instead of the training file, keeping the
@@ -285,11 +283,11 @@ logging_steps: 5
 save_strategy: epoch
 ```
 
-**Why `chat_template` and not `alpaca`.** Both read these files. `alpaca` writes
+**Why `chat_template` and not `alpaca`.** `alpaca` writes
 "### Instruction:" and "### Response:" around each pair, and the student learns
 to answer after those words. A server, `llm-eval` and Ollama ask it as a chat, so
-it would never be asked the way it was trained. Rows from before Manifold 0.3.5
-have no `messages`; `llm-judge` adds them to the rows it keeps.
+it would never be asked the way it was trained. It also reads only rows with
+`output_format: alpaca`, and every row has `messages`.
 
 **How long may a row be?** Axolotl trains without every row that is longer than
 `sequence_len` tokens, question and answer together. The job measures your rows

@@ -336,6 +336,16 @@ def test_a_training_without_most_of_its_rows_does_not_begin(with_rows):
     assert there == ["lora-out"]        # and the adapter that is there stays
 
 
+@pytest.mark.parametrize("line", ["type: chat_template", "type: alpaca"])
+def test_rows_that_the_config_does_not_read_are_said_before_the_training(with_rows, line):
+    """Phase 631: {record, synthesis} rows of an older file have no chat."""
+    result, there = with_rows(json.dumps({"record": {"i": 1}, "synthesis": "s"}) + "\n",
+                              LONG.replace("type: chat_template", line), code=1)
+    assert ("manifold: none of the 1 rows that were measured has what the config reads, "
+            "so nothing was trained" in result.stderr)
+    assert there == ["lora-out"]
+
+
 def test_a_few_long_rows_are_named_and_the_training_begins(with_rows):
     result, _ = with_rows(rows_of(*[100] * 19, 101))
     assert "manifold: 1 of the 20 rows that were measured" in result.stdout

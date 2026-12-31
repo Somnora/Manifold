@@ -724,16 +724,44 @@ def test_judge_reads_fences_and_refuses_to_guess_at_prose(tmp_path):
 
 
 def test_judge_warns_when_the_kept_file_is_not_trainable(tmp_path):
-    """A records-shaped file carries {record, synthesis}; axolotl's
-    `type: alpaca` will not train on it. Say so in the log instead of
-    letting it be discovered inside a GPU job."""
+    """A {record, synthesis} file from before Phase 631 has no chat, and axolotl
+    will not train on it. Say so in the log instead of letting it be discovered
+    inside a GPU job."""
     rows = "".join(json.dumps({"record": {"i": i}, "synthesis": "s"}) + "\n"
                    for i in (1, 2))
     result, _, _ = _judge(tmp_path, rows, {"criteria": "c"},
                           reply=score_by_index({1: 9, 2: 9}))
     assert result.returncode == 0, result.stderr
     assert "will NOT train on them" in result.stdout
-    assert "output_format=alpaca" in result.stdout
+    assert "Re-run llm-synthesize" in result.stdout
+
+
+@pytest.mark.parametrize("form", [None, "records", "alpaca"])
+def test_what_a_teacher_wrote_is_trained_on_whatever_its_form(tmp_path, form):
+    """Phase 631: the Jobs page leads from "Have a model write training data" to the
+    training. With the form's own default no row had a chat, so the training that was
+    paid for could not read one of them."""
+    asked = {"output_name": "d", "holdout_pct": 50} | ({"output_format": form} if form else {})
+    result, data, _ = _synthesize(tmp_path, "".join(
+        json.dumps({"i": i}) + "\n" for i in range(4)), asked)
+    assert result.returncode == 0, result.stderr
+    rows, held_back = (_lines(data / "synthesized" / f"{name}.jsonl") for name in ("d", "eval-d"))
+    assert [row["messages"] for row in rows] == [
+        [{"role": "user", "content": f'Tag it.\n\n{{"i": {i}}}'},
+         {"role": "assistant", "content": f'answer for {{"i": {i}}}'}] for i in (0, 2)]
+
+    # The judge reads the instruction too, and says that these rows can be trained on.
+    result, data, state = _judge(tmp_path / "judge", "".join(
+        json.dumps(row) + "\n" for row in rows), {"criteria": "c"},
+        reply=lambda p: json.dumps({"score": 9, "reason": "r"}))
+    assert "kept rows can train a student" in result.stdout, result.stderr
+    assert _lines(data / "synthesized" / "kept-train.jsonl") == rows
+    assert all("Tag it." in json.dumps(p["messages"]) for p in state["chats"])
+
+    # And the student is tested in the words that it was trained in.
+    *_, generated = _eval(tmp_path / "eval", "".join(
+        json.dumps(row) + "\n" for row in held_back), {})
+    assert generated.read_text().count("Tag it.") == 2
 
 
 def test_judge_refuses_a_file_it_cannot_read(tmp_path):

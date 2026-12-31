@@ -81,7 +81,7 @@ parameters:
     type: string
     choices: [records, alpaca]
     default: records
-    description: alpaca = {instruction, input, output} rows, with the same as a chat in messages; axolotl-finetune trains on them as they are. records = {record, synthesis} rows, for other uses.
+    description: records = {record, synthesis} rows, with an answer in JSON read into synthesis_json. alpaca = {instruction, input, output} rows. Both have the same as a chat in messages, which axolotl-finetune trains on.
   - name: teacher_base_url
     type: string
     default: ""
@@ -427,21 +427,22 @@ env:
             failed += 1
             print(f"record {i} failed: {exc}", flush=True)
         else:
+            # Every row says it once more as a chat, for axolotl's `type:
+            # chat_template`: the student is trained in the words that a
+            # server and llm-eval ask it in. `type: alpaca` puts
+            # "### Instruction:" around them, which nobody writes later
+            # (Phase 285). Rows in the records format, which is the default,
+            # had no chat until Phase 631, and could not be trained on.
+            given = json.dumps(record, ensure_ascii=False)
+            chat = [{"role": "user", "content": instruction + "\n\n" + given},
+                    {"role": "assistant", "content": content}]
             if out_format == "alpaca":
-                # Distillation rows. instruction = the task, input = the raw
-                # record, output = the teacher's reply. `messages` says the
-                # same as a chat, for axolotl's `type: chat_template`: the
-                # student is trained in the words that a server and llm-eval
-                # ask it in. `type: alpaca` puts "### Instruction:" around
-                # them, which nobody writes later (Phase 285).
-                given = json.dumps(record, ensure_ascii=False)
+                # instruction = the task, input = the raw record, output =
+                # the teacher's reply.
                 row = {"instruction": instruction, "input": given,
-                       "output": content, "messages": [
-                           {"role": "user",
-                            "content": instruction + "\n\n" + given},
-                           {"role": "assistant", "content": content}]}
+                       "output": content, "messages": chat}
             else:
-                row = {"record": record, "synthesis": content}
+                row = {"record": record, "synthesis": content, "messages": chat}
                 points = as_points(content)
                 if points is not None:
                     row["synthesis_json"] = points   # ready-to-use points

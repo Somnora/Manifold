@@ -85,7 +85,8 @@ to `synthesized/<output_name>.jsonl`:
 ```json
 {"record": {...raw scrape...},
  "synthesis": "{\"name\": \"Jane Doe\", ...}",
- "synthesis_json": {"name": "Jane Doe", ...}}
+ "synthesis_json": {"name": "Jane Doe", ...},
+ "messages": [{"role": "user", ...}, {"role": "assistant", ...}]}
 ```
 
 When the model returns JSON (including ```json fenced blocks), it is parsed
@@ -109,7 +110,7 @@ after 5 minutes, and a run that produced nothing at its end, each with a
 message that says what to do. Progress prints every 25
 records; failures are counted and logged, never silently dropped.
 
-To train a model on the result, use `output_format: alpaca` and go on with
+`messages` says the same as a chat. That is what a model is trained on: go on with
 [distill-your-own-model.md](distill-your-own-model.md).
 
 ## 4. Pull the results down

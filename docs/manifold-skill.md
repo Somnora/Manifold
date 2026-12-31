@@ -398,7 +398,7 @@ hardware, never through the cloud (control loops need milliseconds).
 
 The pipeline, end to end (see https://github.com/Somnora/Manifold/blob/main/docs/distill-your-own-model.md):
 `vllm-serve` a teacher, `llm-synthesize` a dataset from it (set
-`output_format=alpaca` and `holdout_pct=10`), `llm-judge` to score and
+`holdout_pct=10`), `llm-judge` to score and
 keep only the good rows, `axolotl-finetune` a student LoRA, `lora-merge`
 to fold it into the base, `llm-eval` for a blind scorecard against the
 held-out rows. All are templates on one instance. Chain the batch ones

@@ -10,11 +10,10 @@
 #                        input had, so axolotl-finetune can train on it as-is
 #                        (an older alpaca row gets the `messages` it lacks)
 #
-# TRAINABILITY. "Same shape" only means trainable when the upstream
-# llm-synthesize ran with output_format=alpaca. A records-shaped file carries
-# {record, synthesis} keys and axolotl will not train on it.
-# This template says so in its final log lines rather than letting you find
-# out inside a GPU job.
+# TRAINABILITY. axolotl trains on the `messages` of a row, and llm-synthesize
+# writes them in both of its formats. A {record, synthesis} file from before
+# Phase 631 has none and cannot be trained on. This template says so in its
+# final log lines rather than letting you find out inside a GPU job.
 #
 # JUDGE LOCALITY. Same rule as llm-synthesize: the judge must be reachable
 # FROM THE INSTANCE. A vllm-serve job on this instance is (host networking
@@ -342,9 +341,16 @@ env:
                 task = task + "\n\n" + str(row["input"])
             return task, answer_of(row["output"])
         if "record" in row and "synthesis" in row:
-            return (json.dumps(row["record"], ensure_ascii=False),
+            return (asked(row) or json.dumps(row["record"], ensure_ascii=False),
                     answer_of(row["synthesis"]))
         return None, None
+
+    def asked(row):
+        # The task with the instruction in it, from the row's chat.
+        try:
+            return str(row["messages"][0]["content"])
+        except (KeyError, IndexError, TypeError):
+            return ""
 
     rows = []
     with open(in_path) as f:
@@ -507,13 +513,13 @@ env:
           f"dropped {dropped}, unscored {unscored}", flush=True)
     print(f"kept rows -> {kept_path}", flush=True)
     print(f"scored rows -> {scored_path}", flush=True)
-    if alpaca:
+    if alpaca or all(asked(row) for row, _, _ in rows):
         print(f"kept rows can train a student: point an axolotl-finetune "
               f"config at {kept_path} with type: chat_template", flush=True)
     else:
-        print("kept rows are records-shaped {record, synthesis}: axolotl "
-              "will NOT train on them. Re-run llm-synthesize "
-              "with output_format=alpaca if you meant to distill.", flush=True)
+        print("kept rows have no messages: axolotl will NOT train on them. "
+              "Re-run llm-synthesize, which writes them now, if you meant to "
+              "distill.", flush=True)
     if not kept:
         sys.exit(f"no row scored >= {threshold}: nothing to train on. Lower "
                  f"the threshold or fix the criteria (the histogram above "
