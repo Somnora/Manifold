@@ -391,6 +391,7 @@ async function jobPreview() {
     .first().selectOption("vllm-serve");
   const model = page.locator('[name="model_id"]');
   const shows = (name) => page.getByText(`serve: ${name}`, { exact: true }).count();
+  await page.getByRole("button", { name: "Show what will run" }).click();
   await model.fill("org/late");
   await until(() => asked);
   await model.fill("org/new");

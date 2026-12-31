@@ -169,7 +169,8 @@ def test_golden_run_brain_manages_second_gpu(tmp_path, mock_client,
         assert actions == ["list_instance_types", "launch_gpu", "wait",
                            "list_instances", "done"]
         launch_step = run["steps"][1]
-        assert launch_step["result"]["launch"]["status"] == "launching"
+        # What the cloud said, not only that it was asked (Phase 594).
+        assert launch_step["result"]["launch"]["status"] in ("booting", "active")
         instances_step = run["steps"][3]
         assert len(instances_step["result"]["instances"]) == 2
 
