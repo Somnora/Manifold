@@ -27277,3 +27277,20 @@ starting nothing is decided: its launch has its own ending. A job that may run o
 
 **Alternatives:** an idle timeout for such a machine: it would end one that waits for a long download as well. Holding only jobs that can go
 elsewhere, and sending the others so that they fail there: they fail after an image of many gigabytes.
+
+## 2026-12-31 - Phase 611: the form that rents a machine shows the models of the chosen program
+
+"Deploy Any Model" had the models to start with for vLLM, whatever stood under "Program that runs it". With llama.cpp chosen, none of the
+models above it could be run by it. And Qwen4 35B-A3B, the newest model for a single GPU, which only llama.cpp runs without the Python from its
+repo, was to be found under one job of the Jobs page only.
+
+**Decided:** the form asks for the shelf of the program that is chosen, and the way there from the Jobs page keeps llama.cpp as it kept
+SGLang. "Choose for me" has a shelf of its own (`GET /model-presets?engine=auto`): the one of vLLM, and what stands in `GGUF_PRESETS` with
+`only_here`. An agent that asks `plan_model_deployment` without a model and without an engine gets the same list. The recommendation of each
+group stays the one of vLLM, which serves several agents at once better.
+
+**Alternatives:** all models of all three programs in one list: most of them stand there twice then, as other files. Changing the model along
+with the program, from one maker's files to the other's: what somebody chose or typed stays, and the plan says when a program cannot run it.
+
+**Not measured:** Qwen4 on a real GPU. That it fits is the planner's arithmetic with the sizes of the real files: 36.8 of 38 GB on a card with
+40 GB for two conversations of 32,768 tokens.

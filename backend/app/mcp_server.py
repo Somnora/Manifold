@@ -1544,7 +1544,7 @@ async def _models_to_start_with(engine: str, note: str) -> dict:
     """The shelf of the Jobs page, in the words that a choice needs."""
     answer = await _call(
         "plan_model_deployment", "GET", "/model-presets", note=note, args={},
-        params={"engine": engine} if engine in ("sglang", "llamacpp") else None)
+        params={"engine": engine if engine in ("vllm", "sglang", "llamacpp") else "auto"})
     if "presets" not in answer:
         return answer
     needs = {size["tier"]: f"{size['gpus']}x {size['gpu_gb']} GB (like {size['like']})"

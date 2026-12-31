@@ -647,6 +647,24 @@ const install = async (status) => {
   ok(await asked.inputValue() === "openai/gpt-oss-20b" &&
      await form.getByLabel("Program that runs it").inputValue() === "sglang",
      "and the way to a machine keeps SGLang");
+  // That form showed the models of vLLM whatever program was chosen (Phase 611).
+  const program = form.getByLabel("Program that runs it");
+  const offered = form.getByRole("button", { name: /^Qwen4 35B-A3B/ });
+  await form.getByRole("button", { name: /^gpt-oss 20B recommended/, pressed: true }).waitFor();
+  ok(await tab(/GB/).count() === 4, "and shows the models of SGLang there");
+  await program.selectOption("auto");
+  await tab(/^8x 180 GB/).waitFor();
+  await tab(/^40 GB/).click();
+  ok(/Run by llama\.cpp/.test(await offered.innerText()) &&
+     await form.getByRole("button", { name: /recommended/ }).count() === 1,
+     "whoever leaves the program to Manifold is shown what only llama.cpp runs as well");
+  await offered.click();
+  ok(await asked.inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M", "and a click takes it");
+  await program.selectOption("vllm");
+  await form.getByRole("button", { name: /^MiniCPM5 15B/ }).waitFor();
+  await tab(/^40 GB/).click();
+  ok(await offered.count() === 0 && await asked.inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
+     "for vLLM it is not offered, and what stands in the form stays");
   // The same for llama.cpp, whose field has another name (Phase 603).
   await page.goto(`${BASE}/jobs`, { waitUntil: "domcontentloaded" });
   await page.getByLabel("Template", { exact: true }).selectOption("llamacpp-serve");
@@ -659,8 +677,10 @@ const install = async (status) => {
      "llama.cpp has models to start with too, each with the size of its file");
   await page.getByRole("link", { name: "Rent a machine for Qwen4 35B-A3B", exact: true }).click();
   await asked.waitFor();
-  ok(await asked.inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M",
-     "and the way to a machine takes that file along");
+  await form.getByRole("button", { name: /^Qwen4 35B-A3B recommended/, pressed: true }).waitFor();
+  ok(await asked.inputValue() === "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M" &&
+     await program.inputValue() === "llamacpp" && await tab(/GB/).count() === 3,
+     "and the way to a machine takes that file along, to the models of llama.cpp");
   await page.close();
 }
 

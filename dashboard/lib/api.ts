@@ -369,6 +369,8 @@ export type LocalPreset = {
 export type ShelfSize = { tier: string; gpus: number; gpu_gb: number; like: string };
 // The programs that have models to start with, each one its own.
 export type ShelfEngine = "vllm" | "sglang" | "llamacpp";
+// "auto": Manifold is to choose the program for the model.
+export type EngineChoice = ShelfEngine | "auto";
 export type ModelShelf = { presets: ModelPreset[]; sizes: ShelfSize[] };
 // What one cloud has for the shelf: the cheapest machine for each group, and the
 // largest group that each of its machines can run.
@@ -1706,11 +1708,11 @@ export const api = {
   // policy changes by editing policy.yaml and restarting.
   policy: () => request<PolicyDoc>("/policy"),
 
-  modelShelf: (engine: ShelfEngine) =>
+  modelShelf: (engine: EngineChoice) =>
     request<ModelShelf>(`/model-presets?engine=${engine}`),
   localPresets: () =>
     request<{ presets: LocalPreset[]; memory_gb: number | null }>("/local-presets"),
-  presetMachines: (provider: string, engine: ShelfEngine) =>
+  presetMachines: (provider: string, engine: EngineChoice) =>
     request<PresetMachines>(
       `/model-presets/machines?provider=${encodeURIComponent(provider)}&engine=${engine}`,
     ),

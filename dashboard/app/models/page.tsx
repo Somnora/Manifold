@@ -12,7 +12,7 @@ import {
   type ModelPlanCandidate,
   type ModelPlanRequest,
   type ModelPlanResponse,
-  type ModelShelf,
+  type EngineChoice,
   type Volume,
 } from "@/lib/api";
 import { namesJobs } from "@/lib/jobGoals";
@@ -80,7 +80,6 @@ export default function ModelsHubPage() {
     lastSuccess: lrLast,
     refresh: refreshRunners,
   } = usePolling(() => api.localRunners(), 5000);
-  const { data: shelf } = usePolling(() => api.modelShelf("vllm"), ONCE);
   // The model that a link of the Jobs page names.
   const [deployModel, setDeployModel] = useState("");
   const [deployWith, setDeployWith] = useState("");
@@ -590,7 +589,6 @@ export default function ModelsHubPage() {
 
       {showDeploy && (
         <DeployModelWizard
-          shelf={shelf}
           asked={deployModel}
           engine={deployWith}
           onClose={() => {
@@ -674,13 +672,11 @@ const PURPOSES = {
 };
 
 function DeployModelWizard({
-  shelf,
   asked: askedModel,
   engine: askedEngine,
   onClose,
   onDeployed,
 }: {
-  shelf: ModelShelf | null;
   asked: string;
   engine: string;
   onClose: () => void;
@@ -688,15 +684,18 @@ function DeployModelWizard({
 }) {
   const where = useWhere();
   const usualCloud = useUsualCloud();
+  const [enginePref, setEnginePref] = useState<EngineChoice>(
+    askedEngine === "sglang" || askedEngine === "llamacpp" ? askedEngine : "auto",
+  );
+  // Each program has models of its own (Phase 611): the ones for vLLM stood here
+  // also for whoever had chosen llama.cpp, which runs none of them.
+  const { data: shelf } = usePolling(() => api.modelShelf(enginePref), ONCE, enginePref);
   // Until somebody types, the first one of the shelf stands in the form.
   const first = shelf?.presets.find((p) => p.recommended);
   const [typed, setModelId] = useState<string | null>(askedModel || null);
   const modelId = typed ?? first?.model_id ?? "";
   const [workload, setWorkload] = useState<"agent" | "swarm" | "chat">("agent");
   const [targetCtx, setTargetCtx] = useState<number>(32768);
-  const [enginePref, setEnginePref] = useState<
-    "auto" | "vllm" | "sglang" | "llamacpp"
-  >(askedEngine === "sglang" ? askedEngine : "auto");
   const [providerFilter, setProviderFilter] = useState<
     "all" | "lambda" | "gcp" | "shadeform"
   >("all");
@@ -923,6 +922,7 @@ function DeployModelWizard({
             {shelf && (
               <Shelf
                 shelf={shelf}
+                engine={enginePref}
                 cloud={providerFilter === "all" ? usualCloud : providerFilter}
                 machineType=""
                 chosen={modelName(modelId)}
@@ -964,9 +964,7 @@ function DeployModelWizard({
               <select
                 value={enginePref}
                 onChange={(e) =>
-                  setEnginePref(
-                    e.target.value as "auto" | "vllm" | "sglang" | "llamacpp",
-                  )
+                  setEnginePref(e.target.value as EngineChoice)
                 }
                 className="w-full rounded border border-zinc-300 px-2.5 py-1.5"
               >

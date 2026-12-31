@@ -129,6 +129,25 @@ def test_llama_cpp_has_files_that_name_their_size():
     assert [s["tier"] for s in sizes("llamacpp")] == ["A10 24GB", "A100 40GB", "H100 80GB"]
 
 
+def test_whoever_leaves_the_program_to_manifold_sees_what_only_llama_cpp_runs(client):
+    """Phase 611: the form that rents a machine had the models of vLLM only, so the
+    newest one for a single GPU stood under one job, where nobody looks for it."""
+    whole = client.get("/model-presets?engine=auto").json()
+    added = whole["presets"][len(presets()):]
+    assert whole["presets"][:len(presets())] == presets()
+    assert [p["model_id"] for p in added] == [
+        "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M", "ggml-org/Qwen4-35B-A3B-GGUF:Q8_0"]
+    # One is recommended in each group, as on every shelf, and each says what runs it.
+    assert not any(p["recommended"] for p in added)
+    assert all("llama.cpp" in p["note"] for p in added)
+    # Whatever vLLM's shelf has under another name is not shown twice.
+    names = {p["label"].split(" (")[0].split(",")[0] for p in presets()}
+    assert not names & {p["label"].split(",")[0] for p in added}
+    assert whole["sizes"] == client.get("/model-presets").json()["sizes"]
+    machines = "/model-presets/machines?provider=lambda&engine="
+    assert client.get(f"{machines}auto").json() == client.get(f"{machines}vllm").json()
+
+
 def test_the_form_checks_the_file_and_not_the_name(tmp_path):
     """A guess from "8B" said nothing about the quant that was chosen, and a share of
     the memory nothing about the conversation beside it."""
@@ -171,13 +190,14 @@ def test_the_form_checks_the_file_and_not_the_name(tmp_path):
 async def test_an_agent_that_names_no_model_is_told_the_current_ones(bridge):
     """It took one it knew, which is as old as what it learned."""
     told = await mcp_server.plan_model_deployment()
-    assert [m["model_id"] for m in told["models"]] == [p["model_id"] for p in presets()]
+    assert [m["model_id"] for m in told["models"]] == [p["model_id"] for p in presets("auto")]
     first = told["models"][0]
     assert first["gpus"] == "1x 24 GB (like A10)" and first["recommended"] and first["about"]
     assert "plan_model_deployment" in told["next"] and len(json.dumps(told)) < 6_000
-    of_sglang = await mcp_server.plan_model_deployment(engine_preference="sglang")
-    assert [m["model_id"] for m in of_sglang["models"]] == [
-        p["model_id"] for p in presets("sglang")]
+    for engine in ("vllm", "sglang", "llamacpp"):
+        of_one = await mcp_server.plan_model_deployment(engine_preference=engine)
+        assert [m["model_id"] for m in of_one["models"]] == [
+            p["model_id"] for p in presets(engine)]
 
 
 async def test_a_list_that_did_not_come_is_not_an_empty_one(monkeypatch):

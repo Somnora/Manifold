@@ -6,6 +6,7 @@ import { Badge } from "@/components/Badge";
 import { WithLinks } from "@/components/WithLinks";
 import {
   api,
+  type EngineChoice,
   type ModelPreset,
   type ModelShelf as Shelf,
   type ShelfEngine,
@@ -27,10 +28,11 @@ const month = (released: string) =>
     year: "numeric",
   });
 
-// To the form that rents a machine for a model. vLLM is what it takes by itself.
+// To the form that rents a machine for a model. vLLM is what it takes by itself, and
+// what it shows then has a few models more.
 export const deployLink = (model: string, engine?: ShelfEngine) =>
   `/models?action=deploy${model && `&model=${encodeURIComponent(model)}`}${
-    engine === "sglang" ? "&engine=sglang" : ""
+    engine && engine !== "vllm" ? `&engine=${engine}` : ""
   }`;
 
 // The models that start with one click, by the GPU that they need (Phase 586). They
@@ -46,7 +48,7 @@ export function ModelShelf({
   renting = false,
 }: {
   shelf: Shelf;
-  engine?: ShelfEngine;
+  engine?: EngineChoice;
   // Whose machines would run it. Null: not known yet.
   cloud: string | null;
   // The machine that the job would go to, if one is there.
@@ -131,7 +133,7 @@ export function ModelShelf({
         {machines && !cheapest && priced && ` ${cloudName(priced)} lists none.`}{" "}
         {!renting && holds < shown && rent && (
           <Link
-            href={deployLink(rent.model_id, engine)}
+            href={deployLink(rent.model_id, engine === "auto" ? undefined : engine)}
             className="font-medium text-teal-600 hover:underline"
           >
             Rent a machine for {rent.label}

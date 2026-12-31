@@ -253,8 +253,9 @@ MODEL_PRESETS = [
 
 
 # The same for llamacpp-serve (Phase 603): GGUF files, whose quant makes a model as
-# small as a GPU needs it. `model_id` goes into the job's field `model`. Qwen4 stands
-# only here: vLLM and SGLang run the Python from its repo.
+# small as a GPU needs it. `model_id` goes into the job's field `model`.
+# `only_here`: vLLM and SGLang do not run it as it is, because its tokenizer is Python
+# in its repo. Whoever leaves the program to Manifold is shown it as well (Phase 611).
 GGUF_PRESETS = [
     {
         "label": "MiniCPM5 15B",
@@ -293,7 +294,9 @@ GGUF_PRESETS = [
         "released": "2026-12",
         "license": "Apache-2.0",
         "recommended": True,
-        "note": "The newest here. vLLM and SGLang do not run it as it is.",
+        "only_here": True,
+        "note": "New, and fast: 3B of its 35B work on each word. Run by llama.cpp, "
+                "not by vLLM or SGLang.",
     },
     {
         "label": "Qwen3.8 27B",
@@ -321,7 +324,9 @@ GGUF_PRESETS = [
         "released": "2026-12",
         "license": "Apache-2.0",
         "recommended": True,
-        "note": "The newest here, in files that lose almost nothing.",
+        "only_here": True,
+        "note": "3B of its 35B work on each word, and 8 bits lose almost nothing. "
+                "Run by llama.cpp.",
     },
     {
         "label": "gpt-oss 120B",
@@ -343,7 +348,12 @@ def presets(engine: str = "vllm") -> list[dict]:
     arrived as plain text (Phase 373). A family whose experts vLLM shares out over
     the GPUs gets that too, as in a deployment (Phase 586): Ergo has no other way.
 
-    For SGLang there are fewer models, and it calls the parsers by other names."""
+    For SGLang there are fewer models, and it calls the parsers by other names.
+    "auto", when Manifold is to choose the program: those of vLLM, and what only
+    llama.cpp runs."""
+    if engine == "auto":
+        return presets("vllm") + [{**preset, "recommended": False}
+                                  for preset in presets("llamacpp") if preset.get("only_here")]
     if engine == "llamacpp":        # it reads the parsers out of the file itself
         return [{**preset, "parameters": {}} for preset in GGUF_PRESETS]
     shelf = []
