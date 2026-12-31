@@ -61,7 +61,8 @@ async def check(orchestrator, template, parameters: dict, *, provider: str | Non
         raise LaunchRejected(422, "a machine only for this job (auto_manage) needs "
                                   "gpu_type (instance_type for an agent), region, "
                                   "and filesystem")
-    why = orchestrator.wrong_processor(template, instance_type=gpu_type)
+    why = orchestrator.wrong_processor(template, instance_type=gpu_type,
+                                       provider=provider)
     if why:
         raise LaunchRejected(422, f"Nothing was queued: {why}.")
     types = {spec.name: spec for spec in

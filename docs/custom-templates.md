@@ -98,6 +98,17 @@ have logged in there with `docker login`.
 If the image is not made for ARM processors, add `x86_only: true`. The job
 then never starts on a GH200, where it would end with "exec format error".
 
+An image also has code only for some GPU generations. PyTorch built with CUDA 13
+has none for a V100, and one built with CUDA 12.6 or older none for a B200 or an
+RTX PRO 6000. The job ends there with "no kernel image is available". Name what it
+does not run on, and it is refused before a machine is launched for it:
+
+```yaml
+gpu:
+  min_vram_gib: 24
+  not_for: [volta]          # volta, turing, ampere, ada, hopper, blackwell
+```
+
 A batch job that asks a model served on its own machine (`network: host`)
 can wait for it in the queue, instead of starting while the model is still
 loading:

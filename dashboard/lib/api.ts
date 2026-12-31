@@ -745,7 +745,7 @@ export type Template = {
   image: string;
   command: string;
   parameters: TemplateParameter[];
-  gpu: { min_vram_gib?: number; recommended_types?: string[] };
+  gpu: { min_vram_gib?: number; recommended_types?: string[]; not_for?: string[] };
   // "server" = runs until stopped (vllm-serve, llamacpp-serve, ray-cluster);
   // "batch" = exits on its own. Declared by the template and decided by the
   // backend (Phase 114), so the Jobs page asks this instead of keeping its

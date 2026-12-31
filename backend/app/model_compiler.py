@@ -33,19 +33,20 @@ from .estimates import parse_model_params_b, parse_quant_bytes
 # -- GPU generations ------------------------------------------------------------
 
 # Checked in order: "RTX PRO 6000" (Blackwell) and "RTX 6000 Ada" must be
-# claimed before the Turing "RTX 6000" Lambda still lists.
+# claimed before the Turing "RTX 6000" Lambda still lists. Shadeform writes
+# them without the spaces (RTXPro6000, RTX6000Ada; Phase 604).
 _GPU_ARCH_PATTERNS: tuple[tuple[str, re.Pattern], ...] = (
     ("blackwell", re.compile(
-        r"\b(?:GB[23]00|B[123]00|RTX PRO 6000|RTX 50[6-9]0|Blackwell)\b",
+        r"\b(?:GB[23]00|B[123]00|RTX ?PRO ?6000|RTX ?50[6-9]0|Blackwell)\b",
         re.I)),
     ("hopper", re.compile(r"\b(?:GH200|H200|H100|H800|H20)\b", re.I)),
     ("ada", re.compile(
-        r"\b(?:L40S|L40|L4|RTX 6000 Ada|RTX 40[6-9]0|Ada)\b", re.I)),
+        r"\b(?:L40S|L40|L4|RTX ?[2456]\d00 ?Ada|RTX ?40[6-9]0|Ada)\b", re.I)),
     ("ampere", re.compile(
         r"\b(?:A100|A10G|A10|A40|A30|A16|A800|RTX A[456]000|A[456]000"
-        r"|RTX 30[6-9]0)\b", re.I)),
+        r"|RTX ?30[6-9]0)\b", re.I)),
     ("turing", re.compile(
-        r"\b(?:T4|RTX 6000|RTX 8000|Quadro RTX|Titan RTX)\b", re.I)),
+        r"\b(?:T4|RTX ?6000|RTX ?8000|Quadro RTX|Titan RTX)\b", re.I)),
     ("volta", re.compile(r"\bV100\b", re.I)),
 )
 
@@ -95,6 +96,12 @@ _QUANT_PACKAGINGS = frozenset({"compressed-tensors", "modelopt"})
 GPU_ARCH_CAPABILITY = {"volta": 70, "turing": 75, "ampere": 80, "ada": 89,
                        "hopper": 90, "blackwell": 100}
 
+# The oldest GPU that an engine's image has any code for, whatever the model:
+# both are built with CUDA 13, which knows nothing before Turing. On Lambda's
+# V100 machine a server ended with "no kernel image is available" (Phase 604).
+# llama.cpp is built with CUDA 12 and runs on all of them.
+ENGINE_MIN_CAPABILITY = {"vllm": 75, "sglang": 75}
+
 
 def gpu_arch(*texts: str | None) -> str | None:
     """The GPU generation named in a catalog GPU type / description, or
@@ -102,6 +109,7 @@ def gpu_arch(*texts: str | None) -> str | None:
     for text in texts:
         if not text:
             continue
+        text = text.replace("_", " ")       # gpu_1x_b200_sxm6, H100_nvl
         for name, pattern in _GPU_ARCH_PATTERNS:
             if pattern.search(text):
                 return name
@@ -1872,6 +1880,17 @@ def _quant_block(model: dict, engine: str, arch: str | None
     return "", ""
 
 
+def _engine_block(engine: str, arch: str | None) -> str:
+    """Why the engine does not start on this GPU generation with any model, or
+    "" when it does or the generation is unrecognised."""
+    needs = ENGINE_MIN_CAPABILITY.get(engine, 0)
+    has = GPU_ARCH_CAPABILITY.get(arch, needs)
+    if has >= needs:
+        return ""
+    return (f"{engine} does not run on a {arch} GPU (CUDA compute capability "
+            f"{has / 10:.1f}): its image has code for {needs / 10:.1f} and newer")
+
+
 def _busy_without_telemetry(mem: dict) -> dict:
     """The budget for a box that is running other work nobody has
     measured. `mem` was computed as if the GPU were empty, which is only
@@ -2005,6 +2024,7 @@ def _fit_option(model: dict, request: PlanRequest, engine: str,
     quant_block, quant_note = _quant_block(model, engine, arch)
     if quant_note:
         notes.append(quant_note)
+    quant_block = quant_block or _engine_block(engine, arch)
     if engine == "llamacpp":
         tp, tp_basis = (gpus or 1), (
             "llama.cpp splits layers across every GPU on the box")

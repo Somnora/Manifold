@@ -116,6 +116,7 @@ from .lambda_api import (
     LambdaClient,
 )
 from .model_client import ModelClient, RealModelClient
+from .model_compiler import gpu_arch
 from . import volumes as vol
 from .sidecar_client import RealSidecarClient, SidecarClient, SidecarError
 from .uploads import UploadRefused, sha256_there
@@ -2101,18 +2102,28 @@ class Orchestrator:
         return seconds
 
     def wrong_processor(self, template, *, instance_id: str = "",
-                        instance_type: str | None = None) -> str | None:
+                        instance_type: str | None = None,
+                        provider: str | None = None) -> str | None:
         """Why a template's image cannot run on a machine: it is for x86, and
-        the machine has an ARM processor. None when it can, and when nobody
-        knows the machine's type (one that Manifold did not launch)."""
+        the machine has an ARM processor, or it has no code for its GPU (Phase
+        604). None when it can, and when nobody knows the machine's type (one
+        that Manifold did not launch) or its GPU."""
         if instance_id:
             launch = self.db.find_launch_by_instance(instance_id) or {}
-            instance_type = launch.get("launched_type")
-        if not (template and template.x86_only and is_arm(instance_type)):
+            instance_type, provider = launch.get("launched_type"), launch.get("provider")
+        if not template or not instance_type:
             return None
         machine = self.db.machine_name(instance_id) if instance_id else instance_type
-        return (f"{machine} has an ARM processor, and the "
-                f"image of {template.name} is only for x86")
+        if template.x86_only and is_arm(instance_type):
+            return (f"{machine} has an ARM processor, and the "
+                    f"image of {template.name} is only for x86")
+        generation = gpu_arch(self.db.gpu_words(provider, instance_type), instance_type)
+        # A file that is wrong is only warned about: not_for can be anything.
+        not_for = template.gpu.get("not_for")
+        if isinstance(not_for, list) and generation in not_for:
+            return (f"{machine} has a GPU of the {generation.capitalize()} generation, "
+                    f"and the image of {template.name} has no code for it")
+        return None
 
     def gpus_of(self, instance_id: str) -> int | None:
         """How many GPUs a machine has: Lambda says it in the name of the type,

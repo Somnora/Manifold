@@ -3065,7 +3065,7 @@ def create_app(
             raise HTTPException(404, f"Unknown template '{template}'.")
         from .estimates import too_small
         for name, machine in machines.items():
-            why = (orchestrator.wrong_processor(job, instance_type=name)
+            why = (orchestrator.wrong_processor(job, instance_type=name, provider=provider)
                    or too_small(job, SimpleNamespace(
                        name=name, gpus=machine["specs"]["gpus"], gpu_ram_gb=None,
                        gpu_type=machine["gpu_description"],

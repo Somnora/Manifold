@@ -11,7 +11,8 @@ allow, llama.cpp's too, at the options of the two robot trainings, and at the
 settings and dataset types of a training with Axolotl: it had dropped `sharegpt`,
 which the export of agent runs still named (Phase 286). And whether llama.cpp
 still tells the model of a repo from the files beside it as we do (Phase 393). And
-which GPUs vLLM and SGLang take for quantized files (Phase 598).
+which GPUs vLLM and SGLang take for quantized files (Phase 598), and which one is the
+oldest that their images have code for (Phase 604).
 Reads a few files of the newest releases. Costs nothing.
 
     cd backend && uv run python ../scripts/check-engine-names.py
@@ -32,7 +33,7 @@ from app import distill  # noqa: E402
 from app.harness import distill_export  # noqa: E402
 from app.hf_lookup import GGUF_DEFAULT_TAGS, GGUF_HELPERS  # noqa: E402
 from app.model_compiler import (  # noqa: E402
-    _READS_FORM, FALLBACK_RECIPE, LLAMACPP_HAS, QUANT_MIN_CAPABILITY, QUANT_NOT_READ,
+    _READS_FORM, ENGINE_MIN_CAPABILITY, FALLBACK_RECIPE, LLAMACPP_HAS, QUANT_MIN_CAPABILITY, QUANT_NOT_READ,
     RECIPES)
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
@@ -317,9 +318,31 @@ def check_quantized() -> int:
     return failed
 
 
+def check_oldest_gpu() -> int:
+    """The oldest GPU that each engine's image has code for. vLLM's Dockerfile lists
+    them; SGLang's names its CUDA, and PyTorch for CUDA 13 begins at Turing (7.5)."""
+    failed = 0
+    for engine, path in (("vllm", "docker/Dockerfile"), ("sglang", "docker/Dockerfile")):
+        repo = ENGINES[engine][0]
+        for tag in versions(engine, repo):
+            text = get(f"https://raw.githubusercontent.com/{repo}/{tag}/{path}")
+            listed = re.search(r"^ARG torch_cuda_arch_list='([\d.]+)", text, re.M)
+            cuda = re.search(r"^ARG CUDA_VERSION=(\d+)", text, re.M)
+            theirs = (round(float(listed[1]) * 10) if listed
+                      else 75 if cuda and cuda[1] == "13" else None)
+            if theirs == ENGINE_MIN_CAPABILITY[engine]:
+                print(f"      {engine} {tag}: its image begins at the GPU we say")
+                continue
+            print(f"FAIL  {engine} {tag}: its image begins at {theirs or 'a GPU we cannot read'}, "
+                  f"and we say {ENGINE_MIN_CAPABILITY[engine]}")
+            failed += 1
+    return failed
+
+
 def main() -> int:
     failed = (check_lerobot() + check_axolotl() + check_options() + check_gguf_files()
-              + check_llamacpp_kinds() + check_quantized())
+              + check_llamacpp_kinds() + check_quantized()
+              + check_oldest_gpu())
     for engine, (repo, files) in ENGINES.items():
         for tag, (kind, path) in itertools.product(
                 versions(engine, repo), files.items()):

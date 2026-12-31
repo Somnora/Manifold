@@ -27136,3 +27136,27 @@ enough for a cheaper GPU, and it is the only one of the three that runs Qwen4 wi
 vLLM is the better choice there. Refusing a size that is not there: the plan costs nothing, and says it.
 
 **Not measured:** none of the eight was started on a GPU for this. The small ones were planned with the same arithmetic as before.
+
+## 2026-12-31 - Phase 604: a job stays off a GPU that its image has no code for
+
+PyTorch built with CUDA 13 has no code for GPUs before Turing, and one built with CUDA 12.6 or older none for those after Hopper (its own
+table, RELEASE.md). So on Lambda's B200 the picture jobs, nanoGPT and Whisper, and on its V100 machine vLLM, SGLang, Axolotl and LeRobot,
+could only end with "no kernel image is available", after the machine and a download of some gigabytes. The planner even recommended the
+V100 machine, $6.32 an hour, for Qwen3.5 9B.
+
+**Decided:**
+- A template names the GPU generations that its image has no code for: `gpu: not_for: [volta]`. The check is the one for ARM processors
+  (`wrong_processor`), so it holds for the queue, a machine of the job's own, the agents and the list of machines in the form. People's own
+  templates can use it; a name that is no generation is refused on save.
+- The planner knows the oldest GPU of vLLM's and SGLang's image (`ENGINE_MIN_CAPABILITY`). llama.cpp's is built with CUDA 12 and runs on
+  all. The weekly check reads both Dockerfiles again, and a test holds the PyTorch images of our templates against their CUDA version.
+- `gpu_arch` knows the names as Shadeform writes them. Nine of its 25 NVIDIA types were unknown (H100_nvl, RTX5090, RTXPro6000), so what
+  depends on the generation was not checked for them.
+
+**Alternatives:** an image with CUDA 13 for the picture jobs: it wants driver 580, and machines with an older one would lose what works today.
+One with CUDA 12.8 knows all of them, from Volta to Blackwell: the better end, but not without a trial on a real GPU. An image for each
+generation: two to keep up for each job.
+
+**Not changed:** jobs across a cluster are not checked. A generation that nobody recognises refuses nothing.
+
+**Not measured:** Whisper on a B200. Its engine has the code since November, the CUDA libraries in the image are from before that GPU.

@@ -67,6 +67,7 @@ import yaml
 
 from . import engine_options
 from .hub_links import not_a_name
+from .model_compiler import GPU_ARCH_CAPABILITY
 from .strict_yaml import as_written, read_yaml, shown, yes_or_no
 
 logger = logging.getLogger("manifold.templates")
@@ -301,7 +302,9 @@ class JobTemplate:
     volumes: list[VolumeMount] = field(default_factory=list)
     ports: list[PortMapping] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
-    gpu: dict = field(default_factory=dict)   # min_vram_gib, recommended_types
+    # min_vram_gib, recommended_types, and not_for: the GPU generations that the
+    # image has no code for, by the names of GPU_ARCH_CAPABILITY (Phase 604).
+    gpu: dict = field(default_factory=dict)
     # "" (default) = docker bridge. "host" = share the instance's network
     # namespace — needed by jobs that CALL a server another job publishes on
     # the host's loopback (e.g. llm-synthesize -> vllm-serve on 127.0.0.1).
@@ -449,7 +452,7 @@ KNOWN_KEYS = {
     "volumes": ("host", "container", "read_only", "fallback_ephemeral",
                 "optional_persistent"),
     "ports": ("host", "container"),
-    "gpu": ("min_vram_gib", "recommended_types"),
+    "gpu": ("min_vram_gib", "recommended_types", "not_for"),
     "needs_model": ("port", "unless"),
 }
 
@@ -535,6 +538,11 @@ def _not_as_written(raw: dict, written: dict) -> list[str]:
                          f"{shown(needed)}: no machine would be too small")
     if not isinstance(gpu.get("recommended_types") or [], list):
         wrong.append("gpu.recommended_types must be a list: [gpu_1x_a10]")
+    not_for = gpu.get("not_for") or []
+    if not isinstance(not_for, list) or not all(
+            isinstance(name, str) and name in GPU_ARCH_CAPABILITY for name in not_for):
+        wrong.append(f"gpu.not_for must be a list of GPU generations "
+                     f"({', '.join(GPU_ARCH_CAPABILITY)}), got {shown(not_for)}")
     for p, texts in zip(raw.get("parameters") or [], written.get("parameters") or []):
         name, default = p.get("name"), p.get("default")
         if not isinstance(p.get("arg_allowlist") or [], list):

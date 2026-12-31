@@ -714,7 +714,7 @@ def test_a_quant_method_with_no_recorded_minimum_says_it_was_not_checked():
 
 @pytest.mark.parametrize("raw, engine, runs, refuses", [
     ({"quant_method": "awq", "bits": 4}, "vllm", t4, v100),
-    ({"quant_method": "gptq", "bits": 4}, "vllm", v100, None),
+    ({"quant_method": "gptq", "bits": 4}, "vllm", t4, None),
     ({"quant_method": "compressed-tensors", "format": "pack-quantized"}, "vllm", t4, v100),
     ({"quant_method": "compressed-tensors", "format": "pack-quantized"}, "sglang", a10, t4),
     ({"quant_method": "compressed-tensors", "format": "mxfp4-pack-quantized"}, "vllm", a10, t4),
@@ -798,9 +798,25 @@ def test_fp8_in_a_packaging_format_is_checked_by_its_scheme():
         cand = compile_serving_plan(
             model, PlanRequest(model_id="someone/small", workload="chat",
                                engine_preference=engine),
-            [v100()])["candidates"][0]
+            [t4()])["candidates"][0]
         assert cand["blocked"] == ""
         assert any("not checked" in n for n in cand["notes"])
+
+
+@pytest.mark.parametrize("engine, runs", [("vllm", False), ("sglang", False), ("llamacpp", True)])
+def test_an_engine_is_planned_on_no_gpu_that_its_image_has_no_code_for(engine, runs):
+    """Phase 604: Lambda's V100 machine was recommended for Qwen3.5 9B."""
+    model = dict(quantized("x"), quantization_config=None)
+    if engine == "llamacpp":
+        model["gguf_files"] = [{"filename": "m-Q4_K_M.gguf", "size_gb": 5.0,
+                                "quant": "Q4_K_M", "tag": "Q4_K_M"}]
+    plan = compile_serving_plan(
+        model, PlanRequest(model_id="someone/small", workload="chat", engine_preference=engine),
+        [v100()])
+    blocked = plan["candidates"][0]["blocked"]
+    assert plan["engine"] == engine and (plan["hardware"] is not None) is runs
+    assert blocked == "" if runs else (
+        f"{engine} does not run on a volta GPU (CUDA compute capability 7.0)" in blocked)
 
 
 # =============================================================================

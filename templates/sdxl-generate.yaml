@@ -79,6 +79,8 @@ env:
 
 gpu:
   min_vram_gib: 16
+  # Its image is built with a CUDA from before the B200 (Phase 604).
+  not_for: [blackwell]
   recommended_types:
     - gpu_1x_a10
     - gpu_1x_a100_sxm4

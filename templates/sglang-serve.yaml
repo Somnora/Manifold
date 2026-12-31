@@ -248,6 +248,8 @@ env:
 
 gpu:
   min_vram_gib: 24
+  # Its image is built with CUDA 13, which has no code for a V100 (Phase 604).
+  not_for: [volta]
   recommended_types:
     - gpu_1x_a10
     - gpu_1x_h100_pcie
