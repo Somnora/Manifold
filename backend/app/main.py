@@ -1121,7 +1121,7 @@ class ExportDatasetRequest(RequestModel):
     destination: Literal["local", "remote"] = "local"
     dataset_name: str = Field(min_length=6, max_length=128)
     instance_id: str | None = Field(default=None, max_length=128)
-    student_base_model: str = Field(default="Qwen/Qwen2.5-7B-Instruct", max_length=200)
+    student_base_model: str = Field(default="Qwen/Qwen3-4B-Instruct-2507", max_length=200)
 
 
 class LoraRequest(RequestModel):

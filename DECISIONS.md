@@ -26857,4 +26857,8 @@ comes: 12 GB at a time and not 20, which would leave an A10 little to work with.
   but the job writes subtitles, needs times for each sentence, and takes 99 languages. That is a change of
   engine, and wants a trial with real recordings.
 
+Also: an export of agent sessions named Qwen2.5-7B-Instruct as the model to train. It reads 32,768 tokens, which is
+as much as the training config asks for with long sessions. It is Qwen3-4B-Instruct-2507 now, from the list on the
+Jobs page: it calls tools and reads 262,144.
+
 **Not measured:** the model on a real GPU.

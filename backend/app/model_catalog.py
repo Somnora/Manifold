@@ -369,6 +369,8 @@ STUDENT_PRESETS = [
         "tier": "A10 24GB",
         "released": "2025-08",
         "license": "Apache-2.0",
+        # Also what an export of agent sessions trains unless another is named: it
+        # calls tools and reads 262,144 tokens, and such a session is long.
         "note": "The A10 ceiling for LoRA: fits at short sequence lengths "
                 "and micro_batch_size 1-2, and OOMs if you push either.",
     },

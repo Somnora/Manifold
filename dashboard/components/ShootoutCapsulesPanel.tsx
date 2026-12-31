@@ -849,7 +849,7 @@ function ExportDatasetModal({
   const [dest, setDest] = useState<"local" | "remote">("local");
   const machine = useMachine(instances);
   const instanceId = (machine.picked ?? machine.connected[0])?.id;
-  const [studentBase, setStudentBase] = useState("Qwen/Qwen2.5-7B-Instruct");
+  const [studentBase, setStudentBase] = useState("Qwen/Qwen3-4B-Instruct-2507");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [result, setResult] = useState<DatasetExportResponse | null>(null);

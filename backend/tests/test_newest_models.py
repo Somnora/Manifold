@@ -2,6 +2,7 @@
 eighteen chips in a heap that did not say what they cost."""
 
 import re
+from pathlib import Path
 
 import pytest
 
@@ -143,3 +144,20 @@ def test_a_card_without_fp8_gets_the_cache_in_16_bits(arch, kind):
                         vram_per_gpu_gb=80.0, gpu_arch=arch, price_usd_per_hour=1.0,
                         capacity="available")], require_fit=False)
     assert plan["candidates"][0]["kv_cache_dtype"] == kind
+
+
+def test_an_export_of_agent_sessions_trains_a_student_from_the_list():
+    """Four places name it, and all of them had a model of 2024 (Phase 589)."""
+    import inspect
+
+    from app import main, mcp_server
+    from app.harness.distill_export import build_distillation_recipe
+    named = {
+        inspect.signature(build_distillation_recipe).parameters["student_base_model"].default,
+        inspect.signature(mcp_server.export_capsules_to_dataset).parameters["student_base_model"].default,
+        main.ExportDatasetRequest.model_fields["student_base_model"].default}
+    page = (Path(__file__).resolve().parents[2] / "dashboard/components/ShootoutCapsulesPanel.tsx"
+            ).read_text(encoding="utf-8")
+    student, = named
+    assert f'useState("{student}")' in page
+    assert student in [s["model_id"] for s in STUDENT_PRESETS]

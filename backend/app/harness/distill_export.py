@@ -331,7 +331,7 @@ def build_distillation_recipe(
     dataset_name: str,
     fmt: str,
     rows: Sequence[dict[str, Any]] = (),
-    student_base_model: str = "Qwen/Qwen2.5-7B-Instruct",
+    student_base_model: str = "Qwen/Qwen3-4B-Instruct-2507",
 ) -> dict[str, Any]:
     """Advisory, human-reviewable distillation pipeline recipe (never auto-runs).
 

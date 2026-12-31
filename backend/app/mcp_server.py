@@ -4541,7 +4541,7 @@ async def export_capsules_to_dataset(
     include_reasoning: bool = True,
     destination: str = "local",
     instance_id: str | None = None,
-    student_base_model: str = "Qwen/Qwen2.5-7B-Instruct",
+    student_base_model: str = "Qwen/Qwen3-4B-Instruct-2507",
     note: str = "",
 ) -> dict:
     """Export sealed Agent Run Capsules into a secret-redacted training dataset
