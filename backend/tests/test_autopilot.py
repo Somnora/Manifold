@@ -391,4 +391,4 @@ def test_orphaned_runs_marked_failed_on_restart(tmp_path, mock_client,
         runs = client.get("/autopilot/runs").json()["runs"]
         ghost = next(r for r in runs if r["goal"] == "ghost")
         assert ghost["status"] == "failed"
-        assert "restarted" in ghost["error"]
+        assert "closed while it ran" in ghost["error"]

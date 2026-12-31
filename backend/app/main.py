@@ -807,6 +807,14 @@ class AutopilotRequest(RequestModel):
     require_approval: bool | None = None
 
 
+class AutopilotGoOn(RequestModel):
+    # Another model than the run had, by its ref. None: the same one.
+    brain: str | None = Field(default=None, min_length=1, max_length=300)
+    # Added to the run's own limits. Needed when it has used one of them up.
+    more_steps: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER // 4)
+    more_tokens: int | None = Field(default=None, ge=1, le=SQLITE_MAX_INTEGER // 4)
+
+
 class ApprovalDecision(RequestModel):
     approve: bool
     # Phase 126, agent-harness shell cards only: approve, and let this exact
@@ -1745,9 +1753,9 @@ def create_app(
         started_at = utcnow()
 
         async def close_autopilot_runs():
-            orphaned = db.fail_orphaned_agent_runs(started_at)
-            if orphaned:
-                logger.info("marked %d orphaned autopilot run(s) failed", orphaned)
+            left = autopilot.close_left_running(started_at)
+            if left:
+                logger.info("closed %d autopilot run(s) left running", left)
 
         # Phase 119: agent-harness sessions are durable, so a session the
         # previous process left running or waiting for approval is PAUSED
@@ -7021,18 +7029,9 @@ def create_app(
 
     # -- autopilot (agent runs driven by a model served on an instance) ------------
 
-    @app.post("/autopilot/runs", status_code=202)
-    async def start_autopilot_run(req: AutopilotRequest):
-        # The brain can be any registered kind: instance:<id> (a model
-        # served on a Manifold GPU), local:<endpoint>/<model> (Ollama /
-        # LM Studio on this machine), or api:<name> (frontier API with a
-        # key in .env). brain_instance_id remains as the legacy spelling.
-        ref = req.brain or (f"instance:{req.brain_instance_id}"
-                            if req.brain_instance_id else None)
-        if not ref:
-            raise HTTPException(422, "pick a model for the run: `brain` is instance:<id>, "
-                                     "local:<name>, cli:<name> or api:<name>")
-
+    async def _brain_of_a_run(ref: str) -> tuple:
+        """(client_fn, model id, port) of the model that is to drive a run. 409:
+        it cannot answer now."""
         if ref.startswith("instance:"):
             instance_id = ref.partition(":")[2]
             serving = _serving_task(instance_id)
@@ -7063,6 +7062,20 @@ def create_app(
             except ValueError as exc:
                 raise HTTPException(409, str(exc))
             client_fn = lambda: client  # noqa: E731
+        return client_fn, brain_model, brain_port
+
+    @app.post("/autopilot/runs", status_code=202)
+    async def start_autopilot_run(req: AutopilotRequest):
+        # The brain can be any registered kind: instance:<id> (a model
+        # served on a Manifold GPU), local:<endpoint>/<model> (Ollama /
+        # LM Studio on this machine), or api:<name> (frontier API with a
+        # key in .env). brain_instance_id remains as the legacy spelling.
+        ref = req.brain or (f"instance:{req.brain_instance_id}"
+                            if req.brain_instance_id else None)
+        if not ref:
+            raise HTTPException(422, "pick a model for the run: `brain` is instance:<id>, "
+                                     "local:<name>, cli:<name> or api:<name>")
+        client_fn, brain_model, brain_port = await _brain_of_a_run(ref)
 
         # Approval policy: an explicit per-run list wins; then the legacy
         # boolean (true = gate everything); otherwise the saved Settings
@@ -7192,6 +7205,33 @@ def create_app(
             raise HTTPException(404, f"run {run_id} not found")
         steps = db.get_agent_steps(run_id)
         return {**run, **_what_it_did(steps), "steps": steps}
+
+    @app.post("/autopilot/runs/{run_id}/resume")
+    async def resume_autopilot_run(run_id: str, req: AutopilotGoOn):
+        """A run that stopped before it was done goes on from its last step
+        (Phase 585): Manifold was closed, its model gave no answer, or a limit
+        was used up."""
+        run = db.get_agent_run(run_id)
+        if run is None:
+            raise HTTPException(404, f"run {run_id} not found")
+        # It launches in the name of who started it.
+        if (run["created_by"] not in (None, current_principal())
+                and current_role() != "admin"):
+            raise HTTPException(
+                403, f"{run['created_by']} started this run, and what it launches counts "
+                     f"as theirs. Only they or an admin can let it go on.")
+        ref = req.brain or run["brain_instance_id"]
+        if ":" not in ref:                  # from before there were other kinds
+            ref = f"instance:{ref}"
+        client_fn, brain_model, brain_port = await _brain_of_a_run(ref)
+        try:
+            autopilot.go_on(
+                run_id, client_fn=client_fn, brain_ref=ref, brain_model=brain_model,
+                brain_port=brain_port, more_steps=req.more_steps,
+                more_tokens=req.more_tokens)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        return {"run": db.get_agent_run(run_id)}
 
     @app.post("/autopilot/runs/{run_id}/cancel")
     async def cancel_autopilot_run(run_id: str):

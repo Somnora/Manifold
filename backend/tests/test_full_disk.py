@@ -165,8 +165,10 @@ def test_closing_late_leaves_alone_what_runs_now(tmp_path):
     old = db.create_agent_run(goal="g", brain_instance_id="i", brain_model="m", max_steps=5)
     db._execute("UPDATE agent_runs SET created_at = '2026-01-01T00:00:00+00:00'")
     new = db.create_agent_run(goal="g", brain_instance_id="i", brain_model="m", max_steps=5)
-    assert db.fail_orphaned_agent_runs("2026-02-01T00:00:00+00:00") == 1
-    assert [db.get_agent_run(r)["status"] for r in (old, new)] == ["failed", "running"]
+    again = db.create_agent_run(goal="g", brain_instance_id="i", brain_model="m", max_steps=5)
+    db._execute("UPDATE agent_runs SET created_at = '2026-01-01T00:00:00+00:00', "
+                "resumed_at = '2026-03-01T00:00:00+00:00' WHERE id = ?", (again,))
+    assert db.agent_runs_left_running("2026-02-01T00:00:00+00:00") == [old]
 
     old, new = (make_session(db, status="running")["id"] for _ in range(2))
     assert HarnessStore(db).recover_after_restart(alive={new}) == [old]

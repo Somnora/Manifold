@@ -13,6 +13,7 @@ import {
 import { ApprovalsPanel } from "@/components/ApprovalsPanel";
 import { Asked } from "@/components/Asked";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { ResumeRun } from "@/components/ResumeRun";
 import { useGpuWords } from "@/lib/gpuWords";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { PageTitle } from "@/components/PageTitle";
@@ -381,7 +382,13 @@ export default function AutopilotPage() {
           className={`space-y-3 ${runsStale ? "pointer-events-none opacity-40" : ""}`}
         >
           {(runs ?? []).map((run) => (
-            <RunCard key={run.id} run={run} gpu={gpu} onChanged={refresh} />
+            <RunCard
+              key={run.id}
+              run={run}
+              brains={brainList ?? null}
+              gpu={gpu}
+              onChanged={refresh}
+            />
           ))}
           {/* Only a fact once the list has loaded. */}
           {runs != null && runs.length === 0 && (
@@ -460,10 +467,12 @@ export default function AutopilotPage() {
 
 function RunCard({
   run,
+  brains,
   gpu,
   onChanged,
 }: {
   run: AgentRun;
+  brains: Brain[] | null;
   gpu: (type: string) => string;
   onChanged: () => void;
 }) {
@@ -582,6 +591,9 @@ function RunCard({
           {run.error}
         </p>
       )}
+      {["failed", "cancelled", "exhausted"].includes(run.status) && (
+        <ResumeRun run={run} brains={brains} onChanged={onChanged} />
+      )}
 
       {open && <RunSteps runId={run.id} live={run.status === "running"} />}
     </div>
@@ -622,7 +634,7 @@ function RunSteps({ runId, live }: { runId: string; live: boolean }) {
             </span>
             {"error" in s.result && (
               <span className="rounded bg-red-100 px-1.5 text-red-800">
-                refused
+                {"cut_short" in s.result ? "cut short" : "refused"}
               </span>
             )}
           </div>

@@ -16,7 +16,8 @@ Safety model — same philosophy as the MCP bridge, one level deeper:
 - Hard step cap per run (config: autopilot.max_steps_cap), a wait cap so
   the loop cannot sleep forever, and a per-turn chat timeout.
 - Every step is persisted (agent_steps) and audited (actor "autopilot"),
-  so the dashboard shows the loop as it happens. Runs are cancellable.
+  so the dashboard shows the loop as it happens. Runs are cancellable, and one
+  that stopped before it was done can go on from its steps (Phase 585).
 - A protocol that small open-weight models can actually follow: one JSON
   object per turn, errors returned as data. Malformed output is bounced
   back with a correction hint; three consecutive failures end the run.
@@ -296,6 +297,58 @@ Rules:
 Goal: {goal}"""
 
 
+CLOSED = "Manifold was closed while it ran"
+# The result of an action that was under way when its run was stopped.
+_NOT_ASKED = "The run was stopped before anybody answered whether it may do this. Nothing was done."
+_NOT_KNOWN = ("The run was stopped while this was under way, so it may have happened or "
+              "not. Look before you do it again.")
+_NOT_READ = "The run was stopped before this had an answer."
+
+
+def as_said(steps: list[dict]) -> list[dict]:
+    """The conversation that a run had with its model, from its steps."""
+    messages = []
+    for step in steps:
+        if step["action"] == "__brain_error__":
+            continue                        # the model never saw it
+        said = ((step["thought"] or NO_ANSWER) if step["action"] == "__invalid__" else
+                json.dumps({k: step[k] for k in ("thought", "action", "args")}))
+        messages += [{"role": "assistant", "content": said},
+                     {"role": "user", "content": json.dumps(step["result"])}]
+    return messages
+
+
+def goes_on(run: dict, now: str) -> str:
+    """What the model reads first when its run goes on."""
+    return (f"\n\nThe run stopped here at {run['finished_at']} "
+            f"({run['error'] or run['status']}). It is {now} now, and the run goes on. "
+            f"Machines, launches and jobs may have changed since: look before you act "
+            f"on them.")
+
+
+def limits_to_go_on(run: dict, more_steps: int | None,
+                    more_tokens: int | None) -> tuple[int, int | None]:
+    """(max_steps, token_budget) for a run that goes on: what it had left, and what
+    a person adds. ValueError when nothing is left, or a limit is raised that the
+    run does not have."""
+    steps, tokens, used = run["max_steps"], run["token_budget"], run["tokens_used"] or 0
+    if more_steps and not steps:
+        raise ValueError("this run has no step limit")
+    if more_tokens and tokens is None:
+        raise ValueError("this run has no token limit")
+    if more_steps:
+        steps = max(steps, run["steps_taken"]) + more_steps
+    if more_tokens:
+        tokens = max(tokens, used) + more_tokens
+    if steps and run["steps_taken"] >= steps:
+        raise ValueError(f"the run has taken all of its {steps} steps: say with "
+                         f"more_steps how many more it may take")
+    if tokens is not None and used >= tokens:
+        raise ValueError(f"the run has used up its {tokens:,} tokens: say with "
+                         f"more_tokens how many more it may use")
+    return steps, tokens
+
+
 class Autopilot:
     """Owns agent runs: starts the loop task, executes actions, records
     every step, and enforces the caps."""
@@ -367,18 +420,62 @@ class Autopilot:
         if client_fn is None:
             instance_id = brain_ref.partition(":")[2] or brain_ref
             client_fn = lambda: self.orchestrator.model_client_for(instance_id)  # noqa: E731
-        task = asyncio.create_task(
-            self._run_loop(run_id, goal, client_fn, brain_model,
-                           brain_port, max_steps, gated,
-                           created_by=created_by)
-        )
+        self._begin(run_id, self._run_loop(
+            run_id, goal, client_fn, brain_model, brain_port, max_steps, gated,
+            created_by=created_by))
+        return run_id
+
+    def go_on(self, run_id: str, *, client_fn, brain_ref: str, brain_model: str,
+              brain_port: int, more_steps: int | None = None,
+              more_tokens: int | None = None) -> None:
+        """A run that stopped before it was done goes on from its last step, with
+        the approvals that it began with and in the name of who started it. Nothing
+        here starts one by itself: it may launch machines. ValueError: it cannot."""
+        run = self.db.get_agent_run(run_id)
+        if run_id in self.tasks or run["status"] == "running":
+            raise ValueError("the run has not ended yet")
+        if run["status"] == "succeeded":
+            raise ValueError("the run is done. Start another one for what is left to do")
+        max_steps, token_budget = limits_to_go_on(
+            run, more_steps and min(more_steps, self.settings.autopilot.max_steps_cap),
+            more_tokens)
+        steps, now = self.db.get_agent_steps(run_id), utcnow()
+        self.db.update_agent_run(
+            run_id, status="running", finished_at=None, error=None, summary=None,
+            resumed_at=now, max_steps=max_steps, token_budget=token_budget,
+            brain_instance_id=brain_ref, brain_model=brain_model)
+        self.db.record_audit(
+            current_principal(), "run_goes_on",
+            f"{run_id} after {run['steps_taken']} step(s), brain={brain_model} via "
+            f"{brain_ref}. It had stopped: {(run['error'] or run['status'])[:150]}")
+        # It may cancel the jobs that it queued before (Phase 325).
+        self._own_jobs[run_id] = {
+            step["result"]["task"]["id"] for step in steps
+            if step["action"] == "run_job" and _succeeded(step)}
+        if client_fn is None:
+            instance_id = brain_ref.partition(":")[2]
+            client_fn = lambda: self.orchestrator.model_client_for(instance_id)  # noqa: E731
+        self._begin(run_id, self._run_loop(
+            run_id, run["goal"], client_fn, brain_model, brain_port, max_steps,
+            frozenset(run["approval_policy"]), created_by=run["created_by"],
+            earlier=steps, note=goes_on(run, now)))
+
+    def _begin(self, run_id: str, loop) -> None:
+        task = asyncio.create_task(loop)
         self.tasks[run_id] = task
         # Settled runs drop out of the registry; without this, a long-lived
         # backend accumulates every finished task object forever and stop()
         # re-cancels hundreds of already-done runs.
         task.add_done_callback(lambda _t: (self.tasks.pop(run_id, None),
                                            self._own_jobs.pop(run_id, None)))
-        return run_id
+
+    def close_left_running(self, until: str) -> int:
+        """The runs that a backend which was killed left 'running'. They ended with
+        it, and nobody was told, also not that their machines are still on."""
+        left = self.db.agent_runs_left_running(until)
+        for run_id in left:
+            self._cut_short(run_id, "failed", CLOSED)
+        return len(left)
 
     def cancel_run(self, run_id: str) -> bool:
         task = self.tasks.get(run_id)
@@ -405,7 +502,8 @@ class Autopilot:
     async def _run_loop(self, run_id: str, goal: str, client_fn,
                         brain_model: str, brain_port: int,
                         max_steps: int, gated: frozenset[str],
-                        created_by: str | None = None) -> None:
+                        created_by: str | None = None,
+                        earlier: list[dict] = (), note: str = "") -> None:
         # Phase 79: everything this run creates (launches, jobs) is
         # attributed to whoever STARTED it. Rebound explicitly rather than
         # inherited from the request context, so attribution does not
@@ -433,7 +531,10 @@ class Autopilot:
             # .replace, not .format: the prompt is full of literal JSON braces.
             {"role": "system", "content": template.replace("{goal}", goal)},
             {"role": "user", "content": "Begin. What is your first action?"},
+            *as_said(earlier),
         ]
+        messages[-1]["content"] += note
+        messages = self._trim(messages)
         failures = 0
         patience = Patience()
         # max_steps == 0 means UNLIMITED (an explicit user choice): the run
@@ -441,8 +542,9 @@ class Autopilot:
         # approval gates and the launch guards, each wait is capped, and
         # consecutive failures kill the loop. What a paid API bills for the
         # turns is bounded by token_budget alone (Phase 453).
-        steps = (itertools.count(1) if max_steps == 0
-                 else range(1, max_steps + 1))
+        first = earlier[-1]["seq"] + 1 if earlier else 1
+        steps = (itertools.count(first) if max_steps == 0
+                 else range(first, max_steps + 1))
         try:
             for seq in steps:
                 used_up = self._tokens_used_up(run_id)
@@ -504,6 +606,10 @@ class Autopilot:
                     self._finish(run_id, seq, "succeeded", summary=summary)
                     return
 
+                # Written down first: the step only comes with the result.
+                self.db.update_agent_run(run_id, doing=json.dumps({
+                    "seq": seq, "at": utcnow(), "thought": thought,
+                    "action": action, "args": args}))
                 observation = await self._execute(
                     run_id, seq, action, args, gated)
                 self._record(run_id, seq, thought=thought, action=action,
@@ -517,12 +623,9 @@ class Autopilot:
             self._finish(run_id, max_steps, "exhausted",
                          error=f"step limit ({max_steps}) reached before done")
         except asyncio.CancelledError:
-            status, why = (("failed", "Manifold was closed while it ran") if self._closing
+            status, why = (("failed", CLOSED) if self._closing
                            else ("cancelled", "cancelled by user"))
-            self.db.update_agent_run(
-                run_id, status=status, finished_at=utcnow(), error=why)
-            self.db.record_audit("autopilot", f"run_{status}", f"{run_id}: {why}")
-            self._worklog_run(run_id, status, error=why)
+            self._cut_short(run_id, status, why, at=utcnow())
             raise
         except Exception as exc:   # never leave a run stuck 'running'
             logger.exception("autopilot run %s crashed", run_id)
@@ -540,12 +643,44 @@ class Autopilot:
                 args: dict, result: dict) -> None:
         self.db.add_agent_step(run_id, seq, thought=thought, action=action,
                                args=args, result=result)
-        self.db.update_agent_run(run_id, steps_taken=seq)
+        self.db.update_agent_run(run_id, steps_taken=seq, doing=None)
         outcome = "error" if result.get("error") else "ok"
         self.db.record_audit(
             "autopilot", action,
             f"run {run_id} step {seq}: {json.dumps(args)[:150]} -> {outcome}",
         )
+
+    def _cut_short(self, run_id: str, status: str, why: str,
+                   at: str | None = None) -> None:
+        """A run that ended in the middle: by Cancel, or with Manifold. `at`: when.
+        After a kill nobody knows, and the last sign of it is the nearest."""
+        self.db.expire_approvals(run_id)
+        run = self.db.get_agent_run(run_id)
+        steps, doing = self.db.get_agent_steps(run_id), run["doing"]
+        at = at or (doing or (steps[-1] if steps else {"at": run["resumed_at"]
+                                                       or run["created_at"]}))["at"]
+        if doing and all(step["seq"] != doing["seq"] for step in steps):
+            asked = self.db.approval_of_step(run_id, doing["seq"])
+            self._record(
+                run_id, doing["seq"], thought=doing["thought"], action=doing["action"],
+                args=doing["args"], result={"cut_short": True, "error": (
+                    _NOT_ASKED if asked not in (None, "approved")
+                    else _NOT_KNOWN if doing["action"] in EFFECTFUL_ACTIONS
+                    else _NOT_READ)})
+        self.db.update_agent_run(run_id, status=status, finished_at=at, error=why)
+        self.db.record_audit("autopilot", f"run_{status}", f"{run_id}: {why}")
+        if why == CLOSED:       # who cancels a run is looking at it
+            on = still_on(self.db, steps)
+            self._notify(
+                "run_finished", "Autopilot run cut short" + self._machines_on(on),
+                (f"{named(on)}. " if on else "") + f"{why}. Resume on the "
+                f"Autopilot page lets it go on where it stopped.", ref=run_id)
+        self._worklog_run(run_id, status, error=why)
+
+    @staticmethod
+    def _machines_on(on: list[dict]) -> str:
+        return ("" if not on else ", its machine is still on" if len(on) == 1
+                else f", {len(on)} of its machines are still on")
 
     def _finish(self, run_id: str, steps: int, status: str, *,
                 summary: str = "", error: str = "") -> None:
@@ -563,9 +698,7 @@ class Autopilot:
         said = (summary or error or f"{steps} step(s)")[:200]
         self._notify(
             "run_finished",
-            f"Autopilot run {status}" + (
-                "" if not on else ", its machine is still on" if len(on) == 1
-                else f", {len(on)} of its machines are still on"),
+            f"Autopilot run {status}" + self._machines_on(on),
             f"{named(on)}. {said}" if on else said,
             ref=run_id,
         )

@@ -314,6 +314,11 @@ def named_now(ref: str) -> str:
     return f"local:{match[1]}-{stable_id(match[1], match[2])}/{match[2]}" if match else ref
 
 
+def not_running(model: str) -> str:
+    return (f"{model} is not running on this computer now. Start it in "
+            f"Manifold, under Models.")
+
+
 def started_at(pid: int) -> tuple[int, str] | None:
     """(its parent, when it began) of a process. None: there is none, or this
     computer has no `ps` (Windows). Together with the number, the second says which

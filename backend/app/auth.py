@@ -311,6 +311,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("DELETE", "/watches/{watch_id}"): "operator",
     ("POST", "/autopilot/runs"): "operator",
     ("POST", "/autopilot/runs/{run_id}/cancel"): "operator",
+    ("POST", "/autopilot/runs/{run_id}/resume"): "operator",
     # Approving a gated action IS the spend decision.
     ("POST", "/approvals/{approval_id}"): "operator",
     ("POST", "/autopilot/approvals/{approval_id}"): "operator",

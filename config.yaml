@@ -199,7 +199,7 @@ autopilot:
   # Manifold's guarded operations. Every launch/terminate still passes the
   # same guards.
   max_steps_default: 20     # steps per run unless the request says otherwise
-  max_steps_cap: 50         # hard ceiling no request can exceed
+  max_steps_cap: 50         # hard ceiling no request can exceed; a run that is resumed may take as many again
   wait_cap_seconds: 120     # longest single "wait" action the agent may take
   chat_timeout_seconds: 300 # how long the model may send nothing at all; a
                             # long answer that keeps coming is not cut off

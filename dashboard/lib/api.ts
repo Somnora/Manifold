@@ -2011,6 +2011,15 @@ export const api = {
   clearNotifications: () =>
     request<{ cleared: number }>("/notifications", { method: "DELETE" }),
 
+  resumeAutopilot: (
+    runId: string,
+    body: { brain?: string; more_steps?: number; more_tokens?: number },
+  ) =>
+    request<{ run: AgentRun }>(`/autopilot/runs/${runId}/resume`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
   cancelAutopilot: (runId: string) =>
     request<{ cancelling: boolean }>(`/autopilot/runs/${runId}/cancel`, {
       method: "POST",

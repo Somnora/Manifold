@@ -65,7 +65,7 @@ from .gateway_balance import (
     choose_replica,
     parse_prometheus_load,
 )
-from .local_runners import model_in, named_now
+from .local_runners import model_in, named_now, not_running
 from .loras import (
     LoraError,
     confine_lora_path,
@@ -433,8 +433,7 @@ def resolve(requested: str, endpoints: Sequence[Endpoint], config: Mapping, *,
             return [Resolution("local", requested, "local_ref", brain_ref=ref)]
         if (model := model_in(requested)):
             raise RouteError(
-                404, f"{model} is not running on this computer now. Start it in "
-                     f"Manifold, under Models.", "model_not_found")
+                404, not_running(model), "model_not_found")
         raise RouteError(
             404, f"'{requested}' does not answer now. "
                  f"These do: {', '.join(local_refs) or 'none'}.",

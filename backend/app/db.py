@@ -332,7 +332,10 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     steps_taken         INTEGER NOT NULL DEFAULT 0,
     summary             TEXT,            -- the agent's own closing summary
     error               TEXT,
-    finished_at         TEXT
+    finished_at         TEXT,
+    resumed_at          TEXT,            -- when it last went on (Phase 585)
+    doing               TEXT             -- JSON {seq, at, thought, action, args} of the
+                                         -- action under way; a step once it has ended
 );
 
 CREATE TABLE IF NOT EXISTS agent_steps (
@@ -1245,6 +1248,8 @@ class Database:
         self._ensure_column("watches", "detail", "TEXT")
         self._ensure_column("watches", "free_in", "TEXT")       # Phase 556
         self._ensure_column("agent_runs", "created_by", "TEXT")
+        self._ensure_column("agent_runs", "resumed_at", "TEXT")
+        self._ensure_column("agent_runs", "doing", "TEXT")
         # Phase 453. NULL on the runs before: nobody counted.
         self._ensure_column("agent_runs", "token_budget", "INTEGER")
         self._ensure_column("agent_runs", "tokens_used", "INTEGER")
@@ -3377,6 +3382,20 @@ class Database:
         )
         return cur.rowcount > 0
 
+    def expire_approvals(self, run_id: str) -> int:
+        """Expire the pending cards of a run that can no longer act on a
+        decision. Returns how many."""
+        return self._execute(
+            """UPDATE approvals SET status = 'expired', decided_at = ?
+                WHERE run_id = ? AND status = 'pending'""", (utcnow(), run_id)).rowcount
+
+    def approval_of_step(self, run_id: str, seq: int) -> str | None:
+        """What became of the question about this step. None: nobody was asked."""
+        row = self._execute(
+            """SELECT status FROM approvals WHERE run_id = ? AND seq = ?
+               ORDER BY created_at DESC LIMIT 1""", (run_id, seq)).fetchone()
+        return row and row["status"]
+
     def pending_approvals(self) -> list[dict]:
         # run_goal is the Autopilot run's goal, or (Phase 119) the agent
         # harness session's title for a card whose run_id is
@@ -3402,7 +3421,9 @@ class Database:
         return out
 
     def update_agent_run(self, run_id: str, **fields: Any) -> None:
-        allowed = {"status", "steps_taken", "summary", "error", "finished_at"}
+        allowed = {"status", "steps_taken", "summary", "error", "finished_at",
+                   "resumed_at", "doing", "max_steps", "token_budget",
+                   "brain_instance_id", "brain_model"}
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unknown agent_run fields: {unknown}")
@@ -3419,6 +3440,7 @@ class Database:
         run["approval_policy"] = json.loads(raw) if raw else []
         run["require_approval"] = bool(run.get("require_approval"))
         run["tokens_estimated"] = bool(run["tokens_estimated"])
+        run["doing"] = json.loads(run["doing"]) if run["doing"] else None
         return run
 
     def get_agent_run(self, run_id: str) -> dict | None:
@@ -3456,21 +3478,12 @@ class Database:
             steps.append(step)
         return steps
 
-    def fail_orphaned_agent_runs(self, until: str | None = None) -> int:
-        """Mark runs left 'running' by a dead process as failed. Called at
-        startup: an in-memory agent loop cannot survive a restart, and a
-        row that claims to be running forever would be a lie. `until`: when
-        this process started, for a call that comes later than that."""
-        with self._lock:
-            cur = self._conn.execute(
-                """UPDATE agent_runs
-                   SET status = 'failed', finished_at = ?,
-                       error = 'backend restarted mid-run'
-                   WHERE status = 'running' AND created_at <= ?""",
-                (utcnow(), until or utcnow()),
-            )
-            self._conn.commit()
-            return cur.rowcount
+    def agent_runs_left_running(self, until: str) -> list[str]:
+        """The runs that a backend which has ended left 'running'. `until`: when
+        this one started, as it may ask later than that and has its own by then."""
+        return [r["id"] for r in self._execute(
+            """SELECT id FROM agent_runs WHERE status = 'running'
+               AND COALESCE(resumed_at, created_at) <= ? ORDER BY created_at""", (until,))]
 
     # -- notifications (Phase 37) ---------------------------------------------------
 
@@ -4992,12 +5005,7 @@ class Database:
     def expire_harness_approvals(self, session_id: str) -> int:
         """Expire the session's pending approval cards (they belong to a
         run that can no longer act on a decision). Returns how many."""
-        cur = self._execute(
-            """UPDATE approvals SET status = 'expired', decided_at = ?
-                WHERE run_id = ? AND status = 'pending'""",
-            (utcnow(), f"harness:{session_id}"),
-        )
-        return cur.rowcount
+        return self.expire_approvals(f"harness:{session_id}")
 
     # command allows (Phase 126) ------------------------------------------------
 

@@ -983,7 +983,8 @@ class BrainRegistry:
                 raise ValueError(self.orchestrator.no_connection(instance_id))
             return client, ep.model_id, ep.port
         if kind == "local":
-            name, _, model = rest.partition("/")
+            from .local_runners import model_in, named_now, not_running
+            name, _, model = named_now(ref).partition(":")[2].partition("/")
             for engine in self._engines():
                 if engine.name == name:
                     if not model:
@@ -997,6 +998,8 @@ class BrainRegistry:
                         client = self._external_client(ep["base_url"])
                         client.started_with = ep["context_length"]
                         return client, model, 0
+            if model_in(ref):
+                raise ValueError(not_running(model))
             raise ValueError(f"unknown local endpoint '{name}'")
         if kind == "cli":
             if rest not in CLI_ADAPTERS or rest not in self.settings.hub.cli_brains:

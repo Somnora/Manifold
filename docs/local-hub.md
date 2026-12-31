@@ -142,6 +142,19 @@ The page shows how many tokens each run used, with a "~" when the model did not
 say and it is an estimate. A run that reaches its token limit (`token_budget` in
 `POST /autopilot/runs`) ends as "exhausted", as at its step limit.
 
+### A run that stopped before it was done
+
+A run ends with Manifold, and also when its model gives no answer for a while, or
+when a limit is used up. **Resume** on its card lets it go on from its last step,
+with the same goal and the same approvals (`POST /autopilot/runs/{id}/resume`). It
+asks for another model when the one it had is gone (`brain`), and for how many more
+steps or tokens when it has none left (`more_steps`, `more_tokens`). The model is told
+that time has passed, and what was under way when it stopped: that may have happened
+or not, so it looks before it does it again.
+
+Nothing goes on by itself, as a run can launch machines. When Manifold was closed
+during a run, the bell says so, and which of its machines are still on.
+
 The safety model does not change with the model: same fixed action
 allowlist, same budget/concurrency/region guards, same step caps, same
 audit trail. A frontier model gets no more power than a 4B local one.

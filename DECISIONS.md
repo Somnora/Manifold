@@ -26724,3 +26724,32 @@ the gateway.
 - Rewriting the ids for every model: it would change the prefix that servers have cached, for nothing.
 
 **Why:** the conversation is what the work was put into; the model is what can be replaced.
+
+## 2026-12-31 - Phase 585: an Autopilot run that was cut short is closed honestly, and can go on
+
+An Autopilot run lives in the backend's memory. When Manifold was quit or killed, the run was marked failed
+and that was all: nothing in the bell, also when a machine that it had launched was still on; after a kill a
+question to a person stayed open for good, and a yes to it started nothing; the action under way at that
+moment, perhaps the ending of a machine, stood nowhere; and the work could only be begun again from nothing.
+
+**Decided:** The action is written down before it begins (`agent_runs.doing`) and becomes a step when it has
+a result. A run that ends in the middle gets that action as a step that says what is known: a person had not
+answered, so nothing was done; or it was under way, so it may have happened or not. Its open questions
+expire, `finished_at` is its last sign of life and not the time of the next start, and the bell says that it
+was cut short and which machines are still on. **Resume** (`POST /autopilot/runs/{id}/resume`) lets a run
+that failed, was cancelled or used up a limit go on: the conversation is built again from its steps, and the
+model is told how much time has passed. Limits stay, and are raised only by a number that somebody gives.
+The approvals stay as they were chosen for the run. Whoever started it or an admin can resume it, as what it
+launches counts as the starter's. Another model can be chosen, as for an agent session (Phase 584). A model
+of this computer that is not running is named by its name, no longer "unknown local endpoint".
+
+**Alternatives:**
+- Going on by itself at the next start: a run can launch machines, and nobody may be there.
+- The run as "paused" instead of "failed": one more status for every reader of the list, for the same button.
+- Finding out by ourselves whether the action took effect: true only for a launch, and there the time between
+  the request and its step is far below a second. The model has the actions to look.
+- Storing the whole conversation: the steps hold all of it but the part of a thought past 500 characters.
+- Making Autopilot a kind of agent session, which can all of this already: that is the owner's decision (one
+  "Agents" page), and until then runs should not lose their work.
+
+**Why:** a run costs money while it works, and what it had done so far was thrown away when an app was closed.

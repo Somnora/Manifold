@@ -131,6 +131,49 @@ async function nextGoal() {
   await page.close();
 }
 
+// A run that stopped before it was done goes on from its last step (Phase 585).
+async function resumed() {
+  const page = await newPage();
+  await autopilot(page);
+  const run = (id, more) => ({ id, created_at: "2026-12-31T00:00:00+00:00", goal: `Goal ${id}`,
+    brain_instance_id: "api:test", brain_model: "test", status: "failed", max_steps: 20, steps_taken: 4,
+    token_budget: null, tokens_used: 10, tokens_estimated: false, summary: null, finished_at: null,
+    error: "Manifold was closed while it ran", approval_policy: [], effect: "no_effect", still_on: [], ...more });
+  const runs = [run("one"), run("two", { brain_instance_id: "local:llamacpp-lr_1/org/gone", brain_model: "org/gone" }),
+    run("three", { status: "exhausted", steps_taken: 20 }), run("four", { status: "succeeded", error: null })];
+  await page.route((url) => url.pathname === "/autopilot/runs", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { runs } }) : route.fallback());
+  const sent = [];
+  let refusal = "";
+  await page.route(/\/autopilot\/runs\/\w+\/resume$/, (route) => {
+    sent.push([route.request().url().split("/").at(-2), route.request().postDataJSON()]);
+    return refusal ? route.fulfill({ status: 409, json: { detail: refusal } })
+                   : route.fulfill({ json: { run: runs[0] } });
+  });
+  await page.goto(`${BASE}/autopilot`, { waitUntil: "domcontentloaded" });
+  const card = (id) => page.getByText(`Goal ${id}`, { exact: true }).locator("xpath=ancestor::div[contains(@class,'p-4')][1]");
+  const button = (id) => card(id).getByRole("button", { name: "Resume", exact: true });
+  await button("one").click();
+  ok(await until(() => sent.length === 1) && JSON.stringify(sent[0]) === '["one",{"brain":"api:test"}]',
+     `a run whose model is there goes on with one click (${JSON.stringify(sent[0])})`);
+  ok(await button("four").count() === 0, "one that is done does not");
+
+  await button("two").click();
+  ok(await says(page, "The model that it had does not run now.") && await button("two").isDisabled() && sent.length === 1,
+     "without its model it asks which one, and proposes none");
+  refusal = "The model is still loading.";
+  await card("two").getByLabel("Model").selectOption("api:test");
+  await button("two").click();
+  ok(await says(page, "Not resumed: The model is still loading.") && sent[1][1].brain === "api:test", "a refusal is said");
+
+  refusal = "";
+  await button("three").click();
+  await card("three").getByLabel("More steps").fill("5");
+  await button("three").click();
+  ok(await until(() => sent.length === 3) && sent[2][1].more_steps === 5, "one that used up its steps gets as many as it is given");
+  await page.close();
+}
+
 async function brief() {
   const page = await newPage();
   await autopilot(page);
@@ -840,7 +883,7 @@ async function whatIsFree() {
   await page.close();
 }
 
-const checks = [whatIsFree, auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
+const checks = [whatIsFree, auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
 await Promise.all(checks.map(run));
