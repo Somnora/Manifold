@@ -3,6 +3,8 @@ was guessed from the name of its folder, and a person had to choose the machine.
 
 import json
 import struct
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -159,13 +161,18 @@ async def test_in_the_demo_a_missing_model_says_nothing():
 
 
 async def test_a_storage_that_hangs_is_not_waited_for(monkeypatch):
-    import asyncio
     monkeypatch.setattr(own_models, "LOOK_SECONDS", 0.05)
+    answers = threading.Event()
 
-    async def names():
-        await asyncio.sleep(30)
-    meta = await own_models.OwnModels(names, None).find(MINE)
-    assert "did not answer in time" in meta["unread"]
+    class Hangs(MockStorage):
+        def list_files(self, prefix="", limit=None):
+            answers.wait(5)
+            return []
+    began = time.monotonic()
+    meta = await finder({"a": Hangs()}).find(MINE)
+    took = time.monotonic() - began
+    answers.set()
+    assert "did not answer in time" in meta["unread"] and took < 3
 
 
 async def test_the_answer_is_kept_for_a_minute_and_a_failure_is_not():
