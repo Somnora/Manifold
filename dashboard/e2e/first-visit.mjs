@@ -604,6 +604,16 @@ const install = async (status) => {
   await asked.waitFor();
   ok(await asked.inputValue() === "Amazon-FMR/Ergo",
      "and the way to a machine for it takes the model along");
+  const form = page.getByRole("dialog");
+  const tab = (name) => form.getByRole("group", { name: "GPU they need" }).getByRole("button", { name });
+  await form.getByRole("button", { name: /^Amazon Ergo/, pressed: true }).waitFor();
+  ok(await tab(/^8x 180 GB/).getAttribute("aria-pressed") === "true" &&
+     await form.getByRole("link", { name: /^Rent a machine for/ }).count() === 0,
+     "the same models stand in that form, at the size of the one that was asked for");
+  await tab(/^24 GB from \$/).click();
+  await form.getByRole("button", { name: /^gpt-oss 20B/ }).click();
+  ok(/gpt-oss-20b/.test(await asked.inputValue()), "a click takes another one, also one that is not the first of its size");
+  await asked.fill("Amazon-FMR/Ergo");
   await page.getByRole("button", { name: "Find machines that fit" }).click();
   const plan = page.getByTestId("serving-plan-preview");
   await plan.getByText("No machine can be launched for it now", { exact: true }).waitFor();

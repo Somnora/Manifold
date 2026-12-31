@@ -24,6 +24,7 @@ import { WithLinks } from "@/components/WithLinks";
 import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
 import { ModelServersDialog } from "@/components/ModelServersDialog";
+import { ModelShelf as Shelf } from "@/components/ModelShelf";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { HubDownload } from "@/components/HubDownload";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
@@ -37,6 +38,7 @@ import { cloudName, formatMoney } from "@/lib/format";
 import { modelName, nameFromLink } from "@/lib/modelName";
 import { requestName, servesRequests } from "@/lib/approvalCard";
 import { useWhere } from "@/lib/gpuWords";
+import { useUsualCloud } from "@/lib/useClouds";
 
 type HubTab = "models" | "local" | "evals";
 
@@ -678,10 +680,11 @@ function DeployModelWizard({
   onDeployed: () => void;
 }) {
   const where = useWhere();
-  // The first of each group. Until somebody types, the smallest stands in the form.
-  const presets = (shelf?.presets ?? []).filter((p) => p.recommended);
+  const usualCloud = useUsualCloud();
+  // Until somebody types, the first one of the shelf stands in the form.
+  const first = shelf?.presets.find((p) => p.recommended);
   const [typed, setModelId] = useState<string | null>(askedModel || null);
-  const modelId = typed ?? presets[0]?.model_id ?? "";
+  const modelId = typed ?? first?.model_id ?? "";
   const [workload, setWorkload] = useState<"agent" | "swarm" | "chat">("agent");
   const [targetCtx, setTargetCtx] = useState<number>(32768);
   const [enginePref, setEnginePref] = useState<
@@ -900,19 +903,15 @@ function DeployModelWizard({
               placeholder="Qwen/Qwen3.8-27B"
               className="w-full rounded border border-zinc-300 px-3 py-2 font-mono text-sm"
             />
-            {presets.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {presets.map((p) => (
-                  <button
-                    key={p.model_id}
-                    type="button"
-                    onClick={() => setModelId(p.model_id)}
-                    className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-zinc-700 hover:bg-zinc-100"
-                  >
-                    {p.label} · {p.tier}
-                  </button>
-                ))}
-              </div>
+            {shelf && (
+              <Shelf
+                shelf={shelf}
+                cloud={providerFilter === "all" ? usualCloud : providerFilter}
+                machineType=""
+                chosen={modelName(modelId)}
+                onChoose={(p) => setModelId(p.model_id)}
+                renting
+              />
             )}
           </div>
 

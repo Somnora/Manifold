@@ -30,6 +30,7 @@ export function ModelShelf({
   machineType,
   chosen,
   onChoose,
+  renting = false,
 }: {
   shelf: Shelf;
   // Whose machines would run it. Null: not known yet.
@@ -38,6 +39,9 @@ export function ModelShelf({
   machineType: string;
   chosen: string;
   onChoose: (preset: ModelPreset) => void;
+  // It stands in the form that rents a machine: no way there, and in two columns, so
+  // that the rest of that form stays in view.
+  renting?: boolean;
 }) {
   const [picked, setPicked] = useState("");
   const setUp = useCloudsSetUp();
@@ -111,7 +115,7 @@ export function ModelShelf({
             ? " The machine you have is large enough."
             : " The machine you have is too small for these.")}
         {machines && !cheapest && priced && ` ${cloudName(priced)} lists none.`}{" "}
-        {holds < shown && rent && (
+        {!renting && holds < shown && rent && (
           <Link
             href={`/models?action=deploy&model=${encodeURIComponent(rent.model_id)}`}
             className="font-medium text-teal-600 hover:underline"
@@ -125,7 +129,7 @@ export function ModelShelf({
           The cheapest one is <WithLinks text={cheapest.over_limit} />.
         </p>
       )}
-      <ul className="mt-2 space-y-1.5">
+      <ul className={`mt-2 grid grid-cols-1 gap-1.5 ${renting ? "sm:grid-cols-2" : ""}`}>
         {here.map((p) => (
             <li key={p.model_id}>
               <button
@@ -133,13 +137,13 @@ export function ModelShelf({
                 aria-pressed={p.model_id === chosen}
                 title={p.model_id}
                 onClick={() => onChoose(p)}
-                className={`w-full rounded border bg-white px-2.5 py-1.5 text-left text-xs ${
+                className={`flex h-full w-full flex-col rounded border bg-white px-2.5 py-1.5 text-left text-xs ${
                   p.model_id === chosen
                     ? "border-zinc-900"
                     : "border-zinc-200 hover:border-zinc-500"
                 }`}
               >
-                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="flex w-full flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="font-medium text-zinc-800">{p.label}</span>{" "}
                   {p.recommended && <Badge label="recommended" tone="green" />}{" "}
                   <span className="ml-auto text-[11px] text-zinc-500">
@@ -156,7 +160,7 @@ export function ModelShelf({
       </ul>
       <p className="mt-2 text-xs text-zinc-500">
         A click fills in the form. None of them needs a Hugging Face token. Any other
-        model: type its name below.
+        model: type its name {renting ? "above" : "below"}.
       </p>
     </div>
   );

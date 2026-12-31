@@ -26991,3 +26991,14 @@ interrupt, an undo and an error loads nothing else late.
 
 **Not changed:** who updates to the release with this change still has the old bridge in open sessions: the release notes
 say to reconnect them.
+
+## 2026-12-31 - Phase 597: the shelf stands where a machine is chosen
+
+The Jobs page offers its models by the GPU they need, with the price of the cheapest machine and a sentence about each.
+The deploy form, which rents that machine, had five chips: the first model of each group, without a price.
+
+**Decided:** the same shelf in both (`ModelShelf`), in the deploy form in two columns, so that the button that finds machines
+stays in view in the app's window, and without the link that leads to this very form.
+
+**Alternatives:** the shelf folded behind the chips: a second click for what most people come for. A click that finds
+machines at once: the form's other questions change the answer, and each plan asks every cloud.
