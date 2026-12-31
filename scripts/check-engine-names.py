@@ -32,6 +32,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app import distill  # noqa: E402
+from app.engine_options import unknown_parser  # noqa: E402
 from app.harness import distill_export  # noqa: E402
 from app.hf_lookup import GGUF_DEFAULT_TAGS, GGUF_HELPERS  # noqa: E402
 from app.image_checker import parse_image_ref  # noqa: E402
@@ -433,6 +434,15 @@ def main() -> int:
             failed += len(ours - theirs)
             print(f"      {engine} {tag}: {len(ours & theirs)} of our {len(ours)} "
                   f"{kind} parser names are there")
+            # What a person may write beside ours. A release with more is no fault: the
+            # advice names the version that it is about.
+            listed = "tool_call_parser" if kind == "tool" else "reasoning_parser"
+            keys = theirs if engine == "sglang" else set(
+                re.findall(r'^ +"([\w.-]+)": \(', text, re.M))
+            new = sorted(name for name in keys if unknown_parser(engine, listed, name))
+            if new:
+                print(f"NEW   {engine} {tag} has parsers that PARSERS in "
+                      f"engine_options.py lacks: {', '.join(new)}")
     print("\nall checks passed" if not failed else f"\n{failed} failed")
     return 1 if failed else 0
 

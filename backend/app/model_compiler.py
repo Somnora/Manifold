@@ -934,10 +934,12 @@ def _spelled_here(engine: str, name: str, given: str) -> str | None:
 def parser_advice(template, parameters: dict) -> dict:
     """{"advice": ...} for a server that is started without a parser of its
     model's family, or without the repo code that it needs (Phase 384), or with a
-    parser's name as the other engine writes it (Phase 554), else {}. Said to
+    parser's name as the other engine writes it (Phase 554) or one that this engine
+    does not have (Phase 616), else {}. Said to
     whoever queues it and whoever looks at it (Phase 374). Another parser that
     somebody chose is left alone."""
     engine = {"vllm-serve": "vllm", "sglang-serve": "sglang"}.get(template.name)
+    title = {"vllm": "vLLM", "sglang": "SGLang"}.get(engine)
     model = str(parameters.get("model_id") or "")
     needs = (parsers_by_name(model) or {}).get(engine) or {}
     flags = str(parameters.get("extra_args") or "")
@@ -954,12 +956,23 @@ def parser_advice(template, parameters: dict) -> dict:
     said = []
     for name in ("reasoning_parser", "tool_call_parser") if engine else ():
         given = str(parameters.get(name) or "").strip()
-        if given and (right := _spelled_here(engine, name, given)):
-            title = {"vllm": "vLLM", "sglang": "SGLang"}[engine]
+        if not given:
+            continue
+        if right := _spelled_here(engine, name, given):
             said.append(
                 f"{title} writes {name}={given} as {right}, and a server with a name that "
                 f"it does not know stops while it starts. End the job and queue it "
                 f"again with {name}={right}.")
+        elif unknown := engine_options.unknown_parser(engine, name, given):
+            version, like_it = unknown
+            right = needs.get(name)
+            said.append(
+                f"{title} {version} has no {name} called {given}, and a server with a name "
+                f"that it does not know stops while it starts. "
+                + (f"Going by its name, {model} needs {name}={right}. " if right else
+                   f"Names like it are {', '.join(like_it)}. " if like_it else "")
+                + "Unless you know that the image has it, end the job and queue it again "
+                  "with another one.")
     if needs and parameters.get("allow_remote_code") in (None, False, "", "false") \
             and needs_repo_code({}, match_recipe(model, None)[0]):
         said.append(

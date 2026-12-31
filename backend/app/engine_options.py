@@ -8,8 +8,10 @@ with it, on a machine that is paid for by then.
 Only what both engines have kept for years is held against them. Names that come
 and go with a release (the types of a KV cache, the ways to quantize, the parsers)
 are left to the engine, because a new one refused here could not be used at all.
+A parser that the engine did not have when we looked is named, not refused (Phase 616).
 """
 
+import difflib
 import math
 import re
 import shlex
@@ -183,3 +185,63 @@ def problems(template: str, values: dict) -> list[str]:
         if said:
             found.append(f"parameter '{name}' {said}")
     return found
+
+
+# The parsers that the engines have, as the files say that `check-engine-names.py`
+# reads (Phase 616). Only for a word of advice: a newer image can have more.
+PARSERS = {
+    "vllm": {
+        "version": "0.36.0",
+        "tool_call_parser": frozenset((
+            "apertus beam cohere_command3 cohere_command4 deepseek_v3 deepseek_v31 "
+            "deepseek_v32 deepseek_v4 deepseek_v41 dots ergo ernie45 functiongemma gemma4 "
+            "gigachat3 glm45 glm47 granite granite-20b-fc granite4 granite_toolcall_parser "
+            "hermes hf hunyuan_a13b "
+            "hy_v3 hy_v4 inkling internlm k2_horizon kimi_k2 kimi_k3 lfm2 ling3 llama3_json "
+            "llama4_json llama4_pythonic longcat mimo minicpm5 minimax_m2 minimax_m3 "
+            "mistral muse muse_glimmer musespark olmo3 openai phi4_mini_json plamo3 "
+            "poolside_v1 pythonic qwen3_coder qwen3_json qwen3_xml qwen4 ripple seed_oss "
+            "step3 step3p5 step5 xlam zaya zaya_xml"
+        ).split()),
+        "reasoning_parser": frozenset((
+            "beam cohere_command3 cohere_command4 deepseek_r1 deepseek_v3 deepseek_v4 "
+            "deepseek_v41 ergo ernie45 gemma4 glm45 glm47 granite granite_thinking_parser "
+            "hf holo2 hunyuan_a13b hy_v3 hy_v4 inkling k2_horizon kimi_k2 kimi_k3 ling3 "
+            "mimo minicpmv minimax_m2 minimax_m2_append_think minimax_m3 mistral muse "
+            "muse_glimmer musespark nemotron_v3 olmo3 openai_gptoss plamo3 poolside_v1 "
+            "qwen3 qwen4 ripple seed_oss step3 step3p5 step5 zaya"
+        ).split()),
+    },
+    "sglang": {
+        "version": "1.0.1",
+        "tool_call_parser": frozenset((
+            "apertus2509 beam cohere_command4 deepseekv3 deepseekv31 deepseekv32 deepseekv4 "
+            "deepseekv41 dots ergo ernie55 flint gemma4 gigachat3 gigachat35 gigachat4 glm "
+            "glm47 gpt-oss granite_toolcall_parser hermes hunyuan inkling inkling2 interns1 "
+            "iquest_q1 k2_horizon kimi_k2 kimi_k3 lfm2 ling3 llama3 mimo minicpm5 "
+            "minimax-m2 minimax-m3 mistral muse nanbeige poolside_v1 pythonic qwen "
+            "qwen3_coder qwen4 response_template spark25 step3 step3p5 step5 trinity "
+            "xing4_0 zyphra_xml"
+        ).split()),
+        "reasoning_parser": frozenset((
+            "apertus2509 beam cohere_command4 deepseek-r1 deepseek-v3 deepseek-v4 "
+            "deepseek-v41 dots ergo ernie55 flint gemma4 gigachat35 gigachat4 glm45 gpt-oss "
+            "granite_thinking_parser hunyuan inkling interns1 iquest_q1 k2_horizon kimi "
+            "kimi_k2 kimi_k3 ling3 mimo minimax minimax-append-think minimax-m3 mistral "
+            "muse nanbeige nemotron_3 poolside_v1 qwen3 qwen3-thinking qwen4 "
+            "response_template step3 step3p5 step5 xing4_0"
+        ).split()),
+    },
+}
+# What sglang-serve takes beside them: its start script writes the first two as SGLang
+# does, and "auto" goes by the model's chat template.
+SGLANG_TAKES_TOO = {"qwen25", "glm45", "auto"}
+
+
+def unknown_parser(engine: str, name: str, given: str) -> tuple[str, list[str]] | None:
+    """(the version of the engine that was read, names there that look like it), when
+    that version has no parser called `given`."""
+    has = PARSERS[engine][name]
+    if given in has or (engine == "sglang" and given in SGLANG_TAKES_TOO):
+        return None
+    return PARSERS[engine]["version"], difflib.get_close_matches(given, sorted(has), n=3)

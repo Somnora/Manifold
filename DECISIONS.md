@@ -27349,3 +27349,17 @@ that changes the job (in the other form: the program) to llama.cpp and fills in 
 
 **Alternatives:** a card among the others: a click on those keeps the job, and here it would change it without a word. A line on every size: it is of no use where
 the model does not fit.
+
+## 2026-12-31 - Phase 616: a parser that the engine does not have is named
+
+vLLM and SGLang stop while they start when they are given a parser that they do not know. Since Phase 554 the other engine's spelling is named
+(`deepseek-r1`). A name that differs in more was not: SGLang's `llama3` for vLLM's `llama3_json`, or one that somebody remembered wrongly, as agents do.
+
+**Decided:**
+- `PARSERS` in `engine_options.py` lists what vLLM 0.36.0 and SGLang 1.0.1 have. Whoever queues or looks at a server with another name is told so
+  (`parser_advice`), with the parser of the model's family if its name says which, else with names that look like it.
+- It is said and not refused. Names come with every release, and the image may be newer than the list. The text names the version for that reason.
+- The check on Mondays prints what a newer release has beside the list. It does not fail for it: nothing is wrong then.
+
+**Alternatives:** asking the image on the machine for its names before each start: it has to be downloaded first, and the server says it by itself soon after.
+A list of choices in the template: that would refuse new names (Phase 308).

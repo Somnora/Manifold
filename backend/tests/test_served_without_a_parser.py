@@ -10,7 +10,8 @@ from fastapi.testclient import TestClient
 
 from app.dispatcher import agent_readiness_probe, coerce_parameters
 from app.model_client import MockModelClient
-from app.model_compiler import parser_advice
+from app.engine_options import unknown_parser
+from app.model_compiler import FALLBACK_RECIPE, RECIPES, parser_advice
 from app.templates import load_templates
 from tests.test_autopilot import ScriptedBrain, build_app, make_brain_instance, wait_run
 from tests.test_chat_tools import chat, tooled_client
@@ -69,10 +70,39 @@ def test_a_parser_in_the_spelling_of_the_other_engine_is_named(template, name, g
     assert advice(template, model_id="somebody/something-7b", **{name: right}) is None
 
 
+@pytest.mark.parametrize("template, model, name, given, told", [
+    # SGLang's name for Llama's calls, and one that no engine has.
+    ("vllm-serve", "somebody/something-7b", "tool_call_parser", "llama3",
+     "Names like it are llama3_json"),
+    ("vllm-serve", "meta-llama/Llama-3.1-8B-Instruct", "tool_call_parser", "llama3",
+     "needs tool_call_parser=llama3_json. Unless"),
+    ("sglang-serve", "somebody/something-7b", "tool_call_parser", "llama3_json",
+     "Names like it are llama3"),
+    ("vllm-serve", "Qwen/Qwen3-8B", "reasoning_parser", "qwen9",
+     "needs reasoning_parser=qwen3. Unless"),
+    ("vllm-serve", "somebody/something-7b", "tool_call_parser", "xxxxxxxx",
+     "stops while it starts. Unless you know that the image has it"),
+])
+def test_a_parser_that_the_engine_does_not_have_is_named(template, model, name, given, told):
+    """Phase 616. It is not refused: a newer image can have it."""
+    said = advice(template, model_id=model, **{name: given})
+    assert f" has no {name} called {given}, and a server" in said and told in said
+
+
+def test_every_parser_that_we_give_is_known_there():
+    """Otherwise a deployment would be told that its own parser is wrong."""
+    for recipe in (*RECIPES, FALLBACK_RECIPE):
+        for engine in ("vllm", "sglang"):
+            for name in ("tool", "reasoning"):
+                ours = getattr(recipe, f"{engine}_{name}_parser")
+                kind = "tool_call_parser" if name == "tool" else "reasoning_parser"
+                assert not ours or not unknown_parser(engine, kind, ours), (engine, ours)
+    for renamed in ("qwen25", "glm45", "auto"):
+        assert unknown_parser("sglang", "tool_call_parser", renamed) is None
+
+
 @pytest.mark.parametrize("template, parameters", [
     ("vllm-serve", {**QWEN, "reasoning_parser": "qwen3"}),
-    # One that we do not know can be new; the engine decides (Phase 308).
-    ("vllm-serve", {**QWEN, "reasoning_parser": "qwen9"}),
     ("vllm-serve", {**QWEN, "reasoning_parser": "deepseek_r1"}),    # a choice
     ("vllm-serve", {**QWEN, "extra_args": "--reasoning-parser qwen3"}),
     ("vllm-serve", {"model_id": "Qwen/Qwen3-4B-Instruct-2507"}),    # does not think
