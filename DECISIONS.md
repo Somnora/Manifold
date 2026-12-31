@@ -26862,3 +26862,27 @@ as much as the training config asks for with long sessions. It is Qwen3-4B-Instr
 Jobs page: it calls tools and reads 262,144.
 
 **Not measured:** the model on a real GPU.
+
+## 2026-12-31 - Phase 590: a model above the spending limit
+
+Pictures of the new Jobs page showed where its largest models led. Amazon's Ergo needs a machine for $30 an hour or
+more, the limit is $4 unless somebody raised it, and "Find machines that fit" answered "too small", with a machine
+for $1.00 already chosen. Eight more that are too small stood below it. The one that fits was the thirteenth and
+was cut off, without a word that anything was.
+
+**Decided:**
+- In a plan's list, a machine that is too small stands behind one that fits and is refused by a limit. Agents read
+  the same list.
+- Where no machine can be launched, none is chosen, and the form says that instead of the fit of the first one. A
+  list that is cut says how many are missing.
+- The Jobs page says it earlier: beside a size whose cheapest machine is above the limit, with the backend's words
+  (`over_limit` in `GET /model-presets/machines`), and with a link to rent a machine for the model.
+- A message that names a card of the Settings page is a link to it, on every page (`SETTINGS_CARDS`,
+  `WithLinks`). A test looks for cards that messages name and the list lacks.
+- The config of a job is folded away below its form. For a model server it is 60 lines of start script.
+
+**Alternatives:**
+- A button in the form that raises the limit: a limit that is raised in passing is none. The link leads to it.
+- Leaving out models above the limit: the owner asked for Ergo by name, and would look for it in vain.
+
+**Why:** a limit is there to be met now and then. Whoever meets it has to see that it was the limit.

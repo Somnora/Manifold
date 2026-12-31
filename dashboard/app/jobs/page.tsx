@@ -72,6 +72,7 @@ export default function JobsPage() {
   const [templateErrors, setTemplateErrors] = useState<Record<string, string>>({});
   const { data: shelf } = usePolling(() => api.modelShelf(), ONCE);
   const [selected, setSelected] = useState("");
+  const [showsScript, setShowsScript] = useState(false);
   // `at`: a preset that is clicked a second time is filled in again.
   const [seed, setSeed] = useState<{ model_id: string; parameters?: Record<string, unknown>; at: number } | null>(null);
   // What a drafted training config fills into the form of axolotl-finetune,
@@ -609,6 +610,8 @@ export default function JobsPage() {
                     : training?.values
                 }
                 said={said}
+                showsScript={showsScript}
+                onShowScript={setShowsScript}
               >
                 {/* What it does comes first. Then where, and what that
                     costs: right above the button that starts it. */}

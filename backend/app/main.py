@@ -6394,7 +6394,12 @@ def create_app(
         largest group that each of its machines can run (Phase 586). A question of
         its own: the shelf is there at once, also while a cloud does not answer."""
         from .model_catalog import machines_for
-        return machines_for(await instance_types(provider, "vllm-serve"))
+        known = machines_for(await instance_types(provider, "vllm-serve"))
+        for machine in known["cheapest"].values():
+            # Said beside its price, and not only when the launch is refused.
+            machine["over_limit"] = orchestrator.price_over_budget(
+                round(machine["price_usd_per_hour"] * 100), current_principal())
+        return known
 
     # -- distillation ------------------------------------------------------------------
 

@@ -371,7 +371,14 @@ export type ModelShelf = { presets: ModelPreset[]; sizes: ShelfSize[] };
 // What one cloud has for the shelf: the cheapest machine for each group, and the
 // largest group that each of its machines can run.
 export type PresetMachines = {
-  cheapest: Record<string, { instance_type: string; price_usd_per_hour: number }>;
+  cheapest: Record<
+    string,
+    {
+      instance_type: string;
+      price_usd_per_hour: number;
+      over_limit: string | null; // why a launch at this price would be refused
+    }
+  >;
   largest: Record<string, string>;
 };
 

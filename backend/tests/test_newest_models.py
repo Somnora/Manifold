@@ -5,14 +5,17 @@ import re
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import localmodels
 from app.hf_lookup import normalize_quantization
 from app.local_runners import validate_model_spec
+from app.main import create_app
 from app.model_catalog import (
     LOCAL_PRESETS, MODEL_PRESETS, SIZES, STUDENT_PRESETS, machines_for, presets)
 from app.model_compiler import (
     RECIPES, HardwareOption, PlanRequest, compile_serving_plan, match_recipe)
+from tests.conftest import make_settings
 from tests.test_provider_toggle import use_mock_gcp
 
 
@@ -85,7 +88,7 @@ def test_the_page_is_told_for_the_cloud_that_it_asks_about(client):
     of_lambda = client.get("/model-presets/machines").json()
     # An RTX A6000 has 48 GB and costs less than an A10.
     assert of_lambda["cheapest"]["A10 24GB"] == {
-        "instance_type": "gpu_1x_a6000", "price_usd_per_hour": 1.09}
+        "instance_type": "gpu_1x_a6000", "price_usd_per_hour": 1.09, "over_limit": None}
     assert of_lambda["largest"]["gpu_1x_a10"] == "A10 24GB"
     assert of_lambda["largest"]["gpu_1x_a6000"] == "A100 40GB"
     use_mock_gcp(client)
@@ -161,3 +164,27 @@ def test_an_export_of_agent_sessions_trains_a_student_from_the_list():
     student, = named
     assert f'useState("{student}")' in page
     assert student in [s["model_id"] for s in STUDENT_PRESETS]
+
+
+def test_a_model_above_the_limit_names_the_machine_that_would_run_it(tmp_path):
+    """Amazon's Ergo needs a machine for $30 an hour. With a limit of $4 the list began
+    with a dozen that are too small, and the one that fits was cut off (Phase 590)."""
+    app = create_app(make_settings(tmp_path), mock=True, env_path=tmp_path / ".env")
+    with TestClient(app) as client:
+        plan = client.post("/models/plan", json={
+            "model_id": "Amazon-FMR/Ergo", "workload": "agent", "provider": "all"}).json()
+    assert plan["hardware"] is None and plan["deployable"] is False
+    verdicts = [c["verdict"] for c in plan["candidates"]]
+    assert verdicts[0] == "fits" and set(verdicts[1:]) >= {"no"}
+    assert verdicts == sorted(verdicts, key=lambda v: v == "no")
+    assert "over the hourly spend limit" in plan["candidates"][0]["blocked"]
+
+
+def test_the_shelf_says_which_group_is_above_the_limit(client):
+    cheapest = client.get("/model-presets/machines?provider=lambda").json()["cheapest"]
+    for tier, machine in cheapest.items():
+        said = machine["over_limit"]
+        # The limit of these tests is $4 an hour.
+        assert (said is None) == (machine["price_usd_per_hour"] <= 4.0), tier
+        if said:
+            assert f"${machine['price_usd_per_hour']:.2f}/hr" in said

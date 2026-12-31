@@ -31,4 +31,17 @@ export const SETTINGS_TABS = [
   { id: "all", label: "All settings", holds: "Everything on one page, to search in" },
 ] as const;
 
+// The cards that a message of the backend sends somebody to, and where each one is.
+// backend/tests/test_settings_places.py looks for the ones that are missing here.
+export const SETTINGS_CARDS: Record<string, string> = {
+  "Spending guardrails": "limits",
+  "API access": "limits",
+  "Keys for models": "models#model-keys",
+  "Names for models": "models",
+  "Default cloud": "cloud#default-cloud",
+  "S3 storage keys": "cloud",
+  "Google Cloud Configuration": "cloud",
+  "Shadeform API key": "cloud",
+};
+
 export type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];

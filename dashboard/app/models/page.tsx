@@ -648,6 +648,8 @@ const ENGINE_NAMES: Record<string, string> = {
   llamacpp: "llama.cpp",
 };
 
+const SHOWN_MACHINES = 8;
+
 const FIT_WORDS: Record<string, string> = {
   fits: "fits",
   tight: "just fits",
@@ -793,6 +795,8 @@ function DeployModelWizard({
         ? (await api.regions("gcp").catch(() => [])).find((r) => r.usual)?.code
         : undefined;
       setPlanned({ askedFor, model: asked.model_id, plan: res, usual });
+      // Without a machine that can do it none is picked: the cheapest one that is
+      // too small stood there chosen, with its price on top.
       const matched =
         (res.hardware
           ? list.find(
@@ -802,7 +806,6 @@ function DeployModelWizard({
                 c.instance_id === res.hardware?.instance_id,
             )
           : undefined) ??
-        list[0] ??
         res.hardware ??
         null;
       pickCandidate(matched, usual);
@@ -1046,7 +1049,11 @@ function DeployModelWizard({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="font-semibold text-zinc-900">
-                    {fitWords(chosen?.verdict ?? plan.verdict)}
+                    {chosen
+                      ? fitWords(chosen.verdict ?? plan.verdict)
+                      : plan.verdict === "no"
+                        ? "No machine is large enough"
+                        : "No machine can be launched for it now"}
                   </span>
                   {plan.engine && (
                     <span className="ml-2 text-zinc-600">
@@ -1057,7 +1064,7 @@ function DeployModelWizard({
                 <span className="font-mono font-semibold text-zinc-900">
                   {chosen?.price_usd_per_hour != null
                     ? `${formatMoney(chosen.price_usd_per_hour)}/hr`
-                    : "—"}
+                    : chosen && "—"}
                   {chosen?.price_basis_region &&
                     regionOfZone(pickedRegion) !== chosen.price_basis_region &&
                     ` in ${chosen.price_basis_region}`}
@@ -1098,7 +1105,7 @@ function DeployModelWizard({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-100">
-                      {plan.candidates.slice(0, 8).map((c, idx) => {
+                      {plan.candidates.slice(0, SHOWN_MACHINES).map((c, idx) => {
                         const active = selectedCand === c;
                         const capRegions = c.regions_with_capacity ?? [];
                         const offRegions = c.regions_offered ?? [];
@@ -1149,13 +1156,25 @@ function DeployModelWizard({
                                 : "—"}
                             </td>
                             <td className="px-2.5 py-1.5">
-                              {c.blocked || fitWords(c.verdict)}
+                              {c.blocked ? (
+                                <>
+                                  {fitWords(c.verdict)}, but <WithLinks text={c.blocked} />
+                                </>
+                              ) : (
+                                fitWords(c.verdict)
+                              )}
                             </td>
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
+                  {plan.candidates.length > SHOWN_MACHINES && (
+                    <p className="border-t border-zinc-100 px-2.5 py-1.5 text-zinc-500">
+                      {plan.candidates.length - SHOWN_MACHINES} more are not shown. They fit
+                      less well or cost more.
+                    </p>
+                  )}
                 </div>
               )}
 

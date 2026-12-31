@@ -36,6 +36,8 @@ export function ParameterForm({
   onModelChange,
   suggested,
   said,
+  showsScript,
+  onShowScript,
   children,
 }: {
   template: Template;
@@ -60,6 +62,10 @@ export function ParameterForm({
   suggested?: Record<string, string>;
   // What became of the last click on the button, shown under it.
   said?: React.ReactNode;
+  // Whether the config of the job is open below the form. Kept by the page: the
+  // form is made anew with each model that is picked.
+  showsScript: boolean;
+  onShowScript: (show: boolean) => void;
   // What else is asked before the button: where it runs, and what that costs.
   children?: React.ReactNode;
 }) {
@@ -334,9 +340,15 @@ export function ParameterForm({
 
       <div className="flex flex-col overflow-hidden rounded-lg border border-zinc-200 bg-[#09090b]">
         <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-100 px-3 py-2">
-          <span className="text-xs font-medium tracking-wide text-zinc-500 uppercase">
-            What will run
-          </span>
+          {/* Sixty lines of a start script stood open below every form. */}
+          <button
+            type="button"
+            aria-expanded={showsScript}
+            onClick={() => onShowScript(!showsScript)}
+            className="text-xs font-medium text-zinc-500 hover:text-zinc-900"
+          >
+            {showsScript ? "Hide what will run" : "Show what will run"}
+          </button>
           <button
             type="button"
             onClick={handleEditAsConfig}
@@ -347,38 +359,40 @@ export function ParameterForm({
             Edit as config
           </button>
         </div>
-        <div className="relative flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed">
-          {missing ? (
-            <p className="text-zinc-500">
-              The config is shown here once this is filled in: {missing}.
-            </p>
-          ) : renderError ? (
-            <p className="whitespace-pre-wrap text-amber-700">
-              No preview: {renderError}
-            </p>
-          ) : renderedYaml ? (
-            <pre className="text-[#e4e4e7]">
-              {renderedYaml.split('\n').map((line, i) => {
-                const lineNum = i + 1;
-                const isHighlighted = focusedField && paramLineMapping[focusedField]?.includes(lineNum);
-                return (
-                  <div
-                    key={i}
-                    className={`-mx-3 px-3 ${
-                      isHighlighted ? "bg-teal-100 text-teal-900" : ""
-                    }`}
-                  >
-                    {line}
-                  </div>
-                );
-              })}
-            </pre>
-          ) : (
-            <div className="flex h-full items-center justify-center text-zinc-600">
-              Loading preview...
-            </div>
-          )}
-        </div>
+        {(showsScript || renderError) && (
+          <div className="relative flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed">
+            {missing ? (
+              <p className="text-zinc-500">
+                The config is shown here once this is filled in: {missing}.
+              </p>
+            ) : renderError ? (
+              <p className="whitespace-pre-wrap text-amber-700">
+                No preview: {renderError}
+              </p>
+            ) : renderedYaml ? (
+              <pre className="text-[#e4e4e7]">
+                {renderedYaml.split('\n').map((line, i) => {
+                  const lineNum = i + 1;
+                  const isHighlighted = focusedField && paramLineMapping[focusedField]?.includes(lineNum);
+                  return (
+                    <div
+                      key={i}
+                      className={`-mx-3 px-3 ${
+                        isHighlighted ? "bg-teal-100 text-teal-900" : ""
+                      }`}
+                    >
+                      {line}
+                    </div>
+                  );
+                })}
+              </pre>
+            ) : (
+              <div className="flex h-full items-center justify-center text-zinc-600">
+                Loading preview...
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

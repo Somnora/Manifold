@@ -2143,7 +2143,10 @@ def _rank_key(c: dict, prefer_persistent: bool = False) -> tuple:
     storage = 0
     if prefer_persistent and c["kind"] == "launch":
         storage = _STORAGE_RANK.get(c.get("storage"), 1)
+    # A machine that is too small helps nobody, one above a limit does once the
+    # limit is raised: it used to stand last, below a list of small ones (Phase 590).
     return (0 if (c["kind"] == "existing" and usable) else 1,
+            1 if c["verdict"] == "no" else 0,
             1 if c["blocked"] else 0,
             *fit_rank(c),
             _CAPACITY_RANK.get(c["capacity"], 1),

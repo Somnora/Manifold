@@ -67,3 +67,17 @@ def test_every_place_that_is_named_is_there():
 ])
 def test_what_counts_as_a_name(text, name):
     assert NAMED.findall(text) == [name]
+
+
+def test_a_card_that_a_message_names_can_be_clicked():
+    """The refusal of a launch said "Settings -> Spending guardrails", and whoever
+    read it looked for that in six tabs (Phase 590)."""
+    listed = (ROOT / "dashboard/lib/settingsTabs.ts").read_text(encoding="utf-8")
+    listed = listed.partition("SETTINGS_CARDS")[2].partition("};")[0]
+    cards = dict(re.findall(r'"([^"]+)": "([^"]+)"', listed))
+    assert set(name.lower() for name in cards) <= titles()
+    named = {name.strip() for path in (ROOT / "backend/app").rglob("*.py")
+             for name in NAMED.findall(one_line(path.read_text(encoding="utf-8")))
+             if not CODE.match(name)}
+    lost = {name for name in named if not any(name.startswith(card) for card in cards)}
+    assert named and not lost

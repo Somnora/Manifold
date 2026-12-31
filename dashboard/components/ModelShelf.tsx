@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { Badge } from "@/components/Badge";
+import { WithLinks } from "@/components/WithLinks";
 import { api, type ModelPreset, type ModelShelf as Shelf, type ShelfSize } from "@/lib/api";
 import { cloudName, formatMoney } from "@/lib/format";
 import { useCloudsSetUp } from "@/lib/useClouds";
@@ -64,6 +66,8 @@ export function ModelShelf({
   const size = sizes[shown];
   if (!size) return null;
   const cheapest = machines?.cheapest[size.tier];
+  const here = presets.filter((p) => p.tier === size.tier);
+  const rent = here.find((p) => p.model_id === chosen) ?? here[0];
 
   return (
     <div className="mb-4 rounded border border-zinc-100 bg-zinc-50 p-2.5">
@@ -85,7 +89,7 @@ export function ModelShelf({
               className={`rounded border px-2.5 py-1 text-left text-xs ${
                 i === shown
                   ? "border-zinc-900 bg-white text-zinc-900"
-                  : "border-zinc-300 text-zinc-600 hover:border-zinc-900"
+                  : "border-zinc-300 text-zinc-600 hover:border-zinc-500"
               }`}
             >
               <span className="block font-medium">{sizeName(s)}</span>
@@ -106,12 +110,23 @@ export function ModelShelf({
           (holds >= shown
             ? " The machine you have is large enough."
             : " The machine you have is too small for these.")}
-        {machines && !cheapest && priced && ` ${cloudName(priced)} lists none.`}
+        {machines && !cheapest && priced && ` ${cloudName(priced)} lists none.`}{" "}
+        {holds < shown && rent && (
+          <Link
+            href={`/models?action=deploy&model=${encodeURIComponent(rent.model_id)}`}
+            className="font-medium text-teal-600 hover:underline"
+          >
+            Rent a machine for {rent.label}
+          </Link>
+        )}
       </p>
+      {cheapest?.over_limit && (
+        <p className="mt-1 text-xs text-amber-700">
+          The cheapest one is <WithLinks text={cheapest.over_limit} />.
+        </p>
+      )}
       <ul className="mt-2 space-y-1.5">
-        {presets
-          .filter((p) => p.tier === size.tier)
-          .map((p) => (
+        {here.map((p) => (
             <li key={p.model_id}>
               <button
                 type="button"
@@ -121,7 +136,7 @@ export function ModelShelf({
                 className={`w-full rounded border bg-white px-2.5 py-1.5 text-left text-xs ${
                   p.model_id === chosen
                     ? "border-zinc-900"
-                    : "border-zinc-200 hover:border-zinc-900"
+                    : "border-zinc-200 hover:border-zinc-500"
                 }`}
               >
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1">

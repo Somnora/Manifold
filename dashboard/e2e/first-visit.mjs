@@ -344,6 +344,8 @@ const install = async (status) => {
   ok(await template.inputValue() === "", "nothing is chosen for somebody who has not said what they want");
   await page.getByRole("button", { name: /^Teach a language model with your data/ }).click();
   ok(await template.inputValue() === "axolotl-finetune", "a job is chosen by what it is for");
+  ok(await page.getByText("is shown here once").count() === 0, "the script of a job is folded away");
+  await page.getByRole("button", { name: "Show what will run" }).click();
   await page.getByText("is shown here once this is filled in: Training config file").waitFor();
   await page.waitForTimeout(600);
   ok(refused.length === 0 && await page.getByRole("button", { name: "Edit as config" }).isDisabled(),
@@ -362,7 +364,7 @@ const install = async (status) => {
   ok(top >= bar, `a job without its model: the empty field is in view (${top} >= ${bar})`);
   await named("model_id").fill("org/model");
   ok(await page.locator("pre").getByText("org/model").first().waitFor().then(() => true, () => false),
-     "and with it the config is there");
+     "and with it the config is there, still open for the next job");
 
   // Which values a parameter takes was found out by the job's own script, on a
   // machine that had been launched for it.
@@ -587,11 +589,24 @@ const install = async (status) => {
      await model(/^Amazon Ergo/).getAttribute("aria-pressed") === "true" &&
      await page.locator('[name="enable_expert_parallel"]').inputValue() === "true",
      "a click fills in the name and what this model needs");
+  const limit = page.getByText("The cheapest one is over the hourly spend limit on its own");
+  ok(await limit.getByRole("link", { name: "Settings -> Spending guardrails" }).getAttribute("href") ===
+       "/settings?tab=limits",
+     "a size above the spending limit says so, and leads to the limit");
+  ok(await page.getByRole("link", { name: "Rent a machine for Amazon Ergo", exact: true }).getAttribute("href") ===
+       "/models?action=deploy&model=Amazon-FMR%2FErgo", "and the way to a machine stands beside the model");
   await page.getByRole("link", { name: "deploy the model from the Models page", exact: true }).click();
   const asked = page.locator("#deploy-model");
   await asked.waitFor();
   ok(await asked.inputValue() === "Amazon-FMR/Ergo",
      "and the way to a machine for it takes the model along");
+  await page.getByRole("button", { name: "Find machines that fit" }).click();
+  const plan = page.getByTestId("serving-plan-preview");
+  await plan.getByText("No machine can be launched for it now", { exact: true }).waitFor();
+  ok(await plan.locator('input[type="radio"]:checked').count() === 0 &&
+     /fits, but over the hourly spend limit/.test(await plan.locator("tbody tr").first().innerText()) &&
+     await plan.getByRole("button", { name: "Launch and run it" }).isDisabled(),
+     "a model above the limit: the machine that fits comes first, and none that is too small is chosen");
   await page.goBack();
   await page.getByLabel("Template", { exact: true }).selectOption("vllm-serve");
   await model(/^MiniCPM5 15B/).click();
