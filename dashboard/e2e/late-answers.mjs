@@ -442,6 +442,10 @@ async function deployWizard() {
   await model.fill("org/small-7b");
   await preview.click();
   await plan.waitFor();
+  ok(await until(() => plan.evaluate((el) => {
+    const { x, y } = el.getBoundingClientRect();
+    return [20, 200].every((down) => el.contains(document.elementFromPoint(x + 20, y + down)));
+  })), "the machines that were found come into view in a low window");
   ok(await plan.getByText("$1.29/hr (running already)").count() === 1
      && await page.getByRole("button", { name: "Run it on this machine" }).count() === 1
      && await launch.count() === 0, "the wizard says that a machine is running already");

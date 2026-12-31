@@ -687,13 +687,13 @@ def test_quant_rule_adds_to_a_policy_block_and_spares_other_cases():
 def test_a_quant_method_with_no_recorded_minimum_says_it_was_not_checked():
     # Not in the table is not the same as fine: the candidate and the
     # plan both say the GPU requirement was not checked.
-    req = PlanRequest(model_id="someone/small-awq", workload="chat")
-    plan = compile_serving_plan(quantized("awq"), req, [t4()])
+    req = PlanRequest(model_id="someone/small-quark", workload="chat")
+    plan = compile_serving_plan(quantized("quark"), req, [t4()])
     cand = plan["candidates"][0]
     assert cand["blocked"] == ""                      # not refused either
-    assert any("awq" in n and "not checked" in n for n in cand["notes"])
+    assert any("quark" in n and "not checked" in n for n in cand["notes"])
     assert plan["hardware"]["instance_type"] == "n1-standard-4-t4"
-    assert any("awq" in w and "not checked" in w for w in plan["warnings"])
+    assert any("quark" in w and "not checked" in w for w in plan["warnings"])
     # A method a table lists for one engine is unlisted for the other.
     sglang = compile_serving_plan(
         quantized("fbgemm_fp8"),
@@ -710,6 +710,39 @@ def test_a_quant_method_with_no_recorded_minimum_says_it_was_not_checked():
     # A method that IS listed and passes carries no such note.
     cand = compile_serving_plan(quantized("fp8"), req, [a10()])["candidates"][0]
     assert not any("not checked" in n for n in cand["notes"])
+
+
+@pytest.mark.parametrize("raw, engine, runs, refuses", [
+    ({"quant_method": "awq", "bits": 4}, "vllm", t4, v100),
+    ({"quant_method": "gptq", "bits": 4}, "vllm", v100, None),
+    ({"quant_method": "compressed-tensors", "format": "pack-quantized"}, "vllm", t4, v100),
+    ({"quant_method": "compressed-tensors", "format": "pack-quantized"}, "sglang", a10, t4),
+    ({"quant_method": "modelopt", "quant_algo": "NVFP4"}, "vllm", t4, v100),
+])
+def test_four_bit_files_are_checked_against_the_gpu(raw, engine, runs, refuses):
+    """Phase 598: five models of our own shelf said "whether this GPU can load it
+    was not checked", also the ones that we recommend."""
+    model = dict(quantized("x"), quantization_config=normalize_quantization(raw))
+    req = PlanRequest(model_id="someone/small-4bit", workload="chat", engine_preference=engine)
+    plan = compile_serving_plan(model, req, [runs()])
+    assert plan["hardware"] and not any("not checked" in w for w in plan["warnings"])
+    if refuses:
+        refused = compile_serving_plan(model, req, [refuses()])["candidates"][0]["blocked"]
+        assert f"{engine} cannot load" in refused
+
+
+@pytest.mark.parametrize("engine, why", [("auto", "a plugin that its image does not have"),
+                                         ("sglang", "--load-format")])
+def test_files_of_bitsandbytes_are_refused_before_a_machine_is_rented(engine, why):
+    """vLLM took them out in August 2026, and hundreds of thousands download such a
+    model each month. The server would have ended after the machine was there."""
+    model = dict(quantized("x"), quantization_config=normalize_quantization(
+        {"quant_method": "bitsandbytes", "load_in_4bit": True}))
+    plan = compile_serving_plan(model, PlanRequest(
+        model_id="unsloth/Qwen3-8B-unsloth-bnb-4bit", engine_preference=engine), [a10()])
+    assert plan["deployable"] is False
+    assert why in plan["warnings"][0] and "Take the model that it was made from" in plan["warnings"][0]
+    assert not any("not checked" in w for w in plan["warnings"])
 
 
 def test_fp8_in_a_packaging_format_is_checked_by_its_scheme():
@@ -743,11 +776,9 @@ def test_fp8_in_a_packaging_format_is_checked_by_its_scheme():
         assert "8.0 or newer" in cand["blocked"]
     assert compile_serving_plan(mo, req, [a10()])["candidates"][0][
         "blocked"] == ""
-    # Other schemes in the same packagings (int4, nvfp4) and the same
-    # packagings on SGLang have no recorded minimum: not blocked, and
-    # said to be unchecked.
-    for model, engine in ((packaged("compressed-tensors", "int4"), "vllm"),
-                          (packaged("modelopt", "nvfp4"), "vllm"),
+    # Another scheme in the same packaging, and the same one on SGLang, have no
+    # recorded minimum: not blocked, and said to be unchecked.
+    for model, engine in ((packaged("modelopt", "modelopt"), "vllm"),
                           (ct, "sglang")):
         cand = compile_serving_plan(
             model, PlanRequest(model_id="someone/small", workload="chat",

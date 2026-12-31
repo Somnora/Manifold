@@ -10,7 +10,8 @@ parser names of the two engines, at every option that our start scripts pass or
 allow, llama.cpp's too, at the options of the two robot trainings, and at the
 settings and dataset types of a training with Axolotl: it had dropped `sharegpt`,
 which the export of agent runs still named (Phase 286). And whether llama.cpp
-still tells the model of a repo from the files beside it as we do (Phase 393).
+still tells the model of a repo from the files beside it as we do (Phase 393). And
+which GPUs vLLM and SGLang take for quantized files (Phase 598).
 Reads a few files of the newest releases. Costs nothing.
 
     cd backend && uv run python ../scripts/check-engine-names.py
@@ -31,7 +32,8 @@ from app import distill  # noqa: E402
 from app.harness import distill_export  # noqa: E402
 from app.hf_lookup import GGUF_DEFAULT_TAGS, GGUF_HELPERS  # noqa: E402
 from app.model_compiler import (  # noqa: E402
-    _READS_FORM, FALLBACK_RECIPE, LLAMACPP_HAS, RECIPES)
+    _READS_FORM, FALLBACK_RECIPE, LLAMACPP_HAS, QUANT_MIN_CAPABILITY, QUANT_NOT_READ,
+    RECIPES)
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 
@@ -43,6 +45,31 @@ ENGINES = {
     "sglang": ("sgl-project/sglang", {
         "tool": "python/sglang/srt/function_call/parser_names.py",
         "reasoning": "python/sglang/srt/parser/reasoning_parser_names.py"}),
+}
+
+# Where an engine says which GPUs it takes for files that are quantized already:
+# the folder, and the file and class for each method of QUANT_MIN_CAPABILITY.
+_SCHEMES = "compressed_tensors/schemes/compressed_tensors_"
+MINIMUMS = {
+    "vllm": ("vllm/model_executor/layers/quantization/", {
+        "fp8": ("fp8.py", "Fp8Config"),
+        "fbgemm_fp8": ("fbgemm_fp8.py", "FBGEMMFp8Config"),
+        "mxfp4": ("mxfp4.py", "Mxfp4Config"),
+        "awq": ("auto_awq.py", "AutoAWQConfig"),
+        "gptq": ("auto_gptq.py", "AutoGPTQConfig"),
+        "compressed-tensors/fp8": (_SCHEMES + "w8a16_fp8.py", "CompressedTensorsW8A16Fp8"),
+        "compressed-tensors/int4": (_SCHEMES + "wNa16.py", "CompressedTensorsWNA16"),
+        "compressed-tensors/nvfp4": (_SCHEMES + "w4a4_nvfp4.py", "CompressedTensorsW4A4Fp4"),
+        "modelopt/fp8": ("modelopt.py", "ModelOptFp8Config"),
+        "modelopt/nvfp4": ("modelopt.py", "ModelOptNvFp4Config")}),
+    "sglang": ("python/sglang/srt/layers/quantization/", {
+        "fp8": ("fp8.py", "Fp8Config"),
+        "mxfp4": ("mxfp4.py", "Mxfp4Config"),
+        "awq": ("awq/awq.py", "AWQConfig"),
+        "gptq": ("gptq/gptq.py", "GPTQConfig"),
+        "compressed-tensors/int4": (_SCHEMES + "wNa16.py", "CompressedTensorsWNA16"),
+        "modelopt/fp8": ("modelopt_quant.py", "ModelOptFp8Config"),
+        "modelopt/nvfp4": ("modelopt_quant.py", "ModelOptFp4Config")}),
 }
 
 # The files that name every option of a server. SGLang's tests keep its two
@@ -248,9 +275,46 @@ def check_gguf_files() -> int:
     return 1
 
 
+def check_quantized() -> int:
+    """Which GPUs an engine takes for files that are quantized already: our numbers
+    are the ones in its source. And whether it reads what we say it does not."""
+    failed = 0
+    for engine, (folder, places) in MINIMUMS.items():
+        repo = ENGINES[engine][0]
+        ours = QUANT_MIN_CAPABILITY[engine]
+        for method in sorted(set(ours) ^ set(places)):
+            print(f"FAIL  {engine}: {method} is not in both QUANT_MIN_CAPABILITY and this script")
+            failed += 1
+        for tag in versions(engine, repo):
+            source, right = f"https://raw.githubusercontent.com/{repo}/{tag}/{folder}", 0
+            for method in sorted(set(ours) & set(places)):
+                path, name = places[method]
+                theirs = {number.value
+                          for config in ast.walk(ast.parse(get(source + path)))
+                          if isinstance(config, ast.ClassDef) and config.name == name
+                          for function in config.body
+                          if getattr(function, "name", "") == "get_min_capability"
+                          for returned in ast.walk(function) if isinstance(returned, ast.Return)
+                          for number in ast.walk(returned) if isinstance(number, ast.Constant)}
+                if ours[method] in theirs:
+                    right += 1
+                    continue
+                print(f"FAIL  {engine} {tag} wants {sorted(theirs) or 'nothing we can read'} "
+                      f"for {method} ({name} in {path}), and we say {ours[method]}")
+                failed += 1
+            print(f"      {engine} {tag}: {right} of our {len(ours)} GPU minimums for "
+                  f"quantized files are right")
+            has = set(re.findall(r'"([\w-]+)"', get(source + "__init__.py")))
+            if engine == "vllm" and has & set(QUANT_NOT_READ[engine]):
+                print(f"FAIL  {engine} {tag} reads {has & set(QUANT_NOT_READ[engine])} again: "
+                      f"take it out of QUANT_NOT_READ")
+                failed += 1
+    return failed
+
+
 def main() -> int:
     failed = (check_lerobot() + check_axolotl() + check_options() + check_gguf_files()
-              + check_llamacpp_kinds())
+              + check_llamacpp_kinds() + check_quantized())
     for engine, (repo, files) in ENGINES.items():
         for tag, (kind, path) in itertools.product(
                 versions(engine, repo), files.items()):

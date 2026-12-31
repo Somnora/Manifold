@@ -65,14 +65,28 @@ FP8_KV_ARCHES = frozenset({"hopper", "ada", "blackwell"})
 # hf_lookup.normalize_quantization folded the config to. For vLLM:
 #   compressed-tensors/fp8  7.5: below 8.9 it loads the weights-only
 #                           W8A16 scheme, whose own minimum is 7.5
+#   compressed-tensors/int4 whole numbers of 2 to 8 bits, packed (WNA16)
 #   modelopt/fp8            8.0 (FP8, FP8_PB_WO and MXFP8 alike)
-# Read from the engines' source on their main branches (the templates run
-# :latest), not yet seen on hardware. A method that is not listed is NOT
-# CHECKED: the candidate says so in a note, and it is not blocked.
+# Read from the source of vLLM 0.36.0 and SGLang 1.0.1, not yet seen on
+# hardware; scripts/check-engine-names.py reads it again every Monday (Phase
+# 598). A method that is not listed is NOT CHECKED: the candidate says so in a
+# note, and it is not blocked.
 QUANT_MIN_CAPABILITY: dict[str, dict[str, int]] = {
-    "vllm": {"fp8": 75, "fbgemm_fp8": 80, "mxfp4": 80,
-             "compressed-tensors/fp8": 75, "modelopt/fp8": 80},
-    "sglang": {"fp8": 80, "mxfp4": 80},
+    "vllm": {"fp8": 75, "fbgemm_fp8": 80, "mxfp4": 80, "awq": 75, "gptq": 60,
+             "compressed-tensors/fp8": 75, "compressed-tensors/int4": 75,
+             "compressed-tensors/nvfp4": 75,
+             "modelopt/fp8": 80, "modelopt/nvfp4": 75},
+    "sglang": {"fp8": 80, "mxfp4": 80, "awq": 75, "gptq": 60,
+               "compressed-tensors/int4": 80,
+               "modelopt/fp8": 89, "modelopt/nvfp4": 80},
+}
+# What an engine cannot read at all as Manifold starts it. Files of bitsandbytes
+# are the most downloaded ones that people take for a smaller model.
+QUANT_NOT_READ = {
+    "vllm": {"bitsandbytes": "which vLLM reads only with a plugin that its image "
+                             "does not have"},
+    "sglang": {"bitsandbytes": "which SGLang reads only with --load-format, an "
+                               "option that Manifold does not pass"},
 }
 _QUANT_PACKAGINGS = frozenset({"compressed-tensors", "modelopt"})
 # The LOWEST compute capability in each generation gpu_arch recognises
@@ -1597,6 +1611,11 @@ def cannot_load(model: dict, engine: str) -> str | None:
         return (f"{name} cannot be served by itself: it is a LoRA adapter. Merge it into "
                 f"its base model with the lora-merge job, or load it into a server that "
                 f"runs that model")
+    elif (method := (model.get("quantization_config") or {}).get("quant_method")
+          ) in QUANT_NOT_READ[engine]:
+        return (f"{name} cannot be served here: its files are quantized with {method}, "
+                f"{QUANT_NOT_READ[engine][method]}. Take the model that it was made from, "
+                f"or a version of it in AWQ, GPTQ, FP8 or GGUF")
     elif form in ("diffusers", "no config"):
         why = (f"{_ENGINE_NAMES[engine]} starts from a config.json, and this repo has none"
                + (": it is a pipeline for the diffusers library" if form == "diffusers"
@@ -1801,6 +1820,8 @@ def _quant_block(model: dict, engine: str, arch: str | None
     if not quantization_config or engine == "llamacpp":
         return "", ""
     key = _quant_key(quantization_config)
+    if key in QUANT_NOT_READ[engine]:       # on no GPU: cannot_load says so
+        return "", ""
     label = key or "an unnamed method"
     needs = QUANT_MIN_CAPABILITY.get(engine, {}).get(key)
     if needs is None:

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   ApiError,
@@ -718,6 +718,12 @@ function DeployModelWizard({
     usual: string | undefined;
   } | null>(null);
   const plan = planned?.askedFor === askedFor ? planned.plan : null;
+  // In a small window the machines came up below the edge of the form, and the button
+  // seemed to do nothing.
+  const found = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (planned) found.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [planned]);
   // Said about the model, so it stays while the rest of the form is changed.
   const repoCode = planned?.model === asked.model_id ? planned.plan : null;
   const [selectedCand, setSelectedCand] = useState<ModelPlanCandidate | null>(
@@ -820,6 +826,10 @@ function DeployModelWizard({
   }
 
   const chosen = selectedCand ?? plan?.hardware;
+  // What the plan itself warns of is not said a second time about its machine.
+  const notes = (chosen?.notes ?? []).filter(
+    (note) => !plan?.warnings?.some((warning) => warning.includes(note)),
+  );
   // A machine that cannot hold the model is no choice: for a large model such rows
   // filled the list. Counted below it, and listed when there is nothing else.
   const tooSmall = plan?.candidates?.filter((c) => c.verdict === "no") ?? [];
@@ -1048,6 +1058,7 @@ function DeployModelWizard({
 
           {plan && (
             <div
+              ref={found}
               data-testid="serving-plan-preview"
               className="space-y-3 rounded-lg border border-zinc-200 bg-zinc-50 p-4"
             >
@@ -1087,11 +1098,11 @@ function DeployModelWizard({
                 </ul>
               )}
 
-              {chosen?.notes && chosen.notes.length > 0 && (
+              {notes.length > 0 && (
                 <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-zinc-600">
-                  {chosen.notes.map((n, i) => (
+                  {notes.map((n, i) => (
                     <li key={i}>
-                      {chosen.description || chosen.instance_type}: <WithLinks text={n} />
+                      {chosen?.description || chosen?.instance_type}: <WithLinks text={n} />
                     </li>
                   ))}
                 </ul>

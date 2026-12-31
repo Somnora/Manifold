@@ -27002,3 +27002,26 @@ stays in view in the app's window, and without the link that leads to this very 
 
 **Alternatives:** the shelf folded behind the chips: a second click for what most people come for. A click that finds
 machines at once: the form's other questions change the answer, and each plan asks every cloud.
+
+## 2026-12-31 - Phase 598: what reads a quantized file
+
+With the shelf in the deploy form, five of its models, among them the recommended ones for 24 and 40 GB, came back with an
+amber "whether this GPU can load it was not checked". The table of what each engine asks of a GPU had only FP8 and MXFP4.
+
+**Decided:** the table (`QUANT_MIN_CAPABILITY`) has AWQ, GPTQ, packed 4-bit and NVFP4 files too, read in the source of vLLM
+0.36.0 and SGLang 1.0.1. The two differ: packed 4-bit files run on a T4 with vLLM and need an A10 with SGLang.
+`scripts/check-engine-names.py` reads the same classes every Monday, so the numbers do not age.
+
+Reading them showed that vLLM took bitsandbytes out in August 2026 (PR 43529): it needs a plugin that the image does not
+have. SGLang wants `--load-format bitsandbytes`, which Manifold does not pass. Models named `...-bnb-4bit` are among the most
+downloaded on HuggingFace, and their server would have ended on a machine that costs money. `cannot_load` refuses them, in
+the plan and before a job's image is downloaded, and names what to take.
+
+The form's answer comes into view after "Find machines that fit": in a window of 900x600 it came up below the edge. A note
+that the plan's own warning has already is not said a second time.
+
+**Alternatives:** installing the plugin at a server's start: a package from the net in every start, for files that are slower
+than AWQ. `--load-format bitsandbytes` for SGLang: it works for the models that have a mapping for it, and not across GPUs;
+nobody has tried it here.
+
+**Not measured:** none of the minimums on a real card.
