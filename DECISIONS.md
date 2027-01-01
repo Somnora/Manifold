@@ -27902,3 +27902,15 @@ names. A filesystem with a model cache has thousands of files in `cache/`, so th
 - With a machine a folder had `size_bytes: 0`. It is not counted there, so it is null: an agent that reads 0 may take the folder for an empty one.
 
 **Alternatives:** keeping `files` with the whole names beside `entries`: two forms of one answer, and an agent pays for both. An argument for searching by name: the group of everyday tools has 20 characters left.
+
+## 2027-01-01 - Phase 651: a run's notification opens that run
+
+Since Phase 642 a notification leads to the job, machine, session or watch it is about. One about an Autopilot run led to the page with all runs, where somebody had to find it by its goal.
+
+**Decided**
+- `/autopilot?run=<id>` brings the run to the middle of the window with a ring around it, by the same `usePointed` and `usePointedAt` as the jobs. The link in the bell says "Show the run".
+- The page lists the newest 50 runs. One that is older is asked for by itself and stands above the list, until it is in the list as well.
+- "still on: 1x A10, $1.29/h" on a run's card leads to that machine's card on the first page, where it can be ended. One that is still being made has no card to open and stays a text.
+
+**Alternatives:** loading more of the list until the run is in it: up to 1,000 runs with all their steps read from the database every two seconds. A button on the run's card that ends the machine: the question about unsaved
+files and running jobs belongs to the machine's card, and would be there twice.

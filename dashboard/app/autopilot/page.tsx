@@ -16,6 +16,7 @@ import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShowOlder } from "@/components/ShowOlder";
 import { ResumeRun } from "@/components/ResumeRun";
 import { useGpuWords } from "@/lib/gpuWords";
+import { type Pointed, usePointed, usePointedAt } from "@/lib/useIntoView";
 import { useNewest } from "@/lib/useNewest";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { PageTitle } from "@/components/PageTitle";
@@ -43,6 +44,7 @@ const KIND_TONE: Record<Brain["kind"], string> = {
 // guards bind the autopilot exactly as they bind you.
 export default function AutopilotPage() {
   const gpu = useGpuWords();
+  const [pointed, point] = usePointed();
   const [picked, setPicked] = useState<{ ref: string; label: string } | null>(null);
   const [goal, setGoal] = useState("");
   const [maxSteps, setMaxSteps] = useState(20);
@@ -147,8 +149,12 @@ export default function AutopilotPage() {
 
   return (
     <div className="space-y-6">
-      {/* The Models page sends a visitor here with the one to use. */}
-      <Asked keep={["brain"]} answers={{ brain: (ref) => setPicked({ ref, label: ref }) }} />
+      {/* The Models page sends a visitor here with the one to use, a notification
+          to the run it is about. */}
+      <Asked
+        keep={["brain"]}
+        answers={{ brain: (ref) => setPicked({ ref, label: ref }), run: point }}
+      />
       <PageTitle name="Autopilot">
         Give it a goal, and a model launches GPU machines, runs jobs and reads the
         results by itself until it is done. To work on code and files with an agent, use
@@ -385,12 +391,16 @@ export default function AutopilotPage() {
         <div
           className={`space-y-3 ${runsStale ? "pointer-events-none opacity-40" : ""}`}
         >
+          {runs && pointed.id && !runs.some((run) => run.id === pointed.id) && (
+            <OlderRun key={pointed.id} brains={brainList ?? null} gpu={gpu} pointed={pointed} />
+          )}
           {(runs ?? []).map((run) => (
             <RunCard
               key={run.id}
               run={run}
               brains={brainList ?? null}
               gpu={gpu}
+              pointed={pointed}
               onChanged={refresh}
             />
           ))}
@@ -472,17 +482,34 @@ export default function AutopilotPage() {
   );
 }
 
+type Card = {
+  brains: Brain[] | null;
+  gpu: (type: string) => string;
+  pointed: Pointed;
+};
+
+// The run that a link asked for, when the list below does not reach back to it.
+function OlderRun(props: Card) {
+  const { data: run, error, refresh } = usePolling(
+    () => api.autopilotRun(props.pointed.id),
+    3000,
+  );
+  if (run) return <RunCard run={run} onChanged={refresh} {...props} />;
+  return (
+    <p className="rounded-lg border border-zinc-200 p-4 text-sm text-zinc-500">
+      {error ? `That run could not be loaded: ${error}` : "Loading an older run..."}
+    </p>
+  );
+}
+
 function RunCard({
   run,
   brains,
   gpu,
+  pointed,
   onChanged,
-}: {
-  run: AgentRun;
-  brains: Brain[] | null;
-  gpu: (type: string) => string;
-  onChanged: () => void;
-}) {
+}: Card & { run: AgentRun; onChanged: () => void }) {
+  const { ref, ring } = usePointedAt<HTMLDivElement>(run.id, pointed);
   const [open, setOpen] = useState(false);
   const [notCancelled, setNotCancelled] = useState("");
 
@@ -497,7 +524,7 @@ function RunCard({
   }
 
   return (
-    <div className="rounded-lg border border-zinc-200 bg-white p-4">
+    <div ref={ref} className={`rounded-lg border border-zinc-200 bg-white p-4 ${ring}`}>
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           {/* A run that only ever READ things did not accomplish anything,
@@ -519,18 +546,34 @@ function RunCard({
           {/* The expensive shape: it started a machine that nobody has
               stopped since, and the idle timer has not either. */}
           {run.status !== "running" &&
-            (run.still_on ?? []).map((machine) => (
-              <Badge
-                key={machine.launch_id}
-                tone="amber"
-                label={
-                  `still on: ${gpu(machine.instance_type)}` +
-                  (machine.hourly_rate_usd == null
-                    ? ""
-                    : `, $${machine.hourly_rate_usd.toFixed(2)}/h`)
-                }
-              />
-            ))}
+            (run.still_on ?? []).map((machine) => {
+              const badge = (
+                <Badge
+                  tone="amber"
+                  label={
+                    `still on: ${gpu(machine.instance_type)}` +
+                    (machine.hourly_rate_usd == null
+                      ? ""
+                      : `, $${machine.hourly_rate_usd.toFixed(2)}/h`)
+                  }
+                />
+              );
+              // To its card, which ends it. One that is still being made has none.
+              return machine.instance_id ? (
+                <Link
+                  key={machine.launch_id}
+                  href={`/?machine=${encodeURIComponent(machine.instance_id)}`}
+                  title="Show the machine"
+                  className="shrink-0 hover:underline"
+                >
+                  {badge}
+                </Link>
+              ) : (
+                <span key={machine.launch_id} className="shrink-0">
+                  {badge}
+                </span>
+              );
+            })}
           <span className="truncate text-sm font-medium">{run.goal}</span>
         </div>
         <div className="flex shrink-0 items-center gap-3 text-xs text-zinc-500">

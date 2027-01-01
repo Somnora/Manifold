@@ -869,6 +869,13 @@ async function cutLists() {
   await cut("/harness/sessions", "sessions", 130, (i) => ({ id: `s${i}`, title: `Session ${i}.`, status: "paused",
     model_ref: "local:test", workspace_kind: "none", workspace_root: null, parent_session_id: null,
     forked_from_step: null, running: false }));
+  const notice = (title, run) => ({ id: title, at: "2026-12-31T00:00:00+00:00", kind: "run_finished", title, body: "", ref: run, about: { run }, read: true });
+  await page.route((url) => url.pathname === "/notifications", (route) => route.fulfill({ json: { total: 2, unread: 0,
+    notifications: [notice("Done", "r7"), notice("Stopped", "r-old")] } }));
+  await page.route((url) => url.pathname === "/autopilot/runs/r-old", (route) => route.fulfill({ json: { id: "r-old", created_at: "2026-11-02T00:00:00+00:00",
+    goal: "An old goal.", brain_instance_id: "api:test", brain_model: "test", status: "succeeded", max_steps: 20, steps_taken: 4, token_budget: null,
+    tokens_used: 10, tokens_estimated: false, summary: null, finished_at: null, error: null, approval_policy: [], effect: "acted", steps: [],
+    still_on: [{ launch_id: "l1", instance_id: "i-left", instance_type: "gpu_1x_a10", hourly_rate_usd: 1.29 }] } }));
   await page.route((url) => url.pathname === "/autopilot/runs/r0", (route) => route.fulfill({ json: { id: "r0", status: "succeeded",
     steps: [{ seq: 1, at: "2026-12-31T00:00:00+00:00", thought: "", action: "run_command", args: {}, result: { output: `${"x".repeat(900)}the end` } }] } }));
   const older = page.getByRole("button", { name: "Show older" });
@@ -885,6 +892,19 @@ async function cutLists() {
   const short = await until(() => rest.count()) && await page.getByText(/the end/).count() === 0;
   await rest.click();
   ok(short && await says(page, /the end/), "a long result of a step says that it is cut, and is shown whole");
+  // A notification of a run leads to that run, also to one that the list does not show (Phase 651).
+  const bell = page.getByRole("button", { name: /^Notifications/ }), ringed = page.locator(".ring-teal-400");
+  const shows = (goal) => until(async () => await ringed.count() === 1 && (await ringed.innerText()).includes(goal)
+    && await ringed.evaluate((card) => card.getBoundingClientRect().top >= 0 && card.getBoundingClientRect().bottom <= window.innerHeight));
+  await visit(page, `${BASE}/storage`, "/notifications");
+  await bell.click();
+  await page.getByRole("link", { name: "Show the run" }).first().click();
+  ok(await shows("Goal 7."), "a run's notification opens that run");
+  await bell.click();
+  await page.getByRole("link", { name: "Show the run" }).nth(1).click();
+  ok(await shows("An old goal.") && !new URL(page.url()).search, "also one that is older than the list");
+  ok(await ringed.getByRole("link", { name: /^still on: .*\$1\.29\/h$/ }).getAttribute("href") === "/?machine=i-left",
+     "the machine it left on is one click away");
   await visit(page, `${BASE}/history?tab=worklog`, "/worklog");
   ok(await all("These are the newest 40 of 45 entries.", "## Entry 44."), "so does the worklog");
   await visit(page, `${BASE}/workbench`, "/harness/sessions");

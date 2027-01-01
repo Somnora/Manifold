@@ -72,7 +72,7 @@ function leadsTo({ about }: Notification): { href: string; says: string } | null
   if (about?.job) return { href: to("/jobs?job", about.job), says: "Show the job" };
   if (about?.machine) return { href: to("/?machine", about.machine), says: "Show the machine" };
   if (about?.watch) return { href: to("/?watch", about.watch), says: "Show the watch" };
-  if (about?.run) return { href: "/autopilot", says: "Open Autopilot" };
+  if (about?.run) return { href: to("/autopilot?run", about.run), says: "Show the run" };
   if (about?.session)
     return { href: to("/workbench?session", about.session), says: "Open the session" };
   return null;
