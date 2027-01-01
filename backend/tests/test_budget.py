@@ -97,12 +97,13 @@ def test_a_monthly_budget_never_refuses_a_launch(client, mock_client):
     """The whole point. Set a budget of $1, blow past it, and launching must
     still be governed only by the RATE guards."""
     db = client.app.state.orchestrator.db
-    # A real, finished launch that already blew the wallet: 10h at $1.29.
+    # A real, finished launch that already blew the wallet: 10h at $1,000, so that
+    # it has done so a few seconds into a month as well.
     started = datetime.now(timezone.utc) - timedelta(hours=10)
     lid = db.create_launch(
         requested_type="gpu_1x_a10", region="us-east-1",
         filesystem="manifold-data", connection_mode="direct-ssh",
-        hourly_rate_cents=129,
+        hourly_rate_cents=100_000,
     )
     db.update_launch(lid, status="terminated", launched_type="gpu_1x_a10",
                      lambda_instance_id="i-spent",
@@ -120,7 +121,7 @@ def test_a_monthly_budget_never_refuses_a_launch(client, mock_client):
         "instance_type": "gpu_1x_a10", "region": "us-east-1",
         "filesystem": "manifold-data",
     })
-    # 202: admitted, launching asynchronously. Being 12x over the wallet
+    # 202: admitted, launching asynchronously. Being far over the wallet
     # changed nothing, because only the RATE guards may refuse a launch.
     assert resp.status_code == 202, resp.text
 

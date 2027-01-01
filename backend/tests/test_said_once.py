@@ -4,6 +4,7 @@ warning whose reason was still there. Also: the last words of a closed
 terminal, which were codes for colors."""
 
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -72,7 +73,32 @@ def test_a_new_start_does_not_say_it_again(client, look):
     names = {name for name in vars(client.app.state.dispatcher) if "budget" in name}
     assert names == set()
     assert client.app.state.orchestrator.db.notification_exists(
-        "budget_threshold", f"budget:{datetime.now(timezone.utc):%Y-%m}:0.8:10")
+        "budget_threshold", f"budget:{datetime.now():%Y-%m}:0.8:10")
+
+
+def test_the_month_is_that_of_this_computer(client, look, monkeypatch):
+    """Phase 635: it was that of UTC. In New York the last evening of a month was the next
+    one, and what the page called 90% of the budget was nothing to the bell."""
+    db = client.app.state.orchestrator.db
+    launch = db.create_launch(
+        requested_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+        connection_mode="direct-ssh", hourly_rate_cents=900)
+    db.update_launch(launch, status="terminated", lambda_instance_id="i-december",
+                     launched_at="2026-12-20T10:00:00+00:00",
+                     terminated_at="2026-12-20T11:00:00+00:00")
+    budget(client, 10.0)
+    monkeypatch.setattr("app.dispatcher.utcnow", lambda: "2027-01-01T03:00:00+00:00")
+    try:
+        monkeypatch.setenv("TZ", "UTC")
+        time.tzset()
+        assert look() == []
+        monkeypatch.setenv("TZ", "America/New_York")
+        time.tzset()
+        assert look() == ["80% of the monthly budget: $9.00 of $10.00"]
+        assert db.notification_exists("budget_threshold", "budget:2026-12:0.8:10")
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
 
 
 def test_a_cleared_bell_is_empty_and_remembers(tmp_path):

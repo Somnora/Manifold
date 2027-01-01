@@ -6997,8 +6997,12 @@ class Dispatcher:
             return                              # no wallet set: nothing to cross
 
         from . import spend
+        now = utcnow()
+        # The month of this computer's clock, as on the Spend page (Phase 635).
+        here = datetime.fromisoformat(now).astimezone()
         summary = spend.summarize(
-            self.db.list_launches(), now_iso=utcnow(),
+            self.db.list_launches(), now_iso=now,
+            tz_offset_minutes=round(here.utcoffset().total_seconds() / 60),
             monthly_budget_usd=budget,
         )
         status = summary["budget"]
@@ -7017,13 +7021,13 @@ class Dispatcher:
         body = ("Manifold does not block launches on this figure, and it "
                 "only counts instances Manifold started.")
         if status["exhausted_on"]:
-            body = (f"At the current burn it runs out on "
-                    f"{status['exhausted_on'][:10]}. " + body)
+            day = datetime.fromisoformat(status["exhausted_on"]).astimezone()
+            body = f"At the current burn it runs out on {day:%Y-%m-%d}. " + body
         # Once for each share of this budget in this month. It was remembered in
         # memory, so it was said again after every start of the app.
         self.notifier.notify_once(
             "budget_threshold", title, body,
-            ref=f"budget:{utcnow()[:7]}:{highest:g}:{budget:g}")
+            ref=f"budget:{here:%Y-%m}:{highest:g}:{budget:g}")
 
     @staticmethod
     def _reported(gpus: list[dict], key: str) -> list[float]:

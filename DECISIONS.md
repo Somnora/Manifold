@@ -27645,7 +27645,7 @@ day is over.
 **Alternatives:** the day of the start, as decided in Phase 76a, because a split would change old bars overnight. It is the other way round: with a split only today
 changes.
 
-**Not changed:** a launch whose end nobody saw has a range and no days (`unresolved`), and the warning's month is that of UTC.
+**Not changed:** a launch whose end nobody saw has a range and no days (`unresolved`).
 
 ## 2027-01-01 - Phase 634: a date of another year says which
 
@@ -27656,3 +27656,12 @@ that table became shorter.
 
 **Alternatives:** always the year, which is the same word in each line of a list for eleven months; no time for what is older than half a year, as `ls` does it,
 because in an audit log the time counts.
+
+## 2027-01-01 - Phase 635: the budget's month is that of this computer
+
+The Spend page counts a month by the clock of whoever looks at it, and the warning in the bell counted it by UTC. In New York the last evening of a month was already
+the next one: the page said 90% of the budget, and the bell began again at nothing.
+
+**Decided:** the bell takes the clock of the computer that Manifold runs on, also for the day on which the budget runs out.
+
+**Not changed:** what agents read (`get_spend`) is in UTC and says so. With a team on a server, the bell has the server's month.
