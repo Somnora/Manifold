@@ -120,8 +120,9 @@ def _rows_wrong(dataset: dict, text: str | None) -> str | None:
     some = f"first {ROWS}" if len(lines) > ROWS or _cut(text) else str(len(rows))
     if missing:
         there = list(dict.fromkeys(name for row in rows for name in row))
-        return (f"none of its {some} rows has {' or '.join(missing)}, which type: {kind} "
-                f"reads. They have {_listed(there)}.{_instead(kind, rows[0])}")
+        which = "its only row has no" if some == "1" else f"none of its {some} rows has"
+        return (f"{which} {' or '.join(missing)}, which type: {kind} "
+                f"reads. {'It has' if some == '1' else 'They have'} {_listed(there)}.{_instead(kind, rows[0])}")
     return _turns_wrong(dataset, rows, needs[0]) if kind == "chat_template" else None
 
 

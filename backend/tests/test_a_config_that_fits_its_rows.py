@@ -77,28 +77,28 @@ async def test_what_may_be_right_is_not_refused(text):
 
 
 @pytest.mark.parametrize("text, rows, why", [
-    (config(), [ALPACA], "none of its 1 rows has messages, which type: chat_template reads. They "
-     "have instruction, input, output. With type: alpaca it reads instruction, input and output."),
-    (config(), [SHARED], "They have conversations. Add field_messages: conversations to that "
+    (config(), [ALPACA], "its only row has no messages, which type: chat_template reads. It "
+     "has instruction, input, output. With type: alpaca it reads instruction, input and output."),
+    (config(), [SHARED], "It has conversations. Add field_messages: conversations to that "
      f"dataset and {MAPPING}."),
     (config(), [{"conversations": CHAT["messages"]}],
-     "They have conversations. Add field_messages: conversations to that dataset."),
+     "It has conversations. Add field_messages: conversations to that dataset."),
     (config(), [{"prompt": "a", "completion": "b"}] * 60,
      "none of its first 50 rows has messages, which type: chat_template reads. They have "
      "prompt, completion."),
-    (config("alpaca"), [CHAT], "has instruction or output, which type: alpaca reads. They have "
+    (config("alpaca"), [CHAT], "no instruction or output, which type: alpaca reads. It has "
      "messages. With type: chat_template it reads messages."),
-    (config("alpaca"), [{"instruction": "a", "response": "b"}], "none of its 1 rows has output"),
-    (config("completion"), [CHAT], "has text, which type: completion reads"),
-    (config("completion", "field: body"), [{"text": "a"}], "has body, which type: completion"),
-    (config(more="field_messages: chat"), [CHAT], "has chat, which type: chat_template reads"),
+    (config("alpaca"), [{"instruction": "a", "response": "b"}], "its only row has no output"),
+    (config("completion"), [CHAT], "no text, which type: completion reads"),
+    (config("completion", "field: body"), [{"text": "a"}], "no body, which type: completion"),
+    (config(more="field_messages: chat"), [CHAT], "no chat, which type: chat_template reads"),
     (config(more="field_messages: conversations"), [SHARED], "no turn of the chats in "
      "conversations has role or content, which the config reads. They have from, value. Add "
      f"{MAPPING} to that dataset."),
     (config(), [{"messages": [{"role": "user", "text": "a"}]}],
      "no turn of the chats in messages has content, which the config reads. They have role, text."),
     (config(), [], "configs/a.yaml does not fit datasets/rows.jsonl: that file is empty."),
-    (config(), [{str(n): 1 for n in range(13)}], "They have 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 and 3 more."),
+    (config(), [{str(n): 1 for n in range(13)}], "It has 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 and 3 more."),
 ])
 async def test_rows_that_the_config_reads_nothing_from(text, rows, why):
     assert why in await said(text, lines(*rows))
@@ -155,7 +155,7 @@ async def test_a_copy_of_the_job_counts_and_another_job_does_not():
 
 @pytest.mark.parametrize("rows, why", [
     (lines(ALPACA), "The job did not run: configs/a.yaml does not fit synthesized/kept-a.jsonl: "
-                    "none of its 1 rows has messages"),
+                    "its only row has no messages"),
     ("\n", "does not fit synthesized/kept-a.jsonl: that file is empty."),
     (lines(CHAT), None), ("", None),
 ])
@@ -220,14 +220,14 @@ async def test_both_files_come_with_the_job(tmp_path, orchestrator):
     brings = [{"path": "configs/support.yaml", **first}, {"path": "datasets/rows.jsonl", **rows}]
     files = looks(orchestrator, NoKeys(), kept=kept.find)
     assert (await files.not_there(TRAINING, TRAIN, FS, brings)).startswith(
-        "configs/support.yaml does not fit datasets/rows.jsonl: none of its 1 rows has messages")
+        "configs/support.yaml does not fit datasets/rows.jsonl: its only row has no messages")
     assert await files.not_there(TRAINING, TRAIN, FS, brings[:1]) is None
 
 
 async def test_both_are_in_the_storage(orchestrator):
     storage = stored(config().encode())
     storage.put("datasets/rows.jsonl", lines(ALPACA).encode())
-    assert "has messages, which" in await looks(orchestrator, storage).not_there(
+    assert "has no messages, which" in await looks(orchestrator, storage).not_there(
         TRAINING, TRAIN, FS, [])
     storage.put("datasets/rows.jsonl", b"")
     assert "that file is empty" in await looks(orchestrator, storage).not_there(

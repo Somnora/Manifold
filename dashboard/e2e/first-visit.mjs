@@ -559,7 +559,8 @@ const install = async (status) => {
   // The training file is on this computer. It was chosen here and is sent with
   // the job, as the config is: neither needs a machine that runs already.
   await page.locator("[data-along]", { hasText: "if it is not there yet" }).last().locator('input[type="file"]')
-    .setInputFiles({ name: "kept-tags.jsonl", mimeType: "application/json", buffer: Buffer.from("{}\n") });
+    .setInputFiles({ name: "kept-tags.jsonl", mimeType: "application/json",
+      buffer: Buffer.from('{"messages": [{"role": "user", "content": "Shot 1"}, {"role": "assistant", "content": "wide"}]}\n') });
   ok(await page.getByLabel("Training file").inputValue() === "kept-tags.jsonl", "a training file is chosen on this computer");
   await page.getByRole("button", { name: "Draft config" }).click();
   ok(await page.locator("pre").getByText("Mock mode: this is a fixed example").waitFor()
