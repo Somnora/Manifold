@@ -142,9 +142,14 @@ def test_a_full_gpu_says_what_helps():
         "a total capacity of 23.69 GiB of which 3.69 MiB is free. Including non-PyTorch memory, this "
         "process has 23.67 GiB memory in use. What helps: a GPU with more memory, or a lower "
         "micro_batch_size or sequence_len in its config")
-    llama = ["0.00.1 E llama_model_load: error loading model: unable to allocate CUDA0 buffer"]
-    assert what_the_log_says(llama, 1, "llamacpp-serve").endswith(
-        "a GPU with more memory, or fewer n_gpu_layers")
+    # As its source writes them (ggml-cuda.cu, ggml-backend.cpp, llama-model.cpp; 2027-01-01).
+    llama = ["0.05.1 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 17204.50 MiB on device 0: "
+             "cudaMalloc failed: out of memory",
+             "0.05.1 E ggml_backend_alloc_ctx_tensors_from_buft: failed to allocate CUDA0 buffer of size 18040225792",
+             "0.05.1 E llama_model_load: error loading model: unable to allocate CUDA0 buffer"]
+    for first in range(3):
+        assert what_the_log_says(llama[first:], 1, "llamacpp-serve").endswith(
+            "What helps: a GPU with more memory, or fewer n_gpu_layers")
     # Somebody's own job: nobody knows how to make it smaller. And no GPU at all.
     assert what_the_log_says([FULL], 1, "mine").endswith("What helps: a GPU with more memory")
     assert "What helps" not in what_the_log_says(["MemoryError: out of memory"], 1, "vllm-serve")

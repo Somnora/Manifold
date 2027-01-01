@@ -58,7 +58,7 @@ _OLD_DRIVER = re.compile(r"unsatisfied condition: (\w+[<>=]+[\d.]+)")
 
 # What torch and llama.cpp say when a job does not fit on its GPU, and what torch
 # adds for whoever writes the program.
-_GPU_FULL = re.compile(r"cuda.*out of memory|unable to allocate CUDA", re.I)
+_GPU_FULL = re.compile(r"cuda.*out of memory|to allocate CUDA", re.I)
 _FOR_PROGRAMMERS = re.compile(r" (?:Of the allocated memory|If reserved but unallocated) .*")
 # What makes a bundled job smaller, by its name (Phase 661).
 SMALLER = {

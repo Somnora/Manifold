@@ -28095,4 +28095,4 @@ has run once, not from its failure.
 
 **Also:** the failed job of the demo had no error text; it says the same as a real one now.
 
-**Not tried:** llama.cpp's sentence about a full GPU is read from its source, not from a GPU that was full.
+**Not tried:** llama.cpp's sentences about a full GPU are taken from its source of this day, not from a GPU that was full.
