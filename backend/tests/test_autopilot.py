@@ -265,6 +265,33 @@ def test_a_job_with_its_own_machine_is_gated_as_a_launch(tmp_path, mock_client,
         assert task["auto_manage"] and task["for_session"] is None and task["exact_type"]
 
 
+def test_who_approves_an_end_reads_what_it_stops(tmp_path, mock_client, mock_storage,
+                                                 mock_sidecar):
+    """The card had the machine's id and nothing else, and the list of machines
+    did not say that a job runs there (Phase 646)."""
+    brain = ScriptedBrain(['{"action": "list_instances", "args": {}}'])
+    app = build_app(tmp_path, mock_client, mock_storage, mock_sidecar, brain)
+    with TestClient(app) as client:
+        iid = make_brain_instance(client)
+        db = app.state.orchestrator.db
+        db.set_instance_name(iid, "trainer")
+        db.create_task(template="lora-merge", parameters={}, target_instance_id=iid)
+        brain.replies += ['{"action": "terminate_instance", "args": {"instance_id": "%s"}}' % iid, DONE]
+        run_id = client.post("/autopilot/runs", json={
+            "goal": "End what is not needed.", "brain_instance_id": iid,
+            "approve_actions": ["terminate_instance"]}).json()["run"]["id"]
+        deadline = time.monotonic() + 10
+        cards = []
+        while not cards and time.monotonic() < deadline:
+            cards = client.get("/approvals/pending").json()["approvals"]
+            time.sleep(0.02)
+        [card] = cards
+        assert card["args"] == {"instance_id": iid, "name": "trainer", "stops_jobs": ["vllm-serve"]}
+        client.post(f"/approvals/{card['id']}", json={"approve": False})
+        listed = wait_run(client, run_id)["steps"][0]["result"]["instances"][0]
+        assert [job["template"] for job in listed["jobs"]] == ["vllm-serve", "lora-merge"]
+
+
 def test_step_limit_exhausts_run(tmp_path, mock_client, mock_storage,
                                  mock_sidecar):
     brain = ScriptedBrain(

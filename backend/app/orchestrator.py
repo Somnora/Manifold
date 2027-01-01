@@ -5818,6 +5818,11 @@ class Orchestrator:
                     continue
                 result.append({**self._fleet_row(inst, aliases),
                                "as_of": cloud.listed_at})
+        jobs = self.db.jobs_by_machine()
+        for row in result:
+            # There only when it has any (Phase 646).
+            if row["id"] in jobs:
+                row["jobs"] = jobs[row["id"]]
         shown = {row["id"] for row in result}
         return {"instances": result, "clouds_not_answering": [{
             "provider": cloud.provider,

@@ -2832,6 +2832,20 @@ class Database:
         ).fetchone()
         return self._task_row(row) if row else None
 
+    def jobs_by_machine(self) -> dict[str, list[dict]]:
+        """What runs on each machine and what waits for exactly that one, oldest
+        first: {instance id: [{"id", "template", "status"}]}."""
+        jobs: dict[str, list[dict]] = {}
+        for row in self._execute(
+            """SELECT id, template, status,
+                      COALESCE(NULLIF(instance_id, ''), target_instance_id) AS machine
+               FROM tasks WHERE status IN ('running', 'queued')
+               ORDER BY created_at, rowid""").fetchall():
+            job = dict(row)
+            if machine := job.pop("machine"):
+                jobs.setdefault(machine, []).append(job)
+        return jobs
+
     def list_tasks(self) -> list[dict]:
         rows = self._execute(
             "SELECT * FROM tasks ORDER BY created_at DESC, id"

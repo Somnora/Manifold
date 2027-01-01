@@ -651,6 +651,57 @@ async function whatItIsAbout() {
   await page.close();
 }
 
+// A machine's card says what runs on it, and so does the question before its end (Phase 646).
+async function jobsOfAMachine() {
+  const page = await newPage();
+  const box = {
+    id: "i-jobs", name: "trainer", status: "active", connection_state: "connected", region: "r1",
+    instance_type: "gpu_1x_a10", gpu_description: "A10", ip: null, hourly_rate_cents: 100, hourly_rate_usd: 1, provider: "lambda",
+    filesystems: [], connection_mode: "direct-ssh", launch_id: "l1", activity: null, idle: null, max_lifetime_seconds: null,
+    ceiling_seconds_remaining: null, ceiling_deferred_by: null, max_active_seconds: null, active_seconds_remaining: null,
+    jobs: [["t-1", "axolotl-finetune", "running"], ["t-2", "gpu-smoke", "running"], ["t-3", "lora-merge", "queued"]]
+      .map(([id, template, status]) => ({ id, template, status })),
+  };
+  let boxes = [box, { ...box, id: "i-free", name: "spare", jobs: undefined }];
+  await page.route((url) => url.pathname === "/instances", (route) =>
+    route.fulfill({ json: { clouds_not_answering: [], turned_off: [], instances: boxes } }));
+  const ended = [];
+  await page.route(/\/instances\/i-(jobs|free)(\?|$)/, (route) => (ended.push(route.request().url()), route.fulfill({ status: 500, json: { detail: "no" } })));
+  await page.route((url) => url.pathname === "/tasks", (route) => route.fulfill({ json: { tasks: [{ id: "t-1", template: "axolotl-finetune", parameters: {},
+    status: "running", depends_on: [], deps: [], output_paths: [], instance_id: "i-jobs", machine: "trainer", created_at: "2026-12-30T10:00:00Z",
+    started_at: "2026-12-30T10:00:00Z", finished_at: null, exit_code: null, error: null, auto_manage: false, lifecycle: null, lifecycle_events: {}, serves: null }] } }));
+  await visit(page, BASE, "/instances");
+  const card = (name) => page.locator("div.rounded-xl", { has: page.getByRole("heading", { name, exact: true }) });
+  ok(await until(async () => /Running here: Teach a language model with your data \(LoRA\), .+ Waiting for this machine: Join what was learned/s
+       .test((await card("trainer").innerText()).replace(/\s+/g, " "))) && !/Running here|Waiting for this/.test(await card("spare").innerText()),
+     "a machine says what runs on it and what waits for it");
+  await card("trainer").getByRole("button", { name: "Terminate" }).click();
+  ok(await says(page, /2 jobs are still running and would be stopped: “Teach a language model with your data \(LoRA\)”, “/) && !ended.length,
+     "and that ending it stops them, before it is ended");
+  await card("trainer").getByRole("button", { name: "Cancel" }).click();
+  await card("spare").getByRole("button", { name: "Terminate" }).click();
+  ok(await card("spare").getByText("Terminate?").innerText() === "Terminate?", "where nothing runs there is nothing to add");
+  await card("trainer").getByRole("link", { name: "Teach a language model" }).click();
+  const back = page.getByRole("link", { name: "on trainer" });
+  ok(await until(async () => await page.locator(".ring-teal-400").count() === 1 && await back.count() === 1), "it leads to its job");
+  await back.click();
+  ok(await until(async () => /trainer/.test(await page.locator(".ring-teal-400").innerText().catch(() => ""))), "and the job to its machine");
+  boxes = [];
+  await page.goBack();
+  ok(await until(async () => await page.getByText("on trainer", { exact: true }).count() === 1 && await back.count() === 0),
+     "which it does not once that has ended");
+  // Autopilot asks before it ends a machine.
+  await page.route((url) => url.pathname === "/approvals/pending", (route) => route.fulfill({ json: { timeout_seconds: 600, approvals: [{
+    id: "card", run_id: "r-1", run_goal: "Tidy up", seq: 1, status: "pending", action: "terminate_instance", created_at: new Date().toISOString(),
+    args: { instance_id: "i-jobs", force: true, name: "trainer", stops_jobs: ["axolotl-finetune", "gpu-smoke"] } }] } }));
+  await visit(page, BASE, "/approvals/pending");
+  await page.getByTestId("global-approvals-chip").click();
+  const asked = async () => (await page.getByRole("dialog").innerText().catch(() => "")).replace(/\s+/g, " ");
+  ok(await until(async () => /Name of the machine:? trainer/i.test(await asked()) && /would be stopped:? Teach a language model/i.test(await asked()) &&
+     /without saving its files:? yes/i.test(await asked())), `and its question names the machine, its jobs and that nothing is saved (${(await asked()).slice(0, 400)})`);
+  await page.close();
+}
+
 // A job in the graph: where it is, and how it is now. Only jobs that run after one another are
 // drawn: 300 others made letters of half a pixel out of every name (Phase 641).
 async function graph() {
@@ -1130,7 +1181,7 @@ async function whatIsFree() {
   await page.close();
 }
 
-const checks = [whatIsFree, auditTrail, whatItIsAbout, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, longHistory, cutLists];
+const checks = [whatIsFree, auditTrail, whatItIsAbout, jobsOfAMachine, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, longHistory, cutLists];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
 // Ten at a time: each has a page of its own, and with 28 of them the pages took more than

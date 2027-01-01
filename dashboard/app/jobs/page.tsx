@@ -290,6 +290,7 @@ export default function JobsPage() {
       task: t,
       template,
       pointed,
+      machineIsThere: !!instances?.some((i) => i.id === t.instance_id),
       next: nextSteps(
         t,
         template,
@@ -1343,6 +1344,7 @@ function TaskCard({
   task,
   template,
   pointed,
+  machineIsThere,
   next,
   onNext,
   servesApi,
@@ -1355,6 +1357,8 @@ function TaskCard({
   template: Template | undefined;
   // The job that a link to the page asked for.
   pointed: Pointed;
+  // Its machine has a card on the Machines page.
+  machineIsThere: boolean;
   // What can be done with what it wrote.
   next: NextStep[];
   onNext: (step: NextStep, filesystem: string) => void;
@@ -1487,7 +1491,18 @@ function TaskCard({
               exit {task.exit_code}
             </span>
           )}
-          {task.machine && <span className="break-all">on {gpu(task.machine)}</span>}
+          {task.machine &&
+            (machineIsThere && task.instance_id ? (
+              <Link
+                href={`/?machine=${encodeURIComponent(task.instance_id)}`}
+                title="Show the machine"
+                className="break-all text-teal-700 hover:underline"
+              >
+                on {gpu(task.machine)}
+              </Link>
+            ) : (
+              <span className="break-all">on {gpu(task.machine)}</span>
+            ))}
           <span>{formatDate(task.created_at)}</span>
           {probeServe && instanceId && (
             <ServeStatus

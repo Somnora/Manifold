@@ -12,6 +12,7 @@
 // showed only the approval class: "Approve" with nothing to approve.
 import type { Approval } from "./api";
 import { cloudName, formatDuration, formatMoney } from "./format";
+import { jobTitle } from "./jobGoals";
 import { toolInWords } from "./toolWords";
 
 export type ApprovalCardView = {
@@ -64,6 +65,11 @@ const LABELS: Record<string, string> = {
   copy_results: "Copies its results to this computer",
   auto_manage: "Gets a machine of its own",
   machine: "Its machine",
+  name: "Name of the machine",
+  stops_jobs: "Jobs that run there and would be stopped",
+  force: "Ends it without saving its files",
+  lose_home_files: "Gives up the files in its home folder",
+  save_here: "Saves its files to this computer first",
   server: "MCP server",
   tool: "Tool",
   arguments: "What it sends",
@@ -127,6 +133,7 @@ function inWords(field: string, value: unknown): string {
   }
   if (field.endsWith("_seconds") && typeof value === "number") return formatDuration(value);
   if (field === "brings" && Array.isArray(value)) return value.join(", ");
+  if (field === "stops_jobs" && Array.isArray(value)) return value.map((t) => jobTitle(String(t))).join(", ");
   if (field === "files_changed_by_session" && Array.isArray(value)) {
     // A name with a comma in it keeps its quotes, so that it is not two.
     return value.map((n) => (String(n).includes(",") ? JSON.stringify(n) : n)).join(", ");

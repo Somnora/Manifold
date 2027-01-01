@@ -552,7 +552,7 @@ def _unknown_template(services, name: str) -> str:
 async def _list_instances(ctx, args, principal):
     fleet = await ctx.services.orchestrator.fleet()
     keys = ("id", "name", "status", "region", "instance_type", "hourly_rate_usd",
-            "connection_state", "provider", "as_of")
+            "connection_state", "provider", "as_of", "jobs")
     return {**fleet, "instances": [_present(i, keys) for i in fleet["instances"]]}
 
 

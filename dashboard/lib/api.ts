@@ -571,6 +571,8 @@ export type Instance = {
     util_pct_mean: number | null;
     gpu_count: number | null;
   } | null;
+  // What runs on it and what waits for it. Absent: nothing.
+  jobs?: { id: string; template: string; status: "running" | "queued" }[];
   // Disks that are nearly full. Absent: none is known to be.
   low_disks?: { path: string; total_bytes: number; free_bytes: number }[];
   // The launch's bootstrap script, if it was given one AND has started.

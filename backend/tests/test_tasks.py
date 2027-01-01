@@ -228,3 +228,27 @@ def test_a_job_names_its_machine(client):
     assert {iid: listed[job] for iid, job in jobs.items()} == expected
     assert {iid: client.get(f"/tasks/{job}").json()["machine"]
             for iid, job in jobs.items()} == expected
+
+
+def test_a_machine_names_its_jobs(client):
+    """Its card did not, and ending it ended a training without a word (Phase 646)."""
+    from tests.test_reconcile import launch_connected
+
+    db = client.app.state.orchestrator.db
+    _, iid = launch_connected(client)
+    only = client.get("/instances").json()["instances"][0]
+    assert only["id"] == iid and "jobs" not in only
+    client.app.state.dispatcher._pick_dispatchable = lambda *_, **__: []    # they stay as they are
+    runs = db.create_task(template="axolotl-finetune", parameters={})
+    db.update_task(runs, status="running", instance_id=iid)
+    waits = db.create_task(template="lora-merge", parameters={}, target_instance_id=iid)
+    over = db.create_task(template="gpu-smoke", parameters={})
+    db.update_task(over, status="succeeded", instance_id=iid)
+    db.create_task(template="gpu-smoke", parameters={})     # for no machine yet
+    elsewhere = db.create_task(template="gpu-smoke", parameters={})
+    db.update_task(elsewhere, status="running", instance_id="i-other")
+    assert db.jobs_by_machine() == {
+        iid: [{"id": runs, "template": "axolotl-finetune", "status": "running"},
+              {"id": waits, "template": "lora-merge", "status": "queued"}],
+        "i-other": [{"id": elsewhere, "template": "gpu-smoke", "status": "running"}]}
+    assert client.get("/instances").json()["instances"][0]["jobs"] == db.jobs_by_machine()[iid]

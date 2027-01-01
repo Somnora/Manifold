@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from app.agent import _ASKS_TO as AUTOPILOT_ASKS_TO
+from app.agent import ACTION_ARGS
 from app.config import HARNESS_APPROVAL_CLASSES
 from app.harness import approvals
 from app.preferences import GATEABLE_ACTIONS
@@ -32,6 +33,9 @@ def test_every_field_of_a_card_has_words():
     # These have a place of their own on the card.
     own = {"command", "path", "diff", "note", "hourly_rate_usd"}
     fields = {field for card in CARDS for field in card}
+    # What Autopilot asks about: the arguments of the action itself, and what _card adds.
+    fields |= {field for action in AUTOPILOT_ASKS_TO for field in ACTION_ARGS[action]}
+    fields |= {"name", "stops_jobs", "machine", "provider"}
     assert fields - own - set(labels) == set()
     assert len(set(labels.values())) == len(labels) - 1     # "Tool" stands for two
 

@@ -1451,6 +1451,20 @@ async def test_ops_bind_the_session_principal_without_leaking_it(ops, monkeypatc
     assert current_principal() == "someone-else"
 
 
+async def test_a_session_reads_which_jobs_a_machine_has(ops, monkeypatch):
+    """Before it ends one (Phase 646). The list is a shortened one, and left them out."""
+    jobs = [{"id": "t1", "template": "axolotl-finetune", "status": "running"}]
+
+    async def fleet():
+        return {"instances": [{"id": "i-1", "name": "trainer", "jobs": jobs, "telemetry": None},
+                              {"id": "i-2", "name": "spare"}]}
+
+    monkeypatch.setattr(ops.orchestrator, "fleet", fleet)
+    _, listed = await op(ops, "list_instances")
+    assert json.loads(listed.text)["instances"] == [
+        {"id": "i-1", "name": "trainer", "jobs": jobs}, {"id": "i-2", "name": "spare"}]
+
+
 async def test_manifold_ops_without_services(tmp_path):
     ctx, _ = await make_tool_context(NullWorkspace(), scratch_root=tmp_path / "s",
                                      session=tool_session(sandbox="none",

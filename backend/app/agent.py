@@ -822,8 +822,15 @@ class Autopilot:
 
     async def _card(self, action: str, args: dict) -> dict:
         """What the person reads who is asked: the arguments, and for a machine
-        also its cloud and its price (Phase 326). What would be refused after
-        the yes raises here, before anybody is asked."""
+        also its cloud and its price (Phase 326), or its name and the jobs that
+        end with it (Phase 646). What would be refused after the yes raises here,
+        before anybody is asked."""
+        if action == "terminate_instance":
+            machine = str(args["instance_id"])
+            stops = [job["template"] for job in self.db.jobs_by_machine().get(machine, [])
+                     if job["status"] == "running"]
+            return {**args, "name": self.db.machine_name(machine),
+                    **({"stops_jobs": stops} if stops else {})}
         template, _, coerced = self._job(args) if action == "run_job" else (None, {}, {})
         if action != "launch_gpu" and not args.get("auto_manage"):
             return args
@@ -959,7 +966,7 @@ class Autopilot:
         return {**fleet, "instances": [
             {k: i[k] for k in ("id", "name", "status", "region",
                                "instance_type", "hourly_rate_usd",
-                               "connection_state", "as_of") if k in i}
+                               "connection_state", "as_of", "jobs") if k in i}
             for i in fleet["instances"]
         ]}
 

@@ -27814,3 +27814,19 @@ The page is moved once for each click on such a link (`first` in `usePointed`). 
 read something else.
 
 **Alternatives:** a link that fills in the launch form at once. What was free an hour ago may be gone, and the watch says since when it was.
+
+## 2027-01-01 - Phase 646: a machine names its jobs, and the question before its end does too
+
+The card of a machine said what it costs, how warm its GPU is and who launched it, but not which jobs run on it. "Terminate?" did not say it either: a click more, and a training that had run for hours was
+over. Its files are saved first, as with every termination; the hours since its last checkpoint are not.
+
+**Decided**
+- `GET /instances` has `jobs` for a machine with any: what runs there and what waits for exactly this machine, with id, template and status. One query for all machines, because that route is asked every
+  two seconds. It is added where the list is made (`orchestrator.fleet`), so agents read it over MCP, in a session and in Autopilot before they end a machine; the last two get a shortened list, which
+  has `jobs` now too.
+- Where Autopilot has to ask before it ends a machine, the card had only the machine's id, and "force: yes" when nothing was to be saved first. It has the machine's name, the jobs that would be stopped,
+  and words for each argument ("Ends it without saving its files"). A test holds every argument Autopilot can be asked about against the card's words.
+- The card names them, each one a link to the job (Phase 642), and a job's "on a10-8" leads back to its machine as long as that is there.
+- The question before the end says how many jobs are still running and would be stopped, by name. For a GPU workspace it asks for the jobs at that moment, and says so when they cannot be loaded.
+
+**Alternatives:** a refusal by the backend while a job runs. Ending the machine is how somebody stops a job that went wrong, and agents would learn to send `force`, which also skips saving the files.

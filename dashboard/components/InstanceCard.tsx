@@ -28,6 +28,7 @@ import {
   LIFETIMES,
 } from "@/components/TimeSelect";
 import { ask } from "@/components/Ask";
+import { MachineJobs, whatStops } from "@/components/MachineJobs";
 import { endAnyway } from "@/lib/endAnyway";
 import {
   cloudName,
@@ -68,6 +69,7 @@ export function InstanceCard({
 }) {
   const where = useWhere();
   const { ref, ring } = usePointedAt<HTMLDivElement>(instance.id, pointed);
+  const stops = whatStops(instance.jobs ?? []);
   const [confirming, setConfirming] = useState(false);
   // Terminal / Chat / Files / Browse all open in the DOCK (snappable bottom
   // or right, tabs or split) instead of unrolling inside this card.
@@ -336,6 +338,7 @@ export function InstanceCard({
             {where(instance.region)} at {formatMoney(instance.hourly_rate_usd)}/hr
           </p>
           <ActivityLine instance={instance} starting={!!starting} />
+          {instance.jobs && <MachineJobs jobs={instance.jobs} />}
           {starting && <StartingUp launch={starting} />}
         </div>
         {/* They go on in a second line where there is no room beside the name. */}
@@ -361,8 +364,9 @@ export function InstanceCard({
               ));
             })()}
           {confirming ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-zinc-500">
+                {stops && <span className="font-medium text-amber-700">{stops} </span>}
                 {connected
                   ? "Terminate?"
                   : "No connection, so no files can be saved first. Terminate?"}

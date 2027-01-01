@@ -18,6 +18,7 @@ import { WithLinks } from "@/components/WithLinks";
 import { formatBytes } from "@/lib/format";
 import { modelName, nameFromLink } from "@/lib/modelName";
 import { ask } from "@/components/Ask";
+import { whatStops } from "@/components/MachineJobs";
 import { LambdaOnlyNote, NeedsCloud } from "@/components/LambdaOnlyNote";
 import { ModalPortal } from "@/components/ModalPortal";
 import { useGpuWords, useWhere } from "@/lib/gpuWords";
@@ -154,14 +155,26 @@ export function ClusterPanel() {
   // saved — and then it says which node and why. force=true is the explicit
   // "lose the files" override, only offered after a blocked rescue.
   // loseHomeFiles answers the question about the home folder's files.
-  async function handleTerminate({ id: clusterId, name }: Cluster, force = false, loseHomeFiles = false) {
+  async function handleTerminate(
+    { id: clusterId, name, nodes = [] }: Cluster, force = false, loseHomeFiles = false,
+  ) {
     const retrying = termBlocked?.clusterId === clusterId;
+    const stops = async () => {
+      const machines = nodes.map((n) => n.lambda_instance_id).filter(Boolean);
+      try {
+        const jobs = await api.tasks();
+        return whatStops(jobs.filter((t) => machines.includes(t.instance_id)));
+      } catch {
+        return "Which jobs run there could not be loaded.";
+      }
+    };
     if (
       !force &&
       !retrying &&
       !(await ask({
         title: `Terminate the GPU workspace ${name}?`,
         text:
+          `${await stops()} `.trimStart() +
           "Its unsaved files are saved first. If one cannot be saved, the " +
           "workspace goes on running.",
         action: "Terminate",
