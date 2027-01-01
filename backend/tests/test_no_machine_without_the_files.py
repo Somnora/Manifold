@@ -50,7 +50,8 @@ def looks(orchestrator, storage, *, in_use=False, used=5_000, **more) -> StoredF
 
 
 async def why(files: StoredFiles, parameters=TRAIN, *, template="axolotl-finetune", brings=()):
-    return await files.not_there(TEMPLATES[template], parameters, FS, list(brings))
+    return await files.not_there(TEMPLATES[template], parameters, FS,
+                                 [{"path": path} for path in brings])
 
 
 async def test_what_the_storage_does_not_have(orchestrator):
@@ -223,5 +224,5 @@ async def test_a_session_sends_the_file_with_the_job(tmp_path, orchestrator, db)
     from app.orchestrator import LaunchRejected
     with pytest.raises(LaunchRejected, match="Nothing was queued: configs/support.yaml"):
         await check()
-    assert await check(brings=["configs/support.yaml"]) == 1.29
+    assert await check(brings=[{"path": "configs/support.yaml"}]) == 1.29
     assert await check(follows=True) == 1.29

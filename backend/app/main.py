@@ -5810,7 +5810,7 @@ def create_app(
             # enforces budget/concurrency) when the lifecycle actually fires.
             await _check_own_machine(
                 template, parameters, req.provider, req.model_dump(),
-                brings=[file.path for file in req.files], follows=bool(req.depends_on))
+                brings=[file.model_dump() for file in req.files], follows=bool(req.depends_on))
         depends_on = _validate_dependencies(req.depends_on)
         for artifact in req.input_artifacts:
             if not isinstance(artifact, dict) or not artifact.get("path"):
@@ -6024,7 +6024,7 @@ def create_app(
         if auto_manage:
             await _check_own_machine(template, parameters, replay_provider, {
                 key: env.get(key) for key in ("gpu_type", "region", "filesystem")},
-                brings=[file["path"] for file in snapshot.get("files") or []])
+                brings=snapshot.get("files"))
 
         replay_snapshot = build_capsule_snapshot(
             template=template,
@@ -8256,7 +8256,8 @@ def create_app(
     own_models = OwnModels(_lambda_disks, _readable_disk, made_up=mock)
     orchestrator.stored_files = StoredFiles(
         orchestrator, _lambda_disks, _readable_disk, about=_disk,
-        ends=lambda task: not dispatcher._is_server(task), made_up=mock)
+        ends=lambda task: not dispatcher._is_server(task), made_up=mock,
+        model_lookup=hf_inspect_fn, token=lambda: settings.hf_token, kept=job_files.find)
 
     async def _model_metadata(model_ref: str, filesystem: str | None = None) -> dict:
         """What is known about the model. A failed lookup is reported in

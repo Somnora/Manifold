@@ -5,7 +5,8 @@ that read files there, and guessed what a file is called. Agents over MCP have t
 same as list_persistent_files.
 
 For a job that gets a machine only for itself: whether the files that it needs are
-there, before that machine is paid for (Phase 654).
+there (Phase 654), and whether HuggingFace gives it its model (Phase 655), before that
+machine is paid for.
 """
 
 from __future__ import annotations
@@ -14,17 +15,20 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from fastapi.concurrency import run_in_threadpool
 
-from . import needs_files, storage_folders, volumes
+from . import needs_files, needs_models, storage_folders, volumes
 from .connections import ConnectionState
+from .hf_lookup import split_model_ref
+from .hub_links import not_a_name
 from .job_files import SHARED, place
 from .lambda_api import FilesystemInfo
 from .orchestrator import LaunchRejected, Orchestrator
 from .own_models import NoKeys
 from .sidecar_client import SidecarError, SidecarRefused
-from .storage import StorageClient
+from .storage import LIST_LIMIT, StorageClient
 
 logger = logging.getLogger(__name__)
 
@@ -61,19 +65,26 @@ class StoredFiles:
     """`filesystems` answers the names of Lambda's, and `storage_for(name)` how to read
     one without a machine: NoKeys when it cannot be. `about(name)` is what Lambda says
     of one, and `ends(task)` whether a job is no server. `made_up`: the demo, where a
-    job finds whatever it asks for."""
+    job finds whatever it asks for. `model_lookup(ref, token)` asks HuggingFace, and
+    `kept(id)` is where a file lies that comes with a job."""
 
     def __init__(self, orchestrator: Orchestrator,
                  filesystems: Callable[[], Awaitable[list[str]]],
                  storage_for: Callable[[str], Awaitable[StorageClient]], *,
                  about: Callable[[str], Awaitable[FilesystemInfo | None]] | None = None,
-                 ends: Callable[[dict], bool] = lambda task: True, made_up: bool = False):
+                 ends: Callable[[dict], bool] = lambda task: True, made_up: bool = False,
+                 model_lookup: Callable[[str, str], Awaitable[dict]] | None = None,
+                 token: Callable[[], str] = lambda: "",
+                 kept: Callable[[str], Path | None] = lambda file_id: None):
         self._orchestrator = orchestrator
         self._filesystems = filesystems
         self._storage_for = storage_for
         self._about = about
         self._ends = ends
         self._made_up = made_up
+        self._model_lookup = model_lookup
+        self._token = token
+        self._kept = kept
 
     async def list(self, filesystem: str, folder: str = "") -> dict:
         """One level: {filesystem, folder, entries, left_out?}. CannotLook when a
@@ -141,11 +152,12 @@ class StoredFiles:
     # -- what a job needs -------------------------------------------------------------
 
     async def not_there(self, template, parameters: dict, filesystem: str,
-                        brings: list[str]) -> str | None:
-        """Why this job could only fail: a file that it needs is not on its filesystem.
-        None also when nobody can tell for certain. The dispatcher asks the machine
-        again before it sends the job. `brings`: what comes with the job."""
-        if self._made_up or self._may_still_come(filesystem):
+                        brings: list[dict]) -> str | None:
+        """Why this job could only fail: a file that it needs is not on its filesystem,
+        or its model is not given to it. None also when nobody can tell for certain. The
+        dispatcher looks again before it sends the job. `brings`: the files that come
+        with the job."""
+        if self._made_up:
             return None
         try:
             return await asyncio.wait_for(
@@ -166,26 +178,52 @@ class StoredFiles:
         return False
 
     async def _first_missing(self, template, parameters: dict, filesystem: str,
-                             brings: list[str]) -> str | None:
-        ask = _Machine(self._orchestrator.connections[machine], filesystem) if (
-            machine := self._machine_with(filesystem)) else await self._settled(filesystem)
-        if ask is None:
-            return None
+                             brings: list[dict]) -> str | None:
+        ask = None
+        if not self._may_still_come(filesystem):
+            machine = self._machine_with(filesystem)
+            ask = (_Machine(self._orchestrator.connections[machine], filesystem) if machine
+                   else await self._settled(filesystem))
+        coming = {file["path"]: file for file in brings}
 
         def comes(path: str) -> bool:
             return any(path == b or path.startswith(f"{b}/") or b.startswith(f"{path}/")
-                       for b in brings)
+                       for b in coming)
 
-        wanted = [p for p in needs_files.wanted(template, parameters) if not comes(p)]
-        if why := await ask.missing(wanted):
+        async def missing(paths: list[str]) -> str | None:
+            return ask and await ask.missing([path for path in paths if not comes(path)])
+
+        async def refused(ref: str) -> str | None:
+            if ask is None or self._model_lookup is None:
+                return None
+            why = await needs_models.why_refused(
+                self._model_lookup, template, ref, self._token())
+            return why if why and not await ask.has_model(
+                ref, needs_models.kept_in(template)) else None
+
+        if why := await missing(needs_files.wanted(template, parameters)):
             return why
+        for ref in needs_models.named(template, parameters):
+            if why := await refused(ref):
+                return why
         for config in needs_files.configs(template, parameters):
-            if comes(config):
-                continue
-            files, _model = needs_files.named_in(await ask.text(config), template)
-            if why := await ask.missing([p for p in files if not comes(p)]):
+            text = (await run_in_threadpool(self._brought, coming.get(config))
+                    if comes(config) else ask and await ask.text(config))
+            files, model = needs_files.named_in(text or "", template)
+            link = not_a_name(model)
+            if why := (link and f"base_model {link}"
+                       or await missing(files) or await refused(model)):
                 return f"{why.rstrip('.')}. It is named in {config}."
         return None
+
+    def _brought(self, file: dict | None) -> str:
+        """The text of a config that comes with the job. "" for one in a folder, and for
+        one of an agent session before a person has said yes: it is not kept yet."""
+        kept = file and not file.get("folder") and self._kept(file.get("id") or "")
+        if not kept:
+            return ""
+        with open(kept, "rb") as handle:
+            return handle.read(needs_files.CONFIG_BYTES).decode("utf-8", "replace")
 
     async def _settled(self, filesystem: str) -> "_Storage | None":
         """Lambda's storage, when what it does not show is not there."""
@@ -196,7 +234,10 @@ class StoredFiles:
         disk = await self._about(filesystem)
         if disk is None or disk.is_in_use:      # also by a machine that is not ours
             return None
-        storage = await self._storage_for(filesystem)
+        try:
+            storage = await self._storage_for(filesystem)
+        except NoKeys:
+            return None
         if disk.bytes_used and not await run_in_threadpool(storage.list_files, "", 1):
             return None                         # it does not show what is there
         return _Storage(storage, filesystem)
@@ -226,6 +267,12 @@ class _Machine:
         code, text, _ = await self._conn.run(
             needs_files.read_command(path, self._filesystem))
         return text if code == 0 else ""
+
+    async def has_model(self, ref: str, folders: list[str]) -> bool:
+        root = volumes.mount_path(self._filesystem)
+        _, said, _ = await self._conn.run(needs_files.cached_command(
+            split_model_ref(ref)[0], [f"{root}/{folder}" for folder in folders]))
+        return bool(said.strip())
 
 
 class _Storage:
@@ -259,6 +306,17 @@ class _Storage:
             finally:
                 reading.close()
         return await run_in_threadpool(read)
+
+    async def has_model(self, ref: str, folders: list[str]) -> bool:
+        """True also when there is too much to look through."""
+        def look() -> bool:
+            for folder in folders:
+                files = self._storage.list_files(f"{folder}/", LIST_LIMIT + 1)
+                if len(files) > LIST_LIMIT or needs_models.among(
+                        [file.key.removeprefix(f"{folder}/") for file in files], ref):
+                    return True
+            return False
+        return await run_in_threadpool(look)
 
 
 def _in_short(filesystem: str, at: str, entries: list[dict]) -> dict:

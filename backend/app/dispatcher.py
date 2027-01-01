@@ -63,7 +63,8 @@ from .providers.base import ProviderError, cloud_name
 from . import detached as det
 from .hf_lookup import least_download_gb, split_model_ref
 from .hub_links import not_a_name
-from . import awake, engine_options, instance_disks, needs_files, serving, uploads
+from . import (awake, engine_options, instance_disks, needs_files, needs_models, serving,
+               uploads)
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
@@ -615,7 +616,6 @@ NOT_TAKEN_SECONDS = 30.0
 # How long a job is kept whose machine its cloud no longer lists (Phase 172).
 # A list can lack a machine that runs on, and the next one has it again.
 NOT_LISTED_SECONDS = 300.0
-HUGGINGFACE_CACHE = "/cache/huggingface"
 
 # How long a job waits for the filesystem of its machine to be mounted (Phase
 # 296). After a restart that comes after the connection, and Manifold itself
@@ -845,8 +845,7 @@ def docker_events(name: str, since: str, *events: str) -> str:
 def _model_folders(template: JobTemplate, filesystem: str | None) -> list[str]:
     """Where a job's containers keep what they download, on the machine."""
     root = volumes.mount_path(filesystem) if filesystem else EPHEMERAL_ROOT
-    return [v.host.replace(PERSISTENT_TOKEN, root) for v in template.volumes
-            if v.host.startswith(f"{PERSISTENT_TOKEN}/cache/")]
+    return [f"{root}/{folder}" for folder in needs_models.kept_in(template)]
 
 
 def after_docker_run(name: str, log_q: str) -> str:
@@ -4853,14 +4852,7 @@ class Dispatcher:
         that its config names, is not there for it."""
         said = await self._missing_file(
             conn, task_id, needs_files.wanted(template, parameters), filesystem)
-        refs = []
-        if any(f.endswith(HUGGINGFACE_CACHE) for f in _model_folders(template, filesystem)):
-            refs.append(parameters.get("base_model"))
-            refs += [value for p in template.parameters if p.or_repo
-                     and "/" in (value := str(parameters.get(p.name) or ""))]
-        if "HF_TOKEN" in template.secret_env:
-            refs += [serving.task_source_model({"parameters": parameters}),
-                     parameters.get("speculative_model")]
+        refs = needs_models.named(template, parameters)
         said = (said or await self._refused_model(conn, template, refs, filesystem)
                 or await self._no_model_for_it(template, parameters)
                 or await self._no_room_for(conn, template, refs, filesystem,
@@ -4909,27 +4901,15 @@ class Dispatcher:
 
     async def _refused_model(self, conn: ManagedConnection, template: JobTemplate,
                              refs: list, filesystem: str | None) -> str | None:
-        """Why the job cannot load one of these models: HuggingFace has none of
-        that name or keeps it from our token (Phase 314), or the job is not
-        given that token. It ended there after its image had been downloaded."""
+        """Why the job cannot load one of these models (Phase 314). It ended there
+        after its image had been downloaded."""
         if self._model_lookup is None:
             return None
-        ours = self.settings.hf_token
-        given = "HF_TOKEN" in template.secret_env
         folders = _model_folders(template, filesystem)
         for ref in refs:
-            if not ref or str(ref).startswith("/"):
-                continue
             try:
-                meta = await self._model_lookup(str(ref), ours if given else "")
-                refused = meta.get("refused")
-                if refused and not given:
-                    if ours:
-                        refused = (await self._model_lookup(str(ref), ours)).get("refused")
-                    if meta.get("gated") or not refused:
-                        refused = (f"{refused or f'{ref} needs a HuggingFace token'}. "
-                                   f"{template.name} is not given HF_TOKEN; a copy of it "
-                                   f"with secret_env: [HF_TOKEN] is")
+                refused = await needs_models.why_refused(
+                    self._model_lookup, template, str(ref or ""), self.settings.hf_token)
                 if refused and not (await conn.run(needs_files.cached_command(
                         split_model_ref(str(ref))[0], folders)))[1].strip():
                     return f"The job did not run: {refused}"
@@ -4961,7 +4941,7 @@ class Dispatcher:
         what is free on its disk (Phase 316). It ended there when the disk was
         full, after most of the model had been downloaded."""
         folders = [f for f in _model_folders(template, filesystem)
-                   if f.endswith((HUGGINGFACE_CACHE, "/cache/llama.cpp"))]
+                   if f.endswith((needs_models.HUGGINGFACE_CACHE, "/cache/llama.cpp"))]
         if self._model_lookup is None or len(folders) != 1:
             return None
         for ref in refs:

@@ -534,7 +534,7 @@ async def _where_and_how_much(ctx, op: str, args: dict, template,
             orchestrator, template, coerced, provider=args.get("provider"),
             gpu_type=args.get("instance_type"), region=args.get("region"),
             filesystem=args.get("filesystem"), created_by=principal,
-            brings=list(await _files_to_bring(ctx, args)))
+            brings=[{"path": path} for path in await _files_to_bring(ctx, args)])
     launch = await orchestrator.check_launch(
         instance_type=args["instance_type"], region=args["region"],
         filesystem=args.get("filesystem") or "", provider=args.get("provider") or None,

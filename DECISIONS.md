@@ -27967,3 +27967,24 @@ that, because nothing says how soon Lambda's storage shows a new file, and a wro
 and agents do not read warnings of a job that was accepted. A switch "queue it anyway": a job whose file is really there is refused only if Lambda's storage misses it for an hour.
 
 **Not measured:** how soon Lambda's storage shows a file that a machine wrote. Their guide does not say it, and nobody tried it: that needs a rented machine.
+
+## 2027-01-01 - Phase 655: no machine is rented only for a job whose model HuggingFace refuses
+
+Llama and Gemma are gated, and no training job is given our token. A training of one with a machine of its own rented that machine, waited a quarter of an hour for it, and only then heard from the dispatcher (Phase 314) that it
+would not get the model. The same for a name with a typing error in it.
+
+**Decided**
+- Whoever queues such a job hears it at once, with the sentence that the dispatcher has: accept the license, save a token, and a copy of the template that gets it. That is asked for the fields that name a model and for the
+  `base_model` in a training's config.
+- Only when the model is certainly not in the cache on the filesystem, because a job loads it from there although HuggingFace refuses it now. So the rules of Phase 654 hold here too: a connected machine says so, or Lambda's
+  storage does and no machine had the filesystem for an hour.
+- A config that comes with the job is read on this computer. Its files and its model are looked for as well, and a link in place of the model's name (Phase 612) is refused without asking anybody. An agent session hears that
+  after the person has said yes, because the file is kept only then; no machine is rented before.
+- One module for both (`needs_models.py`), so that the two cannot say different things.
+
+**Alternatives:** giving trainings the token: the owner's decision, still open. Refusing by HuggingFace's answer alone: a model that was loaded once with a copy of the template would be refused for ever. Looking into the cache
+only for the exact folder `hub/models--owner--name`: Whisper and older programs name it otherwise, and a machine is asked for any name with both parts in it.
+
+**Measured:** HuggingFace's answers of today without a token: google/gemma-3-1b-it and meta-llama/Llama-3.2-1B are refused with the license's address, Qwen/Qwen3-0.6B is not, and a name that is not there is.
+
+**Not measured:** the cache as Lambda's real storage shows it. Without Lambda's S3 keys and without a connected machine everything is as before.
