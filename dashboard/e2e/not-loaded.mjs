@@ -639,9 +639,16 @@ async function whatItIsAbout() {
     const { top, bottom } = card.getBoundingClientRect();
     return top >= 0 && bottom <= window.innerHeight;
   });
+  // The cards to choose from stand above the job, and come after it (Phase 651).
+  let templates;
+  const late = new Promise((r) => (templates = r));
+  await page.route((url) => url.pathname === "/templates", async (route) => { await late; await route.continue(); });
   await links.first().click();
-  ok(await until(async () => await ringed.count() === 1 && /t-about-9\./.test(await ringed.innerText()) && await inView()),
-     "it opens the Jobs page with that job in the middle");
+  const found = await until(async () => await ringed.count() === 1 && /t-about-9\./.test(await ringed.innerText()) && await inView());
+  const tall = () => page.evaluate(() => document.body.scrollHeight), before = await tall();
+  templates();
+  ok(found && await until(async () => await tall() > before + 100) && !(await sleep(700)) && await inView(),
+     "it opens the Jobs page with that job in the middle, and what loads above does not push it away");
   ok(await says(page, /^on 1x .*A10/) && await page.getByText("on a10-7", { exact: true }).count() === 9,
      "a machine that never had a name is called by its GPU, in words");
   ok(await bell.getAttribute("aria-label") === "Notifications" && await links.count() === 0, "and the bell is closed again");
@@ -898,8 +905,15 @@ async function cutLists() {
     && await ringed.evaluate((card) => card.getBoundingClientRect().top >= 0 && card.getBoundingClientRect().bottom <= window.innerHeight));
   await visit(page, `${BASE}/storage`, "/notifications");
   await bell.click();
+  // The form above the runs comes when the models are known.
+  let models;
+  const late = new Promise((r) => (models = r));
+  await page.route((url) => url.pathname === "/brains", async (route) => { await late; await route.fallback(); });
   await page.getByRole("link", { name: "Show the run" }).first().click();
-  ok(await shows("Goal 7."), "a run's notification opens that run");
+  const before = await shows("Goal 7.");
+  models();
+  ok(before && await until(() => page.getByLabel("Goal", { exact: true }).count()) && !(await sleep(700)) && await shows("Goal 7."),
+     "a run's notification opens that run, and the form above does not push it away");
   await bell.click();
   await page.getByRole("link", { name: "Show the run" }).nth(1).click();
   ok(await shows("An old goal.") && !new URL(page.url()).search, "also one that is older than the list");

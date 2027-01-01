@@ -30,14 +30,29 @@ export function usePointed() {
   return [pointed, point] as const;
 }
 
-// For the card: brought to the middle of the window, and with a ring around it.
+// For the card: brought to the middle of the window, and with a ring around it. What
+// stands above it may still be loading and would push it out of the window, so it is
+// brought back while the page grows: for a few seconds, or until somebody does something.
+const BY_HAND = ["wheel", "touchstart", "pointerdown", "keydown"];
+
 export function usePointedAt<T extends HTMLElement>(id: string, pointed?: Pointed) {
   const ref = useRef<T>(null);
   const times = pointed?.id === id ? pointed.times : 0;
   const first = pointed?.first;
   useEffect(() => {
-    if (times && first?.(times))
-      ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (!times || !first?.(times)) return;
+    const show = () => ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    show();
+    const grows = new ResizeObserver(show);
+    grows.observe(document.body);
+    const stop = () => {
+      grows.disconnect();
+      clearTimeout(end);
+      for (const what of BY_HAND) window.removeEventListener(what, stop);
+    };
+    const end = setTimeout(stop, 4000);
+    for (const what of BY_HAND) window.addEventListener(what, stop, { passive: true });
+    return stop;
   }, [times, first]);
   return { ref, ring: times ? "ring-2 ring-teal-400" : "" };
 }

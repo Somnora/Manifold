@@ -27914,3 +27914,6 @@ Since Phase 642 a notification leads to the job, machine, session or watch it is
 
 **Alternatives:** loading more of the list until the run is in it: up to 1,000 runs with all their steps read from the database every two seconds. A button on the run's card that ends the machine: the question about unsaved
 files and running jobs belongs to the machine's card, and would be there twice.
+
+**Also** (found by the page checks): the run was brought to the middle, and then the form above it came and pushed it out of the window. The same could happen to a job, whose templates stand above it. `usePointedAt` brings
+the card back while the page grows, for four seconds at most and only until somebody scrolls, clicks or types. Waiting with the jump until everything above has loaded would be a list of requests for each page.
