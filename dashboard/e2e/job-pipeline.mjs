@@ -7,10 +7,9 @@
 // on any other port it calls ITSELF for the API and renders no jobs.
 // Needs a backend with tasks in it - mock mode is fine.
 //
-// Every assertion is a symptom from the 2026-08-15 report: 43 nodes with
-// 41 independent produced a 6,150px single column inside a 400px canvas,
-// which React Flow could not fit because its default minZoom is 0.5. The
-// numbers below are geometry, not vibes - each one failed before the fix.
+// The graph draws the jobs that run after one another, and only those (Phase
+// 641): with all of them in it, 43 jobs were a column that did not fit, and
+// 300 were a grid that nobody could read.
 import { chromium } from "playwright";
 const fail = [];
 const ok = (c, m) => { console.log(`${c ? "PASS" : "FAIL"}  ${m}`); if (!c) fail.push(m); };
@@ -37,15 +36,16 @@ const expected = await p.evaluate(async (base) => {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   const tasks = (await r.json()).tasks ?? [];
+  const later = tasks.filter((t) => (t.depends_on ?? []).length > 0);
   return {
     total: tasks.length,
-    chained: tasks.filter((t) => (t.depends_on ?? []).length > 0).length,
+    arrows: later.reduce((n, t) => n + t.depends_on.length, 0),
+    drawn: new Set(later.flatMap((t) => [t.id, ...t.depends_on])).size,
   };
 }, api);
 console.log("  backend reports:", JSON.stringify(expected));
-ok(expected.total > 0,
-   "precondition: the backend has tasks to draw (seed some, else this " +
-   "check silently passes on an empty graph)");
+ok(expected.drawn > 0 && expected.total > expected.drawn,
+   "precondition: some jobs run after one another, and some do not");
 
 const canvas = p.locator(".react-flow").first();
 await canvas.waitFor({ timeout: 20000 });
@@ -78,26 +78,14 @@ const geom = await p.evaluate(() => {
 });
 console.log("  geometry:", JSON.stringify(geom));
 
-ok(geom.count === expected.total,
-   `every job rendered (${geom.count}/${expected.total})`);
+ok(geom.count === expected.drawn,
+   `every job with an arrow is drawn, and no other (${geom.count}/${expected.drawn})`);
 ok(geom.inside === geom.count,
    `every node is inside the canvas (${geom.inside}/${geom.count}) - nothing clipped`);
 ok(geom.underButtons === 0, `no job lies under the zoom buttons (${geom.underButtons})`);
-// The grid only kicks in once there are enough independent jobs to wrap.
-const isolated = expected.total - expected.chained;
-if (isolated >= 4) {
-  ok(geom.distinctColumns > 1,
-     `independent jobs are gridded, not one column (${geom.distinctColumns} columns)`);
-} else {
-  console.log(`SKIP  grid check: only ${isolated} independent jobs`);
-}
-if (expected.chained > 0) {
-  ok(geom.edges > 0, `dependency edges drawn (${geom.edges})`);
-  ok(geom.markers > 0,
-     "edges carry arrowheads (the label says 'an arrow means runs after')");
-} else {
-  console.log("SKIP  arrow checks: no chained jobs in this backend");
-}
+ok(geom.distinctColumns > 1, `what runs later has a column of its own (${geom.distinctColumns})`);
+ok(geom.edges === expected.arrows, `each arrow is drawn (${geom.edges}/${expected.arrows})`);
+ok(geom.markers > 0, "and has a head");
 
 // The minimap must not be an opaque slab over the jobs.
 const hasMinimap = await p.locator(".react-flow__minimap").count() > 0;

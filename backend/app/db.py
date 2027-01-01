@@ -3962,6 +3962,13 @@ class Database:
         rows = self._execute("SELECT * FROM instance_names").fetchall()
         return {r["instance_id"]: r["name"] for r in rows}
 
+    def machine_names(self) -> dict[str, str]:
+        """Every machine that has a name: from its card, or else from its launch."""
+        given = self._execute(
+            """SELECT lambda_instance_id AS id, name FROM launches
+               WHERE name IS NOT NULL AND lambda_instance_id IS NOT NULL""").fetchall()
+        return {**{r["id"]: r["name"] for r in given}, **self.instance_names()}
+
     def machine_name(self, instance_id: str) -> str:
         """What a person calls this machine: the name they gave it, on its
         card or else at its launch, or its type. The end of its id is added

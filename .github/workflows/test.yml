@@ -262,8 +262,8 @@ jobs:
           # Seed real tasks: MOCK_SEED_DAYS fabricates LAUNCH history, not
           # tasks, so without this the panel renders its empty state and
           # the check fails on a missing canvas rather than on a bug.
-          # Six independent (enough for the grid to wrap) plus one chain,
-          # so the arrow assertions have something to measure.
+          # Five that run by themselves, which the graph leaves out, and two
+          # that run after one another.
           first=""
           for i in 1 2 3 4 5 6; do
             id=$(curl -sf -X POST http://127.0.0.1:8000/tasks \

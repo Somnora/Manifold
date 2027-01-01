@@ -592,28 +592,50 @@ async function bell() {
   await page.close();
 }
 
-// A job in the graph: where it is, and how it is now.
+// A job in the graph: where it is, and how it is now. Only jobs that run after one another are
+// drawn: 300 others made letters of half a pixel out of every name (Phase 641).
 async function graph() {
   const page = await newPage();
   const job = { id: "t-graph", template: "gpu-smoke", parameters: {}, status: "queued",
     depends_on: [], deps: [], output_paths: [], instance_id: null, created_at: "2026-12-30T10:00:00Z",
     started_at: null, finished_at: null, exit_code: null, error: null, auto_manage: false,
     lifecycle: null, lifecycle_events: {}, serves: null };
+  const done = (id, depends_on = []) => ({ ...job, id, depends_on, status: "succeeded", instance_id: "i-old", machine: "a10-1",
+    started_at: "2026-12-30T09:00:00Z", finished_at: "2026-12-30T09:01:00Z", exit_code: 0 });
+  const alone = Array.from({ length: 50 }, (_, i) => done(`t-alone-${i}`));
   let now = job;
+  let tasks = () => [now, ...alone];
   await page.route((url) => url.pathname === "/tasks", (route) =>
-    route.request().method() === "GET" ? route.fulfill({ json: { tasks: [now] } }) : route.fallback());
+    route.request().method() === "GET" ? route.fulfill({ json: { tasks: tasks() } }) : route.fallback());
   await visit(page, `${BASE}/jobs`, "/tasks");
-  await page.getByRole("button", { name: "Show as a graph" }).click();
-  const node = page.locator(".react-flow__node");
-  ok(await until(async () => await node.count() === 1 && /no machine yet/.test(await node.innerText())),
+  const show = page.getByRole("button", { name: "Show as a graph" });
+  ok(await says(page, "t-graph") && await show.count() === 0,
+     "jobs that do not run after one another have no graph");
+  ok(await page.getByText("on a10-1", { exact: true }).count() === 10, "a job says on which machine it ran");
+  // Two chains. The one that goes on comes first, whatever its age.
+  tasks = () => [done("t-b2", ["t-b1"]), done("t-b1"), ...alone, { ...now, depends_on: ["t-a1"] }, done("t-a1")];
+  await page.clock.fastForward(5000);
+  await show.click();
+  const nodes = page.locator(".react-flow__node");
+  ok(await until(async () => await nodes.count() === 4) && await page.locator(".react-flow__edge").count() === 2,
+     "the others are left out of it, and each arrow is there");
+  const at = (id) => nodes.filter({ hasText: id }).boundingBox();
+  const places = [await at("t-a1"), await at("t-graph"), await at("t-b1"), await at("t-b2")];
+  ok(places[0].x < places[1].x && places[2].x < places[3].x && places[0].y < places[2].y,
+     "what runs later is further right, and a chain that goes on is on top");
+  ok(places[0].width > 150, `and the names can be read (a card is ${Math.round(places[0].width)} pixels wide)`);
+  const node = nodes.filter({ hasText: "t-graph" });
+  ok(await until(async () => /no machine yet/.test(await node.innerText())),
      "a job that waits for a machine is not called local");
   await node.click();
   const drawer = page.getByText("How it went").locator("..");
   ok(await until(async () => /Status: queued/.test(await drawer.innerText())), "a click shows the job");
-  now = { ...job, status: "running", instance_id: "i-graph", started_at: "2026-12-30T10:01:00Z" };
+  now = { ...job, status: "running", instance_id: "i-graph", machine: "h100-2", started_at: "2026-12-30T10:01:00Z" };
   await page.clock.fastForward(5000);
   ok(await until(async () => /Status: running/.test(await drawer.innerText())),
      "and follows it, instead of keeping how it was at the click");
+  ok(/Dec 30/.test(await drawer.innerText()) && /Machine: h100-2/.test(await drawer.innerText()),
+     "with the day when it started, and its machine");
   await page.close();
 }
 

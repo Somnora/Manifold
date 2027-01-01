@@ -821,6 +821,8 @@ export type Task = {
   // succeed. Distinct from "failed" (which means the job ran and broke).
   status: "queued" | "running" | "succeeded" | "failed" | "skipped";
   instance_id: string | null;
+  // What that machine is called. null: none yet, or an old one without a name.
+  machine?: string | null;
   started_at: string | null;
   finished_at: string | null;
   exit_code: number | null;
@@ -862,6 +864,19 @@ export type Task = {
   // How the copy of what it wrote went (Phase 492). Absent: nobody asked for one.
   results?: JobResults;
 };
+
+// A job is still "active" while its auto-managed lifecycle is in flight, even
+// after the container itself has exited (it is still syncing/terminating).
+export const TERMINAL_LIFECYCLE = ["done", "failed", "cancelled", "skipped"];
+
+export function isActiveJob(t: Task): boolean {
+  if (t.status === "queued" || t.status === "running") return true;
+  return (
+    t.auto_manage &&
+    !!t.lifecycle &&
+    !TERMINAL_LIFECYCLE.includes(t.lifecycle)
+  );
+}
 
 export type JobResults = {
   state: "wanted" | "copying" | "here" | "partly" | "none" | "failed";

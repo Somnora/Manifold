@@ -203,3 +203,27 @@ def test_cross_thread_reads_never_lose_the_row(client):
     finally:
         stop.set()
         t.join(timeout=5)
+
+
+def test_a_job_names_its_machine(client):
+    """Its card did not say which one, and the graph showed ten letters of an id (Phase 641)."""
+    db = client.app.state.orchestrator.db
+    jobs = {}
+    for iid, named in (("i-card", True), ("i-launch", False), ("i-old", False)):
+        launch = db.create_launch(
+            requested_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+            connection_mode="direct-ssh", hourly_rate_cents=129)
+        db.update_launch(launch, lambda_instance_id=iid, status="terminated")
+        jobs[iid] = db.create_task(template="gpu-smoke", parameters={})
+        db.update_task(jobs[iid], status="succeeded", instance_id=iid)
+        if iid != "i-old":
+            db._execute("UPDATE launches SET name = ? WHERE id = ?", (f"{iid}-first", launch))
+        if named:
+            db.set_instance_name(iid, "my trainer")
+    jobs[None] = db.create_task(template="gpu-smoke", parameters={})
+    db.update_task(jobs[None], status="skipped")
+    listed = {t["id"]: t["machine"] for t in client.get("/tasks").json()["tasks"]}
+    expected = {"i-card": "my trainer", "i-launch": "i-launch-first", "i-old": None, None: None}
+    assert {iid: listed[job] for iid, job in jobs.items()} == expected
+    assert {iid: client.get(f"/tasks/{job}").json()["machine"]
+            for iid, job in jobs.items()} == expected

@@ -6136,7 +6136,9 @@ def create_app(
         costs = db.task_costs()
         tasks = queue.list()
         by_id = {t["id"]: t for t in tasks}
+        names = db.machine_names()
         for t in tasks:
+            t["machine"] = names.get(t["instance_id"])
             c = costs.get(t["id"])
             t["runtime_seconds"] = c["runtime_seconds"] if c else None
             t["actual_cost_cents"] = c["actual_cost_cents"] if c else None
@@ -6176,6 +6178,7 @@ def create_app(
         task = queue.get(task_id)
         if task is None:
             raise HTTPException(404, f"task {task_id} not found")
+        task["machine"] = db.machine_names().get(task["instance_id"])
         task["deps"] = _resolve_deps(task)
         _why_it_waits(task)
         task["serves"] = _serves(task)

@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   api,
+  isActiveJob,
+  TERMINAL_LIFECYCLE,
   ApiError,
   downloadRunCapsule,
   type Instance,
@@ -34,7 +36,7 @@ import { EarlierResults } from "@/components/EarlierResults";
 import { EstimateWidget } from "@/components/EstimateWidget";
 import { CopyResults, ResultsLine, type ResultsGoTo } from "@/components/JobResults";
 import { TemplateEditor } from "@/components/TemplateEditor";
-import { VisualTaskGraph } from "@/components/VisualTaskGraph";
+import { chainsOf, VisualTaskGraph } from "@/components/VisualTaskGraph";
 import { DistillConfigPanel } from "@/components/DistillConfigPanel";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
 import {
@@ -60,26 +62,13 @@ import {
 } from "@/lib/jobGoals";
 import { modelName } from "@/lib/modelName";
 
-// A job is still "active" while its auto-managed lifecycle is in flight, even
-// after the container itself has exited (it is still syncing/terminating).
-const TERMINAL_LIFECYCLE = ["done", "failed", "cancelled", "skipped"];
-
-function isActiveJob(t: Task): boolean {
-  if (t.status === "queued" || t.status === "running") return true;
-  return (
-    t.auto_manage &&
-    !!t.lifecycle &&
-    !TERMINAL_LIFECYCLE.includes(t.lifecycle)
-  );
-}
-
 // The history and the run records start with the newest ones (Phase 638).
 const FEW = 10;
 const MORE = 20;
 
 // What somebody may still know of a job: what it did, what it was given, its id.
 const inWords = (t: Task): string =>
-  [jobTitle(t.template), t.template, t.id, t.status, t.created_by, t.error,
+  [jobTitle(t.template), t.template, t.id, t.status, t.machine, t.created_by, t.error,
    ...Object.values(t.parameters ?? {})].join(" ").toLowerCase();
 
 // The jobs that have models to start with, and the program that each one runs.
@@ -571,6 +560,7 @@ export default function JobsPage() {
     </>
   );
   const active = (tasks ?? []).filter(isActiveJob);
+  const chains = useMemo(() => chainsOf(tasks ?? []), [tasks]);
   const history = (tasks ?? []).filter((t) => !isActiveJob(t));
   const words = find.toLowerCase().split(/\s+/).filter(Boolean);
   const found = words.length
@@ -1007,13 +997,13 @@ export default function JobsPage() {
         <div
           className={`space-y-6 ${tasksStale ? "pointer-events-none opacity-40" : ""}`}
         >
-        {showGraph && <VisualTaskGraph />}
+        {showGraph && chains.length > 0 && <VisualTaskGraph chains={chains} />}
         <div>
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
               Active {active.length > 0 && `(${active.length})`}
             </h2>
-            {active.length + history.length > 0 && (
+            {chains.length > 0 && (
               <button
                 onClick={() => setShowGraph((shown) => !shown)}
                 className="rounded border border-zinc-300 px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-50"
@@ -1475,6 +1465,7 @@ function TaskCard({
               exit {task.exit_code}
             </span>
           )}
+          {task.machine && <span className="break-all">on {task.machine}</span>}
           <span>{formatDate(task.created_at)}</span>
           {probeServe && instanceId && (
             <ServeStatus

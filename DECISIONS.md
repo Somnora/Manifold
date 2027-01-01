@@ -27749,3 +27749,19 @@ that is drawn again every second and a half.
 
 **Also:** `not-loaded.mjs` opened all its pages at the same moment. It was written for ten and had 28. Beside a run of backend tests ten of its parts waited more than ten seconds for their page to start
 and failed; alone they passed. It now has ten pages open at a time.
+
+## 2027-01-01 - Phase 641: the graph draws what runs after what, and a job names its machine
+
+"Show as a graph" on the Jobs page drew every job. Measured in a browser: with 300 jobs, 22 of them with an arrow, the letters were 0.6 pixels high. Jobs that run by themselves are the usual case
+(in the database of an app in daily use, all 22 jobs), and then the button led to a grid of the same jobs that stand below it, without one arrow.
+
+**Decided**
+- Only jobs that run after one another are drawn, and the button is there when there are any. The page already had the jobs; the graph asked for them a second time every four seconds.
+- Each group of connected jobs has rows of its own, so no arrow crosses one of another group. Groups with a job that is not done come first, then the newest.
+- Twelve jobs at first, never a part of a group, and `ShowOlder` for more. The graph is as high as its rows need, up to 620 pixels.
+- The details of a job say the day it started, its end and its machine. They had the time of day alone, for a job of last month too.
+- `GET /tasks` and `/tasks/{id}` have `machine`, the name of the machine. The card of a job did not say on which of several machines it runs, and the graph showed the first ten letters of an id.
+  An old machine that never had a name is left out; nothing stands in for it.
+
+**Alternatives:** all jobs in a graph that can be zoomed, which it was; only the newest jobs, which leaves out a chain that has waited for a day; a graph with the jobs that are not done but have
+no arrow, which says nothing that their cards right below do not say.
