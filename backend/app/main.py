@@ -7184,13 +7184,14 @@ def create_app(
         return out
 
     @app.get("/autopilot/runs")
-    async def list_autopilot_runs():
+    async def list_autopilot_runs(limit: RowCount = 50):
         # Each row carries what the run DID (see agent.run_effect), so the
         # list can stop calling a run that accomplished nothing a success.
         # Derived from the stored steps rather than a column: no migration,
         # and runs recorded before this existed are judged too.
         return {"runs": [{**r, **_what_it_did(db.get_agent_steps(r["id"]))}
-                         for r in db.list_agent_runs()]}
+                         for r in db.list_agent_runs(limit)],
+                "total": db.count_agent_runs()}
 
     def _what_it_did(steps: list[dict]) -> dict:
         from .agent import run_effect, still_on
@@ -7277,7 +7278,8 @@ def create_app(
         """Sessions, newest first, without their prompts or turns. Local
         sessions are listed for admins only."""
         limit = max(1, min(int(limit), 1000))
-        return {"sessions": harness.list_sessions(role=current_role(), limit=limit)}
+        return {"sessions": harness.list_sessions(role=current_role(), limit=limit),
+                "total": harness.count_sessions(role=current_role())}
 
     @app.get("/harness/sessions/{session_id}")
     async def get_harness_session(session_id: str, turns_after: int | None = None):
@@ -7523,7 +7525,10 @@ def create_app(
                         db.get_agent_capsule(capsule_id))) for capsule_id in ids]
         # In a thread: each one is read and hashed whole, and with a hundred
         # of them everything else stood still for half a second (Phase 145).
-        return {"capsules": await asyncio.to_thread(read)}
+        return {"capsules": await asyncio.to_thread(read),
+                "total": db.count_agent_capsules(
+                    session_id=session_id, eval_id=eval_id,
+                    include_local=current_role() == "admin")}
 
     @app.post("/agent-capsules/export-dataset")
     async def export_agent_capsules_dataset_route(req: ExportDatasetRequest):
@@ -7659,7 +7664,8 @@ def create_app(
         return {
             "evals": eval_runner.list_evals(
                 role=current_role(), limit=max(1, min(int(limit), 200))
-            )
+            ),
+            "total": eval_runner.count_evals(role=current_role()),
         }
 
     @app.post("/harness/evals", status_code=201)
@@ -8118,8 +8124,9 @@ def create_app(
         the get_work_log MCP tool works from any machine."""
         # Off-loop: the file grows for the life of the install, and a slow
         # read must not stall every other request while it runs.
-        entries = await asyncio.to_thread(worklog.tail, limit)
-        return {"entries": entries, "path": worklog.path}
+        entries = await asyncio.to_thread(worklog.entries)
+        return {"entries": entries[max(0, len(entries) - limit):],
+                "total": len(entries), "path": worklog.path}
 
     # -- launches (retry status + cost history) ------------------------------------
 

@@ -796,3 +796,6 @@ class EvalRunner:
         for ev in self.db.list_harness_evals(limit=limit):
             out.append(self.get_eval(ev["id"], role=role))
         return out
+
+    def count_evals(self, *, role: str) -> int:
+        return self.db.count_harness_evals() if role == "admin" else 0

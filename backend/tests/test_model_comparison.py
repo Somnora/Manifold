@@ -249,7 +249,8 @@ def test_a_task_can_start_from_a_commit(compare):
         (repo / "calc.py").write_text(RIGHT)
         git_test(repo, "commit", "-q", "-am", "fixed")
 
-    done = compare({"a": says(), "b": says()}, before=two_commits, tasks=[
+    # One answer for each task: without one a session waits for its model, half a minute each.
+    done = compare({"a": says(times=2), "b": says(times=2)}, before=two_commits, tasks=[
         {"goal": "old", "verification_command": CHECK, "base_commit": "HEAD~1"},
         {"goal": "new", "verification_command": CHECK}])
     assert [row["passed"] for row in done["baselines"]] == [False, True]

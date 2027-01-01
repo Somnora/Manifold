@@ -430,7 +430,7 @@ await newSessionHeading.waitFor({ state: "detached", timeout: 5000 });
   await says("/brains", () => ({ brains: [] }));
   await says("/gateway/aliases", () => ({ aliases: {}, answering: [] }));
   await fresh.route(`${BASE}/harness/sessions*`, (route) =>
-    route.fulfill({ json: { sessions: [] } }));
+    route.fulfill({ json: { sessions: [], total: 0 } }));
   await says("/instances", () => ({
     instances: machines, clouds_not_answering: [], turned_off: [] }));
   // The last session worked in a folder of this computer.

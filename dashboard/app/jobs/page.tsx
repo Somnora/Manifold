@@ -23,6 +23,7 @@ import { ModalPortal } from "@/components/ModalPortal";
 import { endAnyway } from "@/lib/endAnyway";
 import { useGpuWords } from "@/lib/gpuWords";
 import { useUsualCloud } from "@/lib/useClouds";
+import { useNewest } from "@/lib/useNewest";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
@@ -75,7 +76,6 @@ function isActiveJob(t: Task): boolean {
 // The history and the run records start with the newest ones (Phase 638).
 const FEW = 10;
 const MORE = 20;
-const MOST_RECORDS = 500; // what the backend hands out at once
 
 // What somebody may still know of a job: what it did, what it was given, its id.
 const inWords = (t: Task): string =>
@@ -165,13 +165,9 @@ export default function JobsPage() {
   } = usePolling(() => api.tasks(), 2000);
   // Connected instances, for the "Run on" picker (manual jobs, multi-GPU).
   const { data: instances } = usePolling(() => api.instances(), 5000);
-  const [records, setRecords] = useState(FEW);
-  const { data: capsules, refresh: refreshCapsules } = usePolling(
-    () => api.runCapsules(records), 5000,
+  const { data: capsules, refresh: refreshCapsules, more: moreCapsules } = useNewest(
+    api.runCapsules, 5000, { first: FEW, step: MORE, most: 500 },
   );
-  useEffect(() => {
-    if (records > FEW) refreshCapsules();
-  }, [records, refreshCapsules]);
   const [finished, setFinished] = useState(FEW);
   const [find, setFind] = useState("");
   const machine = useMachine(instances);
@@ -1148,11 +1144,7 @@ export default function JobsPage() {
             shown={capsules.capsules.length}
             of={capsules.total}
             what="records"
-            onMore={
-              records < MOST_RECORDS
-                ? () => setRecords((n) => Math.min(n + MORE, MOST_RECORDS))
-                : undefined
-            }
+            onMore={moreCapsules}
           />
         </div>
         )}

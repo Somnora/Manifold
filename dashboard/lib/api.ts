@@ -1993,8 +1993,8 @@ export const api = {
       (r) => r.presets,
     ),
 
-  autopilotRuns: () =>
-    request<{ runs: AgentRun[] }>("/autopilot/runs").then((r) => r.runs),
+  autopilotRuns: (limit = 50) =>
+    request<{ runs: AgentRun[]; total: number }>(`/autopilot/runs?limit=${limit}`),
 
   autopilotRun: (runId: string) =>
     request<AgentRun & { steps: AgentStep[] }>(`/autopilot/runs/${runId}`),
@@ -2473,9 +2473,9 @@ export const api = {
       { method: "DELETE" },
     ),
 
-  harnessSessions: () =>
-    request<{ sessions: HarnessSessionSummary[] }>("/harness/sessions").then(
-      (r) => r.sessions,
+  harnessSessions: (limit = 100) =>
+    request<{ sessions: HarnessSessionSummary[]; total: number }>(
+      `/harness/sessions?limit=${limit}`,
     ),
 
   harnessSession: (sessionId: string) =>
@@ -2665,9 +2665,9 @@ export const api = {
     if (params?.eval_id) q.set("eval_id", params.eval_id);
     if (params?.limit) q.set("limit", String(params.limit));
     const qs = q.toString();
-    return request<{ capsules: AgentCapsuleSummary[] }>(
+    return request<{ capsules: AgentCapsuleSummary[]; total: number }>(
       `/agent-capsules${qs ? `?${qs}` : ""}`,
-    ).then((r) => r.capsules);
+    );
   },
 
   agentCapsule: (capsuleId: string) =>
@@ -2691,9 +2691,7 @@ export const api = {
     }),
 
   harnessEvals: (limit = 50) =>
-    request<{ evals: HarnessEval[] }>(`/harness/evals?limit=${limit}`).then(
-      (r) => r.evals,
-    ),
+    request<{ evals: HarnessEval[]; total: number }>(`/harness/evals?limit=${limit}`),
 
   harnessEval: (evalId: string) =>
     request<HarnessEval>(`/harness/evals/${evalId}`),
@@ -2732,7 +2730,7 @@ export const api = {
     ),
 
   worklog: (limit = 40) =>
-    request<{ entries: string[]; path: string }>(`/worklog?limit=${limit}`),
+    request<{ entries: string[]; total: number; path: string }>(`/worklog?limit=${limit}`),
 
   clusterMesh: (clusterId: string) =>
     request<ClusterMeshStatus>(`/clusters/${clusterId}/mesh`),

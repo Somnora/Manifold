@@ -4,12 +4,14 @@ import { useState } from "react";
 import { api, type Launch } from "@/lib/api";
 import { WithLinks } from "@/components/WithLinks";
 import { useGpuWords, useWhere } from "@/lib/gpuWords";
+import { useNewest } from "@/lib/useNewest";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { StatusBadge } from "@/components/Badge";
 import { Asked, remember } from "@/components/Asked";
 import { AuditLog } from "@/components/AuditLog";
 import { PageTitle } from "@/components/PageTitle";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { ShowOlder } from "@/components/ShowOlder";
 import { SpendSummaryPanel } from "@/components/SpendSummary";
 import { formatDate, formatDuration, formatMoney, reachedBy } from "@/lib/format";
 
@@ -67,9 +69,10 @@ export default function ActivityPage() {
 }
 
 function WorklogLedger() {
-  const { data, error, stale, lastSuccess, refresh } = usePolling(
-    () => api.worklog(40),
+  const { data, error, stale, lastSuccess, refresh, more } = useNewest(
+    api.worklog,
     5000,
+    { first: 40, step: 100, most: 10000 },
   );
 
   return (
@@ -118,6 +121,9 @@ function WorklogLedger() {
               </pre>
             </article>
           ))
+        )}
+        {data && (
+          <ShowOlder shown={data.entries.length} of={data.total} what="entries" onMore={more} />
         )}
       </div>
     </div>

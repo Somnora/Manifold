@@ -82,6 +82,10 @@ class Worklog:
 
     def tail(self, limit: int = 20) -> list[str]:
         """The most recent `limit` entries, oldest first."""
+        entries = self.entries()
+        return entries[max(0, len(entries) - limit):]
+
+    def entries(self) -> list[str]:
         try:
             text = self._primary.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -89,12 +93,11 @@ class Worklog:
         # The first split piece may keep its own mark (a file that starts
         # at "## " with no leading newline, e.g. hand-trimmed); strip it
         # before re-adding so no entry ever gets a doubled "## ## " header.
-        entries = [
+        return [
             (ENTRY_MARK + chunk.removeprefix(ENTRY_MARK)).strip()
             for chunk in text.split("\n" + ENTRY_MARK)
             if chunk.strip()
         ]
-        return entries[-limit:]
 
     @property
     def path(self) -> str:

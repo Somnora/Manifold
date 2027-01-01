@@ -142,7 +142,7 @@ async function resumed() {
   const runs = [run("one"), run("two", { brain_instance_id: "local:llamacpp-lr_1/org/gone", brain_model: "org/gone" }),
     run("three", { status: "exhausted", steps_taken: 20 }), run("four", { status: "succeeded", error: null })];
   await page.route((url) => url.pathname === "/autopilot/runs", (route) =>
-    route.request().method() === "GET" ? route.fulfill({ json: { runs } }) : route.fallback());
+    route.request().method() === "GET" ? route.fulfill({ json: { runs, total: runs.length } }) : route.fallback());
   const sent = [];
   let refusal = "";
   await page.route(/\/autopilot\/runs\/\w+\/resume$/, (route) => {
@@ -686,6 +686,41 @@ async function longHistory() {
   await page.close();
 }
 
+// Each of these lists was cut without a word, and the Workbench called the rest "all" (Phase 639).
+async function cutLists() {
+  const page = await newPage();
+  await autopilot(page);
+  const cut = (path, name, total, entry) =>
+    page.route((url) => url.pathname === path, (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const limit = Number(new URL(route.request().url()).searchParams.get("limit"));
+      return route.fulfill({ json: { path: "/w/worklog.md", total,
+        [name]: Array.from({ length: Math.min(limit, total) }, (_, i) => entry(i)) } });
+    });
+  await cut("/autopilot/runs", "runs", 60, (i) => ({ id: `r${i}`, created_at: "2026-12-31T00:00:00+00:00",
+    goal: `Goal ${i}.`, brain_instance_id: "api:test", brain_model: "test", status: "succeeded", max_steps: 20,
+    steps_taken: 4, token_budget: null, tokens_used: 10, tokens_estimated: false, summary: null, finished_at: null,
+    error: null, approval_policy: [], effect: "no_effect", still_on: [] }));
+  await cut("/worklog", "entries", 45, (i) => `## Entry ${i}.`);
+  await cut("/harness/sessions", "sessions", 130, (i) => ({ id: `s${i}`, title: `Session ${i}.`, status: "paused",
+    model_ref: "local:test", workspace_kind: "none", workspace_root: null, parent_session_id: null,
+    forked_from_step: null, running: false }));
+  const older = page.getByRole("button", { name: "Show older" });
+  const all = async (words, last) => {
+    const first = await says(page, words) && await page.getByText(last, { exact: true }).count() === 0;
+    await older.click();
+    return first && await says(page, last) && await until(async () => await older.count() === 0);
+  };
+  await visit(page, `${BASE}/autopilot`, "/autopilot/runs");
+  ok(await all("These are the newest 50 of 60 runs.", "Goal 59."), "the list of runs says what is missing, and gets it");
+  await visit(page, `${BASE}/history?tab=worklog`, "/worklog");
+  ok(await all("These are the newest 40 of 45 entries.", "## Entry 44."), "so does the worklog");
+  await visit(page, `${BASE}/workbench`, "/harness/sessions");
+  ok(await says(page, "Sessions (130)"), "the Workbench counts all sessions");
+  ok(await all("These are the newest 100 of 130 sessions.", "Session 129."), "and gets the older ones");
+  await page.close();
+}
+
 // Which key opens a machine is known before one is paid for.
 async function sshKey() {
   const page = await newPage();
@@ -992,7 +1027,7 @@ async function whatIsFree() {
   await page.close();
 }
 
-const checks = [whatIsFree, auditTrail, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, longHistory];
+const checks = [whatIsFree, auditTrail, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, longHistory, cutLists];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
 await Promise.all(checks.map(run));

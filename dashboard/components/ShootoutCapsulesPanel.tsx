@@ -11,6 +11,7 @@ import {
   type HarnessEval,
   type Instance,
 } from "@/lib/api";
+import { useNewest } from "@/lib/useNewest";
 import { usePolling } from "@/lib/usePolling";
 import { LocalFolderField } from "@/components/LocalFolders";
 import { MachineSelect, useMachine } from "@/components/MachineSelect";
@@ -18,6 +19,7 @@ import { AgentSteps } from "@/components/AgentSteps";
 import { ModalPortal } from "@/components/ModalPortal";
 import { statusWords } from "@/lib/sessionStatus";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { ShowOlder } from "@/components/ShowOlder";
 import { useSessionModels } from "@/lib/sessionModels";
 import { useProposal } from "@/lib/useProposal";
 import { formatDate, formatMoney } from "@/lib/format";
@@ -214,19 +216,27 @@ function CapsuleWindow({
 export function ShootoutCapsulesPanel() {
   const [subTab, setSubTab] = useState<"shootouts" | "capsules">("shootouts");
   const {
-    data: evals,
+    data: newestEvals,
     error: evalsErr,
     stale: evalsStale,
     lastSuccess: evalsLast,
     refresh: refreshEvals,
-  } = usePolling(() => api.harnessEvals(), 3500);
+    more: moreEvals,
+  } = useNewest(api.harnessEvals, 3500, { first: 50, step: 50, most: 200 });
   const {
-    data: capsules,
+    data: newestCapsules,
     error: capsErr,
     stale: capsStale,
     lastSuccess: capsLast,
     refresh: refreshCaps,
-  } = usePolling(() => api.agentCapsules({ limit: 100 }), 5000);
+    more: moreCaps,
+  } = useNewest((limit) => api.agentCapsules({ limit }), 5000, {
+    first: 100,
+    step: 100,
+    most: 500,
+  });
+  const evals = newestEvals?.evals ?? null;
+  const capsules = newestCapsules?.capsules ?? null;
   const { data: instances } = usePolling(() => api.instances(), 10000);
 
   const [selectedCaps, setSelectedCaps] = useState<string[]>([]);
@@ -264,7 +274,7 @@ export function ShootoutCapsulesPanel() {
                 : "text-zinc-600 hover:bg-zinc-50"
             }`}
           >
-            Comparisons {evals ? `(${evals.length})` : "(—)"}
+            Comparisons {newestEvals ? `(${newestEvals.total})` : "(—)"}
           </button>
           <button
             type="button"
@@ -275,7 +285,7 @@ export function ShootoutCapsulesPanel() {
                 : "text-zinc-600 hover:bg-zinc-50"
             }`}
           >
-            Run records {capsules ? `(${capsules.length})` : "(—)"}
+            Run records {newestCapsules ? `(${newestCapsules.total})` : "(—)"}
           </button>
         </div>
 
@@ -452,6 +462,14 @@ export function ShootoutCapsulesPanel() {
               <ShootoutRuns ev={ev} />
             </section>
           ))}
+          {newestEvals && (
+            <ShowOlder
+              shown={newestEvals.evals.length}
+              of={newestEvals.total}
+              what="comparisons"
+              onMore={moreEvals}
+            />
+          )}
         </div>
       ) : (
         <div className="space-y-3">
@@ -566,6 +584,14 @@ export function ShootoutCapsulesPanel() {
                 </tbody>
               </table>
             </div>
+          )}
+          {newestCapsules && (
+            <ShowOlder
+              shown={newestCapsules.capsules.length}
+              of={newestCapsules.total}
+              what="run records"
+              onMore={moreCaps}
+            />
           )}
         </div>
       )}

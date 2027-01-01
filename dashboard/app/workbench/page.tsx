@@ -11,6 +11,7 @@ import {
   type Instance,
 } from "@/lib/api";
 import { followSession, type SessionEvent } from "@/lib/sessionEvents";
+import { useNewest } from "@/lib/useNewest";
 import { usePolling } from "@/lib/usePolling";
 import { useFollow } from "@/lib/useFollow";
 import { Asked, remember } from "@/components/Asked";
@@ -19,6 +20,7 @@ import { McpServersField } from "@/components/McpServersField";
 import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { ModalPortal } from "@/components/ModalPortal";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { ShowOlder } from "@/components/ShowOlder";
 import {
   readSandboxFields,
   RUNS_COMMANDS,
@@ -89,12 +91,14 @@ export default function WorkbenchPage() {
   } = useApprovals();
 
   const {
-    data: sessions,
+    data: newest,
     error: sessErr,
     stale: sessStale,
     lastSuccess: sessLast,
     refresh: refreshSessions,
-  } = usePolling(() => api.harnessSessions(), 3500);
+    more: moreSessions,
+  } = useNewest(api.harnessSessions, 3500, { first: 100, step: 100, most: 1000 });
+  const sessions = newest?.sessions ?? null;
 
   const { data: instances } = usePolling(() => api.instances(), 8000);
 
@@ -516,7 +520,7 @@ export default function WorkbenchPage() {
               <aside className="max-h-[75vh] space-y-3 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-3 lg:col-span-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                    Sessions {sessions ? `(${sessions.length})` : "(—)"}
+                    Sessions {newest ? `(${newest.total})` : "(—)"}
                   </span>
                   <button
                     type="button"
@@ -586,6 +590,14 @@ export default function WorkbenchPage() {
                     })}
                   </div>
                 ))}
+                {newest && (
+                  <ShowOlder
+                    shown={newest.sessions.length}
+                    of={newest.total}
+                    what="sessions"
+                    onMore={moreSessions}
+                  />
+                )}
               </aside>
             )}
 

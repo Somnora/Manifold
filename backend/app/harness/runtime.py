@@ -3447,8 +3447,7 @@ class HarnessRuntime:
 
     def list_sessions(self, *, role: str, limit: int = 100) -> list[dict]:
         """Newest first. Local sessions are left out for non-admins."""
-        rows = [row for row in self.db.list_harness_sessions(limit=None)
-                if self._visible(row, role)][:max(0, limit)]
+        rows = self.db.list_harness_sessions(limit=max(0, limit), include_local=role == "admin")
         out = []
         for row in rows:
             light = {k: v for k, v in row.items() if k not in ("system_prompt", "tools_json")}
@@ -3461,6 +3460,10 @@ class HarnessRuntime:
             # changed: the stored pin keeps the exact path git needs.
             out.append(ce.storable_value(light))
         return out
+
+    def count_sessions(self, *, role: str) -> int:
+        """How many list_sessions would have without a limit."""
+        return self.db.count_harness_sessions(include_local=role == "admin")
 
     async def mcp_servers_view(self, refresh: bool = False) -> dict:
         if self._mcp is None:

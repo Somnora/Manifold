@@ -13,8 +13,10 @@ import {
 import { ApprovalsPanel } from "@/components/ApprovalsPanel";
 import { Asked } from "@/components/Asked";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { ShowOlder } from "@/components/ShowOlder";
 import { ResumeRun } from "@/components/ResumeRun";
 import { useGpuWords } from "@/lib/gpuWords";
+import { useNewest } from "@/lib/useNewest";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { PageTitle } from "@/components/PageTitle";
 import { Badge, StatusBadge } from "@/components/Badge";
@@ -92,12 +94,14 @@ export default function AutopilotPage() {
   // error/stale taken, not discarded: `(runs ?? [])` renders "No runs yet."
   // out of a request that never returned. See PollErrorBanner.
   const {
-    data: runs,
+    data: newest,
     error: runsError,
     stale: runsStale,
     lastSuccess: runsLastSuccess,
     refresh,
-  } = usePolling(() => api.autopilotRuns(), 2000);
+    more,
+  } = useNewest(api.autopilotRuns, 2000, { first: 50, step: 50, most: 1000 });
+  const runs = newest?.runs ?? null;
   // Every model that can drive Manifold: served on a GPU instance, running
   // locally (Ollama/LM Studio), or a frontier API with a key in Settings.
   const { data: brainList, error: brainsError } = usePolling(
@@ -395,6 +399,9 @@ export default function AutopilotPage() {
             <p className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500">
               No runs yet.
             </p>
+          )}
+          {newest && (
+            <ShowOlder shown={newest.runs.length} of={newest.total} what="runs" onMore={more} />
           )}
         </div>
       </section>

@@ -47,7 +47,8 @@ await page.route(/\/harness\/sessions(\/|$|\?)/, async (route) => {
   const json = (body, status = 200) => route.fulfill({ status, json: body }).catch(() => {});
   if (!id) {
     const older = Object.values(views).filter((s) => s !== newest);
-    return json({ sessions: newest ? [newest, ...older] : older });
+    const sessions = newest ? [newest, ...older] : older;
+    return json({ sessions, total: sessions.length });
   }
   if (part === "events") return route.fulfill({ contentType: "text/event-stream", body: ": ok\n\n" });
   if (part === "swarm") return json({ tree: null });

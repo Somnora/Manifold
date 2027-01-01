@@ -27713,3 +27713,21 @@ no problem: 3 percent of the time with 300 jobs, and the backend answers for 2,0
 
 **Alternatives:** pages with numbers, where a job moves to another page whenever one ends; folding the whole history, which hides the result somebody came for; leaving out the
 records of jobs that still have a card, which makes a short list that looks like a loss.
+
+## 2027-01-01 - Phase 639: every list that is cut says so
+
+After 638 I looked for other lists with the same fault. The Workbench showed 100 sessions and wrote "Sessions (100)", the run records of agents did the same with 100 and the comparisons with 50.
+Autopilot showed 50 runs and the worklog 40 entries, without a word about the rest. What was older could not be reached in the app at all.
+
+**Decided**
+- `GET /harness/sessions`, `/autopilot/runs`, `/agent-capsules`, `/harness/evals` and `/worklog` say with `total` how many there are, and `/autopilot/runs` takes a `limit` like the others.
+- The pages show as many as before, write the real number and have the button for older ones (`ShowOlder`). The state for that is in one place, `lib/useNewest.ts`, which the run records of
+  638 use too.
+- A total counts only what its reader may see. Somebody without the right to local sessions must not learn from a number that there are any. The database leaves them out now, where the list used
+  to read every session and drop them afterwards.
+
+**Alternatives:** no limit at all, but the pages ask again every two to five seconds, and Autopilot reads the steps of each run for its answer; "100+" without a number, which needs no second
+question to the database and still does not say how much is missing.
+
+**Also:** `test_a_task_can_start_from_a_commit` gave each model one answer for two tasks. The second task waited 35 seconds for a model that says nothing, twice. With an answer for each task the
+file needs 30 seconds and no longer 101.

@@ -3463,6 +3463,9 @@ class Database:
         ).fetchall()
         return [self._run_row(r) for r in rows]
 
+    def count_agent_runs(self) -> int:
+        return self._execute("SELECT COUNT(*) FROM agent_runs").fetchone()[0]
+
     def add_agent_step(self, run_id: str, seq: int, *, thought: str,
                        action: str, args: dict, result: dict) -> None:
         self._execute(
@@ -4558,17 +4561,24 @@ class Database:
         ).fetchone()
         return self._harness_session_row(row) if row else None
 
+    def count_harness_sessions(self, *, include_local: bool = True) -> int:
+        return self._execute(
+            "SELECT COUNT(*) FROM harness_sessions"
+            + ("" if include_local else " WHERE workspace_kind != 'local'")).fetchone()[0]
+
     def list_harness_sessions(self, limit: int | None = 100, *,
-                              statuses: tuple[str, ...] | None = None
-                              ) -> list[dict]:
+                              statuses: tuple[str, ...] | None = None,
+                              include_local: bool = True) -> list[dict]:
         """Newest first. `limit=None` returns every row (restart recovery
         must see all of them); `statuses` filters on status."""
-        sql = "SELECT * FROM harness_sessions"
+        sql = "SELECT * FROM harness_sessions WHERE 1"
         params: list[Any] = []
         if statuses is not None:
             statuses = self._check_harness_statuses(statuses, "statuses")
-            sql += f" WHERE status IN ({self._harness_marks(statuses)})"
+            sql += f" AND status IN ({self._harness_marks(statuses)})"
             params.extend(statuses)
+        if not include_local:
+            sql += " AND workspace_kind != 'local'"
         # created_at has one-second resolution; rowid breaks the tie in
         # insertion order so the list is stable.
         sql += " ORDER BY created_at DESC, rowid DESC"
@@ -5465,6 +5475,21 @@ class Database:
     ) -> list[str]:
         """Newest first. Only the ids: a capsule can be megabytes, so whoever
         needs many of them reads one after the other."""
+        where, params = self._which_agent_capsules(session_id, eval_id, include_local)
+        rows = self._execute(
+            f"SELECT id FROM agent_capsules {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (*params, max(1, min(int(limit), 500)))).fetchall()
+        return [r["id"] for r in rows]
+
+    def count_agent_capsules(self, *, session_id: str | None = None, eval_id: str | None = None,
+                             include_local: bool = True) -> int:
+        where, params = self._which_agent_capsules(session_id, eval_id, include_local)
+        return self._execute(
+            f"SELECT COUNT(*) FROM agent_capsules {where}", tuple(params)).fetchone()[0]
+
+    @staticmethod
+    def _which_agent_capsules(session_id: str | None, eval_id: str | None,
+                              include_local: bool) -> tuple[str, list]:
         clauses: list[str] = []
         params: list = []
         if session_id is not None:
@@ -5475,12 +5500,7 @@ class Database:
             params.append(eval_id)
         if not include_local:
             clauses.append("workspace_kind != 'local'")
-        sql = "SELECT id FROM agent_capsules"
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
-        params.append(max(1, min(int(limit), 500)))
-        return [r["id"] for r in self._execute(sql, tuple(params)).fetchall()]
+        return ("WHERE " + " AND ".join(clauses) if clauses else ""), params
 
     @staticmethod
     def _eval_row(row: sqlite3.Row | None) -> dict | None:
@@ -5535,6 +5555,9 @@ class Database:
             (eval_id,),
         ).fetchone()
         return self._eval_row(row)
+
+    def count_harness_evals(self) -> int:
+        return self._execute("SELECT COUNT(*) FROM harness_evals").fetchone()[0]
 
     def list_harness_evals(self, *, limit: int = 50) -> list[dict]:
         rows = self._execute(
