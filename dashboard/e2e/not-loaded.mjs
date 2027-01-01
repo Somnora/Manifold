@@ -602,9 +602,13 @@ async function whatItIsAbout() {
   await page.route((url) => url.pathname === "/tasks", (route) =>
     route.request().method() === "GET" ? route.fulfill({ json: { tasks: jobs } }) : route.fallback());
   const notice = (title, about) => ({ id: title, at: "2026-12-31T00:00:00+00:00", kind: "job_failed", title, body: "", ref: "x", about, read: true });
-  await page.route((url) => url.pathname === "/notifications", (route) => route.fulfill({ json: { total: 4, unread: 0, notifications: [
+  await page.route((url) => url.pathname === "/notifications", (route) => route.fulfill({ json: { total: 5, unread: 0, notifications: [
     notice("A new one", { job: "t-about-9." }), notice("An old one", { job: "t-about-33." }), notice("A machine", { machine: "i-none" }),
-    notice("Over", null)] } }));
+    notice("Free", { watch: "w-about" }), notice("Over", null)] } }));
+  await page.route((url) => url.pathname === "/watches", (route) => route.fulfill({ json: { auto_launch_enabled: false, watches: [
+    { id: "w-about", created_at: "2026-12-30T10:00:00Z", provider: "lambda", instance_type: "gpu_1x_a10", region: null, filesystem: null,
+      auto_launch: 0, status: "available", last_checked: null, triggered_at: "2026-12-31T10:00:00Z", launch_id: null, detail: null,
+      free_in: ["us-east-1"], launched_since: null }] } }));
   await visit(page, `${BASE}/storage`, "/notifications");
   const bell = page.getByRole("button", { name: /^Notifications/ });
   await bell.click();
@@ -627,12 +631,23 @@ async function whatItIsAbout() {
   await bell.click();
   await links.first().click();
   ok(await until(inView), "and the same link brings it back");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  Object.assign(jobs[9], { status: "running", finished_at: null, exit_code: null });
+  await page.clock.fastForward(5000);
+  ok(await until(async () => /running/.test(await ringed.innerText())) && !(await sleep(700)) && await page.evaluate(() => window.scrollY) === 0,
+     "the page does not jump after it when it moves to another list");
+  Object.assign(jobs[9], { status: "succeeded", finished_at: "2026-12-30T10:01:00Z", exit_code: 0 });
+  await page.clock.fastForward(5000);
   await bell.click();
   await links.nth(1).click();
   ok(await until(async () => await ringed.count() === 1 && /t-about-33\./.test(await ringed.innerText()) && await inView()),
      "one that the history does not show is looked for");
   ok(await page.getByLabel("Find in the history").inputValue() === "t-about-33." && !new URL(page.url()).search,
      "the search field says so, and the address is clean");
+  await bell.click();
+  await page.getByRole("link", { name: "Show the watch" }).click();
+  ok(await until(async () => await ringed.count() === 1 && /Launch it/.test(await ringed.innerText()) && await inView()),
+     "a GPU that a watch found is one click away from its launch");
   await page.close();
 }
 

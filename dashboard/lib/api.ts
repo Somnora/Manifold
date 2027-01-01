@@ -1399,7 +1399,7 @@ export type Notification = {
   body: string;
   ref: string | null;
   // What it is about, while that can be opened: no ended machine, no removed job.
-  about: Partial<Record<"job" | "machine" | "run" | "session", string>> | null;
+  about: Partial<Record<"job" | "machine" | "run" | "session" | "watch", string>> | null;
   read: boolean;
 };
 

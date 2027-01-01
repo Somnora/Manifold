@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   api,
   ApiError,
@@ -20,6 +20,7 @@ import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { cloudName, formatDate } from "@/lib/format";
 import { useLambda } from "@/lib/useClouds";
 import { useWhere } from "@/lib/gpuWords";
+import { usePointedAt, type Pointed } from "@/lib/useIntoView";
 
 const NOTHING: [Record<string, InstanceTypeInfo>, Filesystem[], Region[]] = [{}, [], []];
 
@@ -31,11 +32,26 @@ const NOTHING: [Record<string, InstanceTypeInfo>, Filesystem[], Region[]] = [{},
 // `want` is that GPU and its region, when they are known.
 export type Wanted = { type: string; region: string };
 
+function Row({ id, pointed, children }: { id: string; pointed?: Pointed; children: ReactNode }) {
+  const { ref, ring } = usePointedAt<HTMLLIElement>(id, pointed);
+  return (
+    <li
+      ref={ref}
+      className={`flex flex-wrap items-center justify-between gap-x-3 rounded py-2 ${ring}`}
+    >
+      {children}
+    </li>
+  );
+}
+
 export function WatchPanel({
   want,
+  pointed,
   onLaunch,
 }: {
   want?: Wanted | null;
+  // The watch that a notification is about.
+  pointed?: Pointed;
   // Somebody wants the GPU that a watch found.
   onLaunch: (found: Watch) => void;
 }) {
@@ -275,10 +291,7 @@ export function WatchPanel({
       {watches.length > 0 && (
         <ul className="mt-4 divide-y divide-zinc-100">
           {watches.map((w) => (
-            <li
-              key={w.id}
-              className="flex flex-wrap items-center justify-between gap-x-3 py-2"
-            >
+            <Row key={w.id} id={w.id} pointed={pointed}>
               <div className="flex items-center gap-2 text-sm">
                 <StatusBadge status={w.launched_since ? "launched" : w.status} />
                 <span>
@@ -325,7 +338,7 @@ export function WatchPanel({
                   <WithLinks text={w.detail} />
                 </p>
               )}
-            </li>
+            </Row>
           ))}
         </ul>
       )}

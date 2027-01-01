@@ -123,12 +123,12 @@ export default function InstancesPage() {
       pending.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [launched, somethingPending]);
 
-  // The machine that a notification is about.
+  // The machine or the watch that a notification is about.
   const [pointed, point] = usePointed();
 
   return (
     <div className="space-y-6">
-      <Asked answers={{ machine: point }} />
+      <Asked answers={{ machine: point, watch: point }} />
       {guided && onboardingDone === false && setup && (
         <Onboarding
           envPath={setup.env_path}
@@ -313,6 +313,7 @@ export default function InstancesPage() {
         <WatchPanel
           key={`${setupChanges} ${wanted?.type} ${wanted?.region}`}
           want={wanted}
+          pointed={pointed}
           onLaunch={(found) =>
             fillIn({
               provider: found.provider || LAMBDA_PROVIDER,

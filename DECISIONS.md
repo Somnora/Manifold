@@ -27803,3 +27803,14 @@ are from before machines were given one. So nothing had changed for anybody with
 A machine that Manifold did not launch stays without.
 
 **Alternatives:** giving the old machines names now. They would be new names for something that was called otherwise in the worklog and the bell at that time.
+
+## 2027-01-01 - Phase 645: a watch's notification leads to what it found
+
+"1x H100 is free" is the notification where a minute counts, and after Phase 642 it still led nowhere.
+
+**Decided:** it leads to the watch on the Machines page, whose button "Launch it" fills in the launch form. When the watch has launched a machine itself, its notification leads to that machine as long as
+it runs: it costs money, and somebody may read this hours later.
+The page is moved once for each click on such a link (`first` in `usePointed`). A job that ends goes from one list to another, its card is a new one, and the page would have jumped to it while somebody
+read something else.
+
+**Alternatives:** a link that fills in the launch form at once. What was free an hour ago may be gone, and the watch says since when it was.

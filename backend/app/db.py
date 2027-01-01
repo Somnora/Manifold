@@ -3521,8 +3521,9 @@ class Database:
 
     def _what_is_there(self, refs: set[str]) -> dict[str, dict]:
         """What each of these notifications is about, as long as it can be opened:
-        {"job": id}, {"machine": id}, {"run": id} or {"session": id}. Nothing for a
-        job that was removed and a machine that has ended (Phase 642)."""
+        {"job": id}, {"machine": id}, {"run": id}, {"session": id} or {"watch": id}.
+        Nothing for a job that was removed and a machine that has ended (Phase 642).
+        A watch stands for the machine it launched, as long as that runs (645)."""
         # "idle:<machine>", "<job>:cloud": who wants to ring once adds a word.
         parts = {ref: [ref, *ref.split(":")] for ref in refs}
         asked = json.dumps([part for some in parts.values() for part in some])
@@ -3536,6 +3537,11 @@ class Database:
             ("session", "id, id FROM harness_sessions WHERE id"),
             ("machine", f"lambda_instance_id, {machine} lambda_instance_id"),
             ("machine", f"id, {machine} id"),
+            ("watch", "id, id FROM watches WHERE status != 'cancelled' AND id"),
+            ("machine", f"""w.id, l.lambda_instance_id
+                            FROM watches w JOIN launches l ON l.id = w.launch_id
+                            WHERE l.lambda_instance_id IS NOT NULL
+                            AND l.status IN ({live}) AND w.id"""),
         ):
             for named, it in self._execute(
                     f"SELECT {select} IN (SELECT value FROM json_each(?))", (asked,)):

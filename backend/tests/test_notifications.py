@@ -96,7 +96,18 @@ def test_a_notification_says_what_can_be_opened(client):
     job, removed = (db.create_task(template="gpu-smoke", parameters={}) for _ in range(2))
     db.update_task(removed, status="succeeded")
     run = db.create_agent_run(goal="g", brain_instance_id="", brain_model="m", max_steps=3)
+    watches = {}
+    for name, launch in (("looks", None), ("got", "i-on"), ("had", "i-over"), ("removed", None)):
+        watches[name] = db.create_watch(instance_type="gpu_1x_a10", region="us-east-1",
+                                        filesystem=None, auto_launch=False)
+        db.update_watch(watches[name], status="cancelled" if name == "removed" else "launched",
+                        launch_id=launches.get(launch))
     expected = {
+        f"watch:{watches['looks']}": {"watch": watches["looks"]},
+        f"watch-unanswerable:{watches['looks']}": {"watch": watches["looks"]},
+        f"watch:{watches['got']}": {"machine": "i-on"},
+        f"watch:{watches['had']}": {"watch": watches["had"]},
+        f"watch:{watches['removed']}": None,
         job: {"job": job}, f"{job}:cloud": {"job": job}, removed: None, run: {"run": run},
         "i-on": {"machine": "i-on"}, "idle:i-on": {"machine": "i-on"},
         f"bootstrap:{launches['i-on']}": {"machine": "i-on"},

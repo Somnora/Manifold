@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 // For something that opens below the edge of the window, where the button that opened it
 // seemed to do nothing. `grown` changes when more of it is there: then it is brought into
@@ -13,12 +13,20 @@ export function useIntoView<T extends HTMLElement>(open: boolean, grown?: unknow
 
 // The one card that a link to this page asked for, "/jobs?job=<id>" (Phase 642).
 // `times` changes when the same one is asked for again, by somebody who has
-// scrolled away from it meanwhile.
-export type Pointed = { id: string; times: number };
+// scrolled away from it meanwhile. `first` is true once for each time: a job that
+// ends moves to another list, and the page must not jump after it.
+export type Pointed = { id: string; times: number; first: (times: number) => boolean };
 
 export function usePointed() {
-  const [pointed, setPointed] = useState<Pointed>({ id: "", times: 0 });
-  const point = (id: string) => setPointed(({ times }) => ({ id, times: times + 1 }));
+  const [{ id, times }, setPointed] = useState({ id: "", times: 0 });
+  const scrolled = useRef(0);
+  const first = useCallback((times: number) => {
+    const isFirst = scrolled.current !== times;
+    scrolled.current = times;
+    return isFirst;
+  }, []);
+  const point = (id: string) => setPointed((was) => ({ id, times: was.times + 1 }));
+  const pointed: Pointed = { id, times, first };
   return [pointed, point] as const;
 }
 
@@ -26,8 +34,10 @@ export function usePointed() {
 export function usePointedAt<T extends HTMLElement>(id: string, pointed?: Pointed) {
   const ref = useRef<T>(null);
   const times = pointed?.id === id ? pointed.times : 0;
+  const first = pointed?.first;
   useEffect(() => {
-    if (times) ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [times]);
+    if (times && first?.(times))
+      ref.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [times, first]);
   return { ref, ring: times ? "ring-2 ring-teal-400" : "" };
 }
