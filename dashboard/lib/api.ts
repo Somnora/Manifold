@@ -860,6 +860,7 @@ export type Task = {
   output_paths: string[];
   // Auto-manage (Phase 24): Manifold owns this job's instance lifecycle.
   auto_manage: boolean;
+  provider?: string | null;
   gpu_type: string | null;
   region: string | null;
   filesystem: string | null;

@@ -28074,3 +28074,22 @@ it. The card of a running machine did not say it either, nor did the note after 
 
 **Also:** the demo began with two red cards, "Failed launches", on its first page. They are part of its invented month and failed days ago, but the time of a failure was always the moment when it was written. And it showed `gpu_8x_h100_sxm5`
 instead of "8x H100 (80 GB SXM5)" until a form had asked for the machines once; now it knows the names from the start.
+
+## 2027-01-01 - Phase 661: after a job that failed
+
+Nine of the first 22 jobs of the owner failed. The card of such a job had "Logs" and "Remove", and whoever wanted to change one value filled in the whole form anew. "Run it again" stands in the job's record and runs exactly the same once
+more, which is right for a server that somebody pulled the plug on and wrong for a training that did not fit on its GPU.
+
+**Decided**
+- A job that is over has the button "Fill in the form again", as a launch that failed has. It puts its values into the form, and where it ran: the GPU that it had for itself with cloud, region and filesystem, or the machine that it was sent
+  to when that is still connected. Nothing is queued by it. A value that the template no longer has is left out.
+- A file that came with the job from somebody's computer is on the filesystem once the job has started. When it ended before that, the form says which file has to be chosen again.
+- A job that ended because its GPU was full says what helps: a GPU with more memory, or what makes this job smaller (`SMALLER` in job_errors.py, by the bundled job's name; a test looks whether its form has that field). It stands in the
+  error, so the bell, the worklog and an agent have it too. What torch adds for whoever writes the program is left out.
+
+**Alternatives:** changing the value by ourselves and queueing it once more: which one to give up, speed, length or quality, is not ours to choose, and each try costs money. Naming a GPU that would fit: how much a training needs is known after it
+has run once, not from its failure.
+
+**Also:** the failed job of the demo had no error text; it says the same as a real one now.
+
+**Not tried:** llama.cpp's sentence about a full GPU is read from its source, not from a GPU that was full.

@@ -4654,8 +4654,10 @@ class Dispatcher:
         why = [f": {reason}" for reason in (
             MEMORY_FULL, STOPPED_THERE, DOCKER_RESTARTED, NO_IMAGE)
                if f"[manifold] {reason}" in end]
+        template = self.templates.get((self.queue.get(task_id) or {}).get("template", ""))
         return f"container exited {exit_code}" + (
-            "".join(why) or what_the_log_says(lines, exit_code))
+            "".join(why) or what_the_log_says(
+                lines, exit_code, template.original if template else ""))
 
     async def _ensure_gpu_ready(self, conn: ManagedConnection,
                                 instance_id: str, task_id: str) -> None:

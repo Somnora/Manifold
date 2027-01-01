@@ -829,6 +829,41 @@ async function inTheWay() {
 }
 
 // A long history starts with its newest jobs, and each of the others can be found (Phase 638).
+async function filledAgain() {
+  const page = await newPage();
+  const job = (id, template, parameters, more) => ({ id, template, parameters, status: "failed",
+    depends_on: [], deps: [], output_paths: [], instance_id: "i-1", created_at: "2026-12-30T10:00:00Z",
+    started_at: "2026-12-30T10:00:00Z", finished_at: "2026-12-30T10:01:00Z", exit_code: 1, error: "container exited 1",
+    auto_manage: false, lifecycle: null, lifecycle_events: {}, serves: null, runtime_seconds: 60, actual_cost_cents: 1, ...more });
+  const tasks = [
+    job("t-train", "axolotl-finetune", { config_path: "mine.yaml", output_dir: "my-lora", gone: "x" },
+        { auto_manage: true, lifecycle: "done", provider: "lambda", gpu_type: "gpu_1x_a100_sxm4", region: "us-east-1", filesystem: "manifold-data" }),
+    job("t-serve", "vllm-serve", { model_id: "me/my-model", port: 8085, max_context: 4096, enable_prefix_caching: false }),
+    job("t-asked", "axolotl-finetune", { config_path: "here.yaml", output_dir: "a" }, { exit_code: null, started_at: null,
+      error: "cancelled by user", files: [{ path: "configs/here.yaml", bytes: 10, sha256: "0" }] }),
+    job("t-nobody", "deleted-since", {}), job("t-runs", "image-generate", {}, { status: "running", exit_code: null })];
+  await page.route((url) => url.pathname === "/tasks", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { tasks } }) : route.fallback());
+  await visit(page, `${BASE}/jobs`, "/tasks");
+  const again = page.getByRole("button", { name: "Fill in the form again" });
+  await again.first().waitFor();
+  ok(await again.count() === 3, "a job that is over can be filled in again, one that runs or whose template is gone cannot");
+  const field = (name) => page.locator(`form [name="${name}"]`);
+  const holds = (name, value) => until(async () => await field(name).count() === 1 && await field(name).inputValue() === value);
+  await again.nth(0).click();
+  ok(await holds("config_path", "mine.yaml") && await holds("output_dir", "my-lora"), "its values stand in the form");
+  const gpu = page.getByLabel("GPU", { exact: true });
+  ok(await until(async () => await gpu.count() === 1 && await gpu.inputValue() === "gpu_1x_a100_sxm4")
+     && await page.getByLabel("Filesystem", { exact: true }).inputValue() === "manifold-data",
+     "and the machine that it had for itself, to choose a larger one");
+  await again.nth(1).click();
+  ok(await holds("model_id", "me/my-model") && await holds("port", "8085") && await holds("enable_prefix_caching", "false")
+     && await until(async () => await gpu.count() === 0), "another job takes their place, numbers and switches too");
+  await again.nth(2).click();
+  ok(await holds("config_path", "here.yaml") && await says(page, /configs\/here\.yaml came from your computer, and the job ended before it started/),
+     "a file that came with a job and never arrived is to be chosen again");
+  await page.close();
+}
 async function longHistory() {
   const page = await newPage();
   const job = (i, more) => ({ id: `t-${i}`, template: "script-run", parameters: { script: `run-${i}.py` }, status: "succeeded",
@@ -1251,7 +1286,7 @@ async function whatIsFree() {
   await page.close();
 }
 
-const checks = [whatIsFree, auditTrail, whatItIsAbout, jobsOfAMachine, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, longHistory, cutLists];
+const checks = [whatIsFree, auditTrail, whatItIsAbout, jobsOfAMachine, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, filledAgain, longHistory, cutLists];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
 // Ten at a time: each has a page of its own, and with 28 of them the pages took more than

@@ -3,7 +3,8 @@ exited 1", on its card, in the bell, in the worklog and to an agent."""
 
 import pytest
 
-from app.job_errors import LONGEST, what_the_log_says
+from app.job_errors import LONGEST, SMALLER, what_the_log_says
+from tests.harness_support import REPO_TEMPLATES_DIR
 from tests.test_model_refused import machine  # noqa: F401
 
 KV = ("ValueError: To serve at least one request with the model's max seq len (131072), "
@@ -59,7 +60,8 @@ Run 'docker run --help' for more information"""
     (VLLM, f"says: {KV}"),
     (PYDANTIC, "says: ValidationError: 1 validation error for ModelConfig: Value error, "
                "User-specified max_model_len (32768) is greater than 8192."),
-    (TORCHRUN, "says: OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB."),
+    (TORCHRUN, "says: OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB. "
+               "What helps: a GPU with more memory"),
     (CHAINED, "says: OSError: You are trying to access a gated repo."),
     ("[2026-12-29 03:12:11] Scheduler hit an exception: Traceback (most recent call last):\n"
      "  File \"/sgl/scheduler.py\", line 9, in run\nRuntimeError: Not enough memory.\n\n"
@@ -122,3 +124,48 @@ def test_what_docker_knows_comes_first(machine):  # noqa: F811
     for line in ("ValueError: x", f"[manifold] {MEMORY_FULL}"):
         machine.queue.append_log(job, line)
     assert machine.dispatcher._how_it_ended(job, 137) == f"container exited 137: {MEMORY_FULL}"
+
+
+# As torch writes it, in one line.
+FULL = ("torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 20.00 MiB. GPU 0 has a total "
+        "capacity of 23.69 GiB of which 3.69 MiB is free. Including non-PyTorch memory, this process "
+        "has 23.67 GiB memory in use. Of the allocated memory 22.93 GiB is allocated by PyTorch, and "
+        "264.31 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is "
+        "large try setting PYTORCH_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See "
+        "documentation for Memory Management")
+
+
+def test_a_full_gpu_says_what_helps():
+    """Nine of the first 22 jobs of somebody failed, and this is how a training does (661)."""
+    assert what_the_log_says([FULL], 1, "axolotl-finetune") == (
+        ". Its log says: OutOfMemoryError: CUDA out of memory. Tried to allocate 20.00 MiB. GPU 0 has "
+        "a total capacity of 23.69 GiB of which 3.69 MiB is free. Including non-PyTorch memory, this "
+        "process has 23.67 GiB memory in use. What helps: a GPU with more memory, or a lower "
+        "micro_batch_size or sequence_len in its config")
+    llama = ["0.00.1 E llama_model_load: error loading model: unable to allocate CUDA0 buffer"]
+    assert what_the_log_says(llama, 1, "llamacpp-serve").endswith(
+        "a GPU with more memory, or fewer n_gpu_layers")
+    # Somebody's own job: nobody knows how to make it smaller. And no GPU at all.
+    assert what_the_log_says([FULL], 1, "mine").endswith("What helps: a GPU with more memory")
+    assert "What helps" not in what_the_log_says(["MemoryError: out of memory"], 1, "vllm-serve")
+
+
+def test_what_makes_a_job_smaller_is_in_its_form():
+    from app.templates import parse_template
+    for job, smaller in SMALLER.items():
+        fields = {p.name for p in parse_template(
+            (REPO_TEMPLATES_DIR / f"{job}.yaml").read_text(encoding="utf-8")).parameters}
+        file = {"config": "config_path", "spec": "spec_file"}
+        named = [file[word] for word in file if f"its {word}" in smaller] or [
+            word for word in smaller.split() if word in fields]
+        assert named and set(named) <= fields, job
+
+
+def test_a_copy_of_a_job_says_it_too(machine):  # noqa: F811
+    templates = machine.dispatcher.templates
+    from dataclasses import replace
+    templates["my-training"] = replace(
+        templates["axolotl-finetune"], name="my-training", based_on="axolotl-finetune")
+    job = machine.queue.enqueue(template="my-training", parameters={})
+    machine.queue.append_log(job, FULL)
+    assert "micro_batch_size" in machine.dispatcher._how_it_ended(job, 1)

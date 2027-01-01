@@ -56,10 +56,33 @@ def _error_at(lines: list[str], at: int) -> str | None:
 _OLD_DRIVER = re.compile(r"unsatisfied condition: (\w+[<>=]+[\d.]+)")
 
 
-def what_the_log_says(lines: Iterable[str], exit_code: int) -> str:
+# What torch and llama.cpp say when a job does not fit on its GPU, and what torch
+# adds for whoever writes the program.
+_GPU_FULL = re.compile(r"cuda.*out of memory|unable to allocate CUDA", re.I)
+_FOR_PROGRAMMERS = re.compile(r" (?:Of the allocated memory|If reserved but unallocated) .*")
+# What makes a bundled job smaller, by its name (Phase 661).
+SMALLER = {
+    "axolotl-finetune": "a lower micro_batch_size or sequence_len in its config",
+    "deepspeed-cluster": "a lower micro_batch_size or sequence_len in its config",
+    "image-generate": "a smaller size",
+    "lerobot-act": "a lower batch_size",
+    "llamacpp-serve": "fewer n_gpu_layers",
+    "llm-eval": "cpu as its student_device",
+    "sglang-cluster": "a shorter max_context",
+    "sglang-serve": "a shorter max_context",
+    "smolvla-finetune": "a lower batch_size",
+    "tao-train": "a smaller batch in its spec file",
+    "vllm-cluster": "a shorter max_context",
+    "vllm-serve": "a shorter max_context",
+    "whisper-batch": "a smaller model_size",
+}
+
+
+def what_the_log_says(lines: Iterable[str], exit_code: int, job: str = "") -> str:
     """A sentence for the error of a job whose container ended with this code, or
     "" when its log names nothing. Without an error in the log it is the last line,
-    unless the job was ended from outside (137, 143): that line is about its work."""
+    unless the job was ended from outside (137, 143): that line is about its work.
+    `job`: which bundled one it is, or is a copy of."""
     said = [_IN_FRONT.sub("", _COLOURS.sub("", line.rstrip().rsplit("\r", 1)[-1]))
             for line in list(lines)[-LOOK_AT:] if not line.startswith("[manifold]")]
     said = [line for line in said if line.strip()]
@@ -83,5 +106,10 @@ def what_the_log_says(lines: Iterable[str], exit_code: int) -> str:
         if exit_code > 128 or not plain:
             return ""
         how, what = "ends with", plain[-1].strip()
+    helps = ""
+    if how == "says" and _GPU_FULL.search(what):
+        what = _FOR_PROGRAMMERS.sub("", what).rstrip(".")
+        helps = ". What helps: a GPU with more memory" + (
+            f", or {SMALLER[job]}" if job in SMALLER else "")
     what = redact_secrets(what)[0]
-    return f". Its log {how}: {what[:LONGEST - 1] + '…' if len(what) > LONGEST else what}"
+    return f". Its log {how}: {what[:LONGEST - 1] + '…' if len(what) > LONGEST else what}{helps}"

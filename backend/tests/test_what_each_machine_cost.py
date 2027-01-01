@@ -89,3 +89,9 @@ def test_the_demo_knows_its_machines_by_name_from_the_start(demo):
     words = demo.get("/machine-types").json()["machine_types"]["lambda"]
     used = {launch["requested_type"] for launch in launches(demo)}
     assert used <= words.keys()
+
+
+def test_the_failed_job_of_the_demo_says_why(demo):
+    [failed] = [job for job in demo.get("/tasks").json()["tasks"] if job["status"] == "failed"]
+    assert failed["error"].startswith("container exited 1. Its log says: OutOfMemoryError: CUDA out")
+    assert "What helps: a GPU with more memory, or" in failed["error"]

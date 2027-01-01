@@ -62,6 +62,7 @@ from pathlib import Path
 from random import Random
 
 from .hf_fixtures import FIXTURES
+from .job_errors import what_the_log_says
 from .lambda_api import DEFAULT_MOCK_TYPES, InstanceInfo
 from .machine_names import gpu_of, short_gpu
 
@@ -322,6 +323,9 @@ def _write_job(db, task_id: str, job: _Job, launch_id: str, row: _Row,
         task_id, status="failed" if job.exit_code else "succeeded",
         instance_id=_instance_id(launch_id), started_at=_iso(started),
         finished_at=_iso(finished), exit_code=job.exit_code,
+        error=(f"container exited {job.exit_code}"
+               + what_the_log_says(job.log, job.exit_code, job.template)
+               if job.exit_code else ""),
         output_paths=[f"/lambda/nfs/{_MOCK_FILESYSTEM}/{folder}"
                       for folder in job.outputs])
     for line in ("[demo] This job is invented: nothing ran.", *job.log):
@@ -478,7 +482,7 @@ _TOO_SMALL = _Job(
     "axolotl-finetune", _TRAINING, begins=3, minutes=6.5,
     outputs=("outputs", "cache/huggingface"), exit_code=1, log=(
         "Loading Qwen/Qwen3-8B",
-        "torch.OutOfMemoryError: CUDA out of memory."))
+        "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 1.95 GiB."))
 _TRAINED = _Job(
     "axolotl-finetune", _TRAINING, begins=5, minutes=112,
     outputs=("outputs", "cache/huggingface"), log=(

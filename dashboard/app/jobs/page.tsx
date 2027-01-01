@@ -290,6 +290,41 @@ export default function JobsPage() {
       setDrafting(true);
     } else formRef.current?.scrollIntoView({ behavior: "smooth" });
   }
+  // What a job had that is over, to change what was wrong with it (Phase 661). Its
+  // record can only run exactly the same once more.
+  function fillAgain(t: Task) {
+    const fields = templates.find((one) => one.name === t.template)?.parameters ?? [];
+    setSelected(t.template);
+    setSeed(null);
+    setTraining({
+      values: Object.fromEntries(
+        fields
+          .filter((p) => t.parameters[p.name] != null)
+          .map((p) => [p.name, String(t.parameters[p.name])]),
+      ),
+      files: { fields: {}, more: [] },
+      at: Date.now(),
+    });
+    setFilesOn(t.filesystem || (wroteTo(t.output_paths)[0]?.filesystem ?? ""));
+    setAuto({
+      enabled: t.auto_manage,
+      provider: t.provider ?? "",
+      gpu_type: t.gpu_type ?? "",
+      region: t.region ?? "",
+      filesystem: t.filesystem ?? "",
+    });
+    machine.setPicked(connected.find((i) => i.id === t.target_instance_id) ?? null);
+    setError("");
+    // They are put on its filesystem right before it starts, and deleted here after it.
+    const lost = t.exit_code === null ? (t.files ?? []).map((f) => f.path) : [];
+    setNotice(
+      lost.length
+        ? `${lost.join(", ")} came from your computer, and the job ended before it started. ` +
+          "Choose it again if it is not on the filesystem."
+        : "",
+    );
+    formRef.current?.scrollIntoView({ behavior: "smooth" });
+  }
   // A model can come here without its machine only from a filesystem of Lambda.
   const wroteModel = (tasks ?? []).some(
     (t) => t.template === "gguf-quantize" && t.status === "succeeded",
@@ -308,6 +343,7 @@ export default function JobsPage() {
       pointed,
       machineIsThere: !!instances?.some((i) => i.id === t.instance_id),
       onCopy: copy,
+      onAgain: fillAgain,
       next: nextSteps(
         t,
         template,
@@ -1392,6 +1428,7 @@ function TaskCard({
   next,
   onNext,
   onCopy,
+  onAgain,
   servesApi,
   onRemove,
   onCancel,
@@ -1408,6 +1445,7 @@ function TaskCard({
   next: NextStep[];
   onNext: (step: NextStep, filesystem: string) => void;
   onCopy: (name: string, values: Record<string, unknown>, withToken: boolean) => void;
+  onAgain: (task: Task) => void;
   // This job's template is a server that publishes a model API.
   servesApi: boolean;
   onRemove: (id: string) => void;
@@ -1585,6 +1623,15 @@ function TaskCard({
               className="rounded border border-amber-200 px-2 py-0.5 text-amber-700 hover:bg-amber-50"
             >
               {task.status === "running" ? "Stop" : "Cancel"}
+            </button>
+          )}
+          {template && finished && !inFlightAuto && (
+            <button
+              onClick={() => onAgain(task)}
+              title="Puts its values into the form, to change them and queue it once more"
+              className="rounded border border-zinc-300 px-2 py-0.5 hover:bg-zinc-50"
+            >
+              Fill in the form again
             </button>
           )}
           {/* A queued job is cancelled first: that also says what goes on. */}
