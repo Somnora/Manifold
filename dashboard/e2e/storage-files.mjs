@@ -123,7 +123,7 @@ try {
   const find = page.getByLabel("Find a file");
   await find.fill("X.TX");
   await row("models/talks/day 1/x.txt").waitFor();
-  ok(await page.locator("tbody tr").count() === 1, "a file is found in whatever folder it is");
+  ok(await page.getByRole("button", { name: "Download", exact: true }).count() === 1, "a file is found in whatever folder it is");
   await find.fill("");
   await open("models/");
   const gone = async (answer) => {

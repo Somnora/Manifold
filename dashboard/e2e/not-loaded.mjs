@@ -611,6 +611,7 @@ async function bell() {
 
 // From a notification to what it is about (Phase 642).
 async function whatItIsAbout() {
+  await fetch(`${BASE}/instance-types`);   // the backend knows a GPU's words once its cloud was asked
   const page = await newPage();
   const jobs = Array.from({ length: 40 }, (_, i) => ({ id: `t-about-${i}.`, template: "gpu-smoke", parameters: {},
     status: "succeeded", depends_on: [], deps: [], output_paths: [], instance_id: "i-about", machine: i === 2 ? "gpu_1x_a10" : "a10-7",
@@ -648,10 +649,13 @@ async function whatItIsAbout() {
   await bell.click();
   await links.first().click();
   ok(await until(inView), "and the same link brings it back");
+  // It glides there. What scrolls away from it before it has arrived loses against that.
+  const y = () => page.evaluate(() => window.scrollY);
+  await until(async () => { const was = await y(); await sleep(200); return was > 0 && await y() === was; });
   await page.evaluate(() => window.scrollTo(0, 0));
   Object.assign(jobs[9], { status: "running", finished_at: null, exit_code: null });
   await page.clock.fastForward(5000);
-  ok(await until(async () => /running/.test(await ringed.innerText())) && !(await sleep(700)) && await page.evaluate(() => window.scrollY) === 0,
+  ok(await until(async () => /running/.test(await ringed.innerText())) && !(await sleep(700)) && await y() === 0,
      "the page does not jump after it when it moves to another list");
   Object.assign(jobs[9], { status: "succeeded", finished_at: "2026-12-30T10:01:00Z", exit_code: 0 });
   await page.clock.fastForward(5000);
