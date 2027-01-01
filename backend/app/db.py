@@ -372,6 +372,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     title       TEXT NOT NULL,
     body        TEXT NOT NULL DEFAULT '',
     ref         TEXT,                   -- task/approval/run/instance id
+    -- The folder on a filesystem that it tells of, "/lambda/nfs/<fs>/..." (652).
+    files       TEXT,
     read        INTEGER NOT NULL DEFAULT 0,
     -- Taken out of the bell by the user. The row stays without its text, so
     -- that what is said only once is not said again (Phase 427).
@@ -1336,6 +1338,7 @@ class Database:
         # Phase 144: where to go on reading a job's log after the link broke.
         self._ensure_column("task_logs", "box_line", "INTEGER")
         self._ensure_column("notifications", "cleared", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("notifications", "files", "TEXT")
         # Phase 445: how full a volume was when a machine could last look.
         self._ensure_column("volumes", "used_bytes", "INTEGER")
         self._ensure_column("volumes", "used_at", "TEXT")
@@ -3512,12 +3515,12 @@ class Database:
     # -- notifications (Phase 37) ---------------------------------------------------
 
     def create_notification(self, *, kind: str, title: str, body: str = "",
-                            ref: str | None = None) -> str:
+                            ref: str | None = None, files: str | None = None) -> str:
         notification_id = uuid.uuid4().hex[:12]
         self._execute(
-            """INSERT INTO notifications (id, at, kind, title, body, ref, read)
-               VALUES (?, ?, ?, ?, ?, ?, 0)""",
-            (notification_id, utcnow(), kind, title, body, ref),
+            """INSERT INTO notifications (id, at, kind, title, body, ref, files, read)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 0)""",
+            (notification_id, utcnow(), kind, title, body, ref, files),
         )
         return notification_id
 
@@ -3525,17 +3528,24 @@ class Database:
                            limit: int = 50) -> list[dict]:
         where = "AND read = 0 " if unread_only else ""
         rows = self._execute(
-            f"""SELECT id, at, kind, title, body, ref, read FROM notifications
+            f"""SELECT id, at, kind, title, body, ref, files, read FROM notifications
                 WHERE cleared = 0 {where}ORDER BY at DESC, rowid DESC LIMIT ?""",
             (limit,),
         ).fetchall()
         about = self._what_is_there({r["ref"] for r in rows if r["ref"]})
-        return [{**dict(r), "read": bool(r["read"]), "about": about.get(r["ref"])}
-                for r in rows]
+        said = []
+        for r in rows:
+            row = dict(r)
+            # Files that were saved outlive their machine, and are what it is about.
+            files = row.pop("files")
+            said.append({**row, "read": bool(r["read"]),
+                         "about": {"files": files} if files else about.get(r["ref"])})
+        return said
 
     def _what_is_there(self, refs: set[str]) -> dict[str, dict]:
         """What each of these notifications is about, as long as it can be opened:
-        {"job": id}, {"machine": id}, {"run": id}, {"session": id} or {"watch": id}.
+        {"job": id}, {"machine": id}, {"run": id}, {"session": id}, {"comparison": id}
+        or {"watch": id}.
         Nothing for a job that was removed and a machine that has ended (Phase 642).
         A watch stands for the machine it launched, as long as that runs (645)."""
         # "idle:<machine>", "<job>:cloud": who wants to ring once adds a word.
@@ -3549,6 +3559,7 @@ class Database:
             ("job", "id, id FROM tasks WHERE id"),
             ("run", "id, id FROM agent_runs WHERE id"),
             ("session", "id, id FROM harness_sessions WHERE id"),
+            ("comparison", "id, id FROM harness_evals WHERE id"),
             ("machine", f"lambda_instance_id, {machine} lambda_instance_id"),
             ("machine", f"id, {machine} id"),
             ("watch", "id, id FROM watches WHERE status != 'cancelled' AND id"),
@@ -3614,7 +3625,7 @@ class Database:
         without = self._execute(
             "DELETE FROM notifications WHERE cleared = 0 AND ref IS NULL").rowcount
         return without + self._execute(
-            """UPDATE notifications SET cleared = 1, read = 1, title = '', body = ''
+            """UPDATE notifications SET cleared = 1, read = 1, title = '', body = '', files = NULL
                WHERE cleared = 0""").rowcount
 
     # -- /v1 gateway (Phase 116) ----------------------------------------------------

@@ -27917,3 +27917,17 @@ files and running jobs belongs to the machine's card, and would be there twice.
 
 **Also** (found by the page checks): the run was brought to the middle, and then the form above it came and pushed it out of the window. The same could happen to a job, whose templates stand above it. `usePointedAt` brings
 the card back while the page grows, for four seconds at most and only until somebody scrolls, clicks or types. Waiting with the jump until everything above has loaded would be a list of requests for each page.
+
+## 2027-01-01 - Phase 652: the bell leads to the files of a machine that has ended
+
+A machine that is ended by the idle timer at night has its files copied to the filesystem first. What somebody found in the bell the next morning was "synced scratch to /lambda/nfs/...", and no link: the notification is
+about a machine, and that is gone.
+
+**Decided**
+- A notification can carry the folder it tells of (`notifications.files`), and `about` is `{"files": "<path>"}` then, also while the machine still runs: who saved by hand wants to see the files. The bell says "Show the
+  files" and opens that folder on the Storage page.
+- Only what was copied is linked. A copy on this computer has its path in the text, as before.
+- The sentence says "its scratch disk was copied to".
+- A finished model comparison leads to the comparisons on the Workbench. It had no link either.
+
+**Alternatives:** working out the folder from the launch when the bell is read: its name is known, but not whether the copy was made. Reading the path out of the text: a change of the wording would end the links.

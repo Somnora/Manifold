@@ -1415,7 +1415,10 @@ export type Notification = {
   body: string;
   ref: string | null;
   // What it is about, while that can be opened: no ended machine, no removed job.
-  about: Partial<Record<"job" | "machine" | "run" | "session" | "watch", string>> | null;
+  // `files`: the folder that they were saved in, "/lambda/nfs/<filesystem>/...".
+  about: Partial<
+    Record<"comparison" | "files" | "job" | "machine" | "run" | "session" | "watch", string>
+  > | null;
   read: boolean;
 };
 

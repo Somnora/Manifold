@@ -5363,7 +5363,7 @@ class Orchestrator:
                 f"Saved data from {self.db.machine_name(instance_id)}",
                 detail + (f" -> {report['local_dir']}"
                           if report["downloaded"] else ""),
-                ref=instance_id,
+                ref=instance_id, files=report["synced_to"],
             )
         return report
 

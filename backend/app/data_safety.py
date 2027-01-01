@@ -633,7 +633,7 @@ def summarize(report: dict) -> str:
                      if report.get("files_found") is not None else
                      f"could NOT look for unsaved files: {report['check_error']}")
     if synced:
-        parts.append(f"synced scratch to {synced}")
+        parts.append(f"its scratch disk was copied to {synced}")
     copies = report.get("saved_copies")
     if copies:
         parts.append(f"copies from ended machines now take "

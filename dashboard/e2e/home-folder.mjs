@@ -110,8 +110,13 @@ const there = await where.getByRole("link").getAttribute("href");
 await page.getByRole("button", { name: "Dismiss" }).click();
 ok((await where.count()) === 0, "until somebody has read it");
 
-// The link there shows them, without a machine (Phase 649).
-await page.goto(`${BASE}${there}`, { waitUntil: "domcontentloaded" });
+// The link there shows them, without a machine (Phase 649), and so does the bell, for
+// somebody who was not looking (Phase 652).
+await page.getByRole("button", { name: /^Notifications/ }).click();
+const inBell = page.getByRole("link", { name: "Show the files" }).first();
+await inBell.waitFor({ timeout: 10000 }).catch(() => {});
+ok((await inBell.getAttribute("href")) === there, "the bell leads to the same files");
+await inBell.click();
 const saved = page.getByRole("navigation", { name: "Folder" });
 await until("their folder", async () => /ephemeral-backup\s*\/\s*\d{4}-\d\d-\d\d-/.test(await saved.innerText().catch(() => "")));
 await until("what is in it", async () => (await page.getByRole("button", { name: "Delete", exact: true }).count()) > 0);

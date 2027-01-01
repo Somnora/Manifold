@@ -90,8 +90,9 @@ class NotificationCenter:
         self._rang_unrecorded: set[tuple[str, str | None, str]] = set()
 
     def notify(self, kind: str, title: str, body: str = "",
-               ref: str | None = None) -> str | None:
-        """Record an event and ping if this kind is switched on.
+               ref: str | None = None, *, files: str | None = None) -> str | None:
+        """Record an event and ping if this kind is switched on. `files` is the
+        folder on a filesystem that it tells of: the bell leads there.
 
         Returns the notification id, or None if the kind is switched off or
         the database could not take it. Then it still pings, but only once:
@@ -105,7 +106,7 @@ class NotificationCenter:
                 return None
             try:
                 notification_id = self._db.create_notification(
-                    kind=kind, title=title, body=body, ref=ref)
+                    kind=kind, title=title, body=body, ref=ref, files=files)
             except Exception:   # noqa: BLE001
                 logger.exception("failed to record notification %s", kind)
                 notification_id = None

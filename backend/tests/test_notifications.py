@@ -9,6 +9,7 @@ from app import notifications
 from app.db import Database
 from app.notifications import NotificationCenter
 from app.preferences import Preferences, PreferenceStore
+from tests.test_safety_hook import launch_and_wait, wait_connected
 
 
 def test_a_helper_that_never_ends_is_not_waited_for(monkeypatch):
@@ -102,7 +103,9 @@ def test_a_notification_says_what_can_be_opened(client):
                                         filesystem=None, auto_launch=False)
         db.update_watch(watches[name], status="cancelled" if name == "removed" else "launched",
                         launch_id=launches.get(launch))
+    db.create_harness_eval({"id": "ev_1", "name": "n", "workspace_root": "/w"})
     expected = {
+        "ev_1": {"comparison": "ev_1"},
         f"watch:{watches['looks']}": {"watch": watches["looks"]},
         f"watch-unanswerable:{watches['looks']}": {"watch": watches["looks"]},
         f"watch:{watches['got']}": {"machine": "i-on"},
@@ -119,3 +122,27 @@ def test_a_notification_says_what_can_be_opened(client):
     assert client.delete(f"/tasks/{removed}").status_code == 200
     listed = client.get("/notifications").json()["notifications"]
     assert {n["ref"]: n["about"] for n in listed} == expected
+
+
+def test_files_that_were_saved_are_found_after_their_machine_has_ended(client):
+    """Phase 652: it named a path, and led nowhere once the machine was gone."""
+    instance_id = launch_and_wait(client)
+    wait_connected(client, instance_id)
+    assert client.delete(f"/instances/{instance_id}").status_code == 200
+
+    def saved():
+        return [n for n in client.get("/notifications").json()["notifications"]
+                if n["title"].startswith("Saved data from")]
+    (notice,) = saved()
+    place = notice["about"]["files"]
+    assert place.startswith("/lambda/nfs/manifold-data/ephemeral-backup/") and place.endswith("/")
+    assert f"its scratch disk was copied to {place}" in notice["body"]
+    assert "files" not in notice
+    # Another one about the same machine is not about these files.
+    db = client.app.state.orchestrator.db
+    db.create_notification(kind="instance_idle", title="idle", ref=instance_id)
+    assert client.get("/notifications").json()["notifications"][0]["about"] is None
+    # Cleared, the row keeps nothing of what it said.
+    client.delete("/notifications")
+    assert not saved() and db._execute(
+        "SELECT COUNT(*) FROM notifications WHERE files IS NOT NULL").fetchone()[0] == 0

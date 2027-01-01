@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ShowOlder } from "@/components/ShowOlder";
 import { WithLinks } from "@/components/WithLinks";
 import { api, type Notification, type NotificationKind } from "@/lib/api";
+import { inStorage, wroteTo } from "@/lib/jobGoals";
 import { useNewest } from "@/lib/useNewest";
 import { formatDate } from "@/lib/format";
 
@@ -69,10 +70,15 @@ const LABEL: Record<NotificationKind, string> = {
 // Where a notification leads, and what the link says.
 function leadsTo({ about }: Notification): { href: string; says: string } | null {
   const to = (page: string, id: string) => `${page}=${encodeURIComponent(id)}`;
+  const [saved] = wroteTo(about?.files ? [about.files] : []);
+  if (saved)
+    return { href: inStorage(saved.filesystem, saved.folders[0]), says: "Show the files" };
   if (about?.job) return { href: to("/jobs?job", about.job), says: "Show the job" };
   if (about?.machine) return { href: to("/?machine", about.machine), says: "Show the machine" };
   if (about?.watch) return { href: to("/?watch", about.watch), says: "Show the watch" };
   if (about?.run) return { href: to("/autopilot?run", about.run), says: "Show the run" };
+  if (about?.comparison)
+    return { href: "/workbench?tab=evals", says: "Open the comparisons" };
   if (about?.session)
     return { href: to("/workbench?session", about.session), says: "Open the session" };
   return null;
