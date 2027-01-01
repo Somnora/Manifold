@@ -27665,3 +27665,18 @@ the next one: the page said 90% of the budget, and the bell began again at nothi
 **Decided:** the bell takes the clock of the computer that Manifold runs on, also for the day on which the budget runs out.
 
 **Not changed:** what agents read (`get_spend`) is in UTC and says so. With a team on a server, the bell has the server's month.
+
+## 2027-01-01 - Phase 636: a waiting job stops what is in its way from its own card
+
+A walk through nine goals of the Jobs page, in the demo, ended seven times at "It starts when that server is stopped". The button for that was on the card of the server, below every
+job that waited for the same thing, and nothing said so. The box that lets a job stop a server (Phase 408) is on the form and can no longer be ticked once the job is queued.
+
+**Decided:** a job that only a person can help names the servers in its way (`stop_to_start` beside `waiting_reason`: id, template, machine), and its card has a button for each, "Stop
+“Run a model on a GPU (vLLM)” on a10-1". It is the same call as the server's own Stop, with the same question when somebody else started it. The list is the one that rings the bell
+(`_waits_for_you`), so both appear in the same cases: not while the server is loading, not while another job still asks it, not when the job stops it by itself. The made-up machine
+of the demo now says how much GPU memory is free, as a full one does; before, nobody could tell there, so neither the bell nor the box of Phase 408 did anything in the demo.
+
+**Alternatives:** ticking the box of Phase 408 afterwards (the same effect a few seconds later, and a second state to explain); finding the server's id in the sentence on the page
+(the sentence is for reading, and a name for one job would become a rule for its wording); moving the server's card to the top (then the newest job is not where one looks for it).
+
+**Not changed:** a second server that waits for a port of the first says so without a button. What to do there is more often to give it another port.

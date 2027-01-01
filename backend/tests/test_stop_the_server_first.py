@@ -164,6 +164,22 @@ async def test_the_bell_says_once_that_a_job_waits_for_a_person(full, bell):
     assert len(await bell(job)) == 1
 
 
+async def test_the_job_names_the_server_that_a_person_can_stop(full):
+    """Phase 636: its card said only that it waits for that, and the button was on the card
+    of the server, behind everything that waited as well."""
+    server = running(full, "vllm-serve", MODEL)
+    job = queued(full, "axolotl-finetune", target_instance_id="i-1")
+    asked = queued(full, "llm-judge", target_instance_id="i-1")
+    await tick(full, job)
+    named = lambda task: full.dispatcher.stop_to_start(full.queue.get(task))  # noqa: E731
+    assert named(job) == []                         # another job still asks that server
+    full.queue.mark_running(asked, "i-1")
+    full.queue.mark_finished(asked, exit_code=0, output_paths=[], error=None)
+    await tick(full, job)
+    assert named(job) == [{"id": server, "template": "vllm-serve", "machine": "gpu_1x_a10"}]
+    assert named(server) == []
+
+
 @pytest.mark.parametrize("what", ["loading", "asked", "stop_server", "another machine"])
 async def test_the_bell_is_silent_while_it_goes_on_by_itself(full, bell, what):
     running(full, "vllm-serve", MODEL)

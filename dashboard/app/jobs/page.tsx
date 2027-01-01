@@ -1492,6 +1492,17 @@ function TaskCard({
           {namesJobs(task.waiting_reason)}
         </p>
       )}
+      {/* The server's own Stop is on its card, behind all jobs that wait for it. */}
+      {(task.stop_to_start ?? []).map((server) => (
+        <button
+          key={server.id}
+          onClick={() => onCancel(server.id)}
+          title="It no longer answers then, and what waits for its GPU memory starts"
+          className="mr-2 mt-2 max-w-full rounded border border-amber-200 px-2 py-0.5 text-left text-xs text-amber-700 hover:bg-amber-50"
+        >
+          Stop “{jobTitle(server.template)}” on {server.machine}
+        </button>
+      ))}
 
       {/* Dependency chips: which jobs this one runs after, with each edge's
           live status. */}

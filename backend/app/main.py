@@ -6138,9 +6138,14 @@ def create_app(
             t["runtime_seconds"] = c["runtime_seconds"] if c else None
             t["actual_cost_cents"] = c["actual_cost_cents"] if c else None
             t["deps"] = _resolve_deps(t, by_id)
-            t["waiting_reason"] = dispatcher.waiting_reason(t)
+            _why_it_waits(t)
             t["serves"] = _serves(t)
         return {"tasks": tasks}
+
+    def _why_it_waits(task: dict) -> None:
+        task["waiting_reason"] = dispatcher.waiting_reason(task)
+        if servers := dispatcher.stop_to_start(task):
+            task["stop_to_start"] = servers
 
     def _serves(task: dict) -> str | None:
         """The name that the model of a server job answers to. None: the job
@@ -6169,7 +6174,7 @@ def create_app(
         if task is None:
             raise HTTPException(404, f"task {task_id} not found")
         task["deps"] = _resolve_deps(task)
-        task["waiting_reason"] = dispatcher.waiting_reason(task)
+        _why_it_waits(task)
         task["serves"] = _serves(task)
         return task
 

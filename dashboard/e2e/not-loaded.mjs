@@ -607,6 +607,36 @@ async function graph() {
   await page.close();
 }
 
+// A job that waits for a server to be stopped stops it from its own card (Phase 636).
+async function inTheWay() {
+  const page = await newPage();
+  const job = (id, template, more) => ({ id, template, parameters: {}, status: "queued",
+    depends_on: [], deps: [], output_paths: [], instance_id: null, created_at: "2026-12-30T10:00:00Z",
+    started_at: null, finished_at: null, exit_code: null, error: null, auto_manage: false,
+    lifecycle: null, lifecycle_events: {}, serves: null, ...more });
+  const server = job("t-server", "vllm-serve", { status: "running", instance_id: "i-1", serves: "m" });
+  const waits = { waiting_reason: "no machine is free for it: a10-1 runs job t-server (vllm-serve), which takes all GPU memory there",
+    stop_to_start: [{ id: "t-server", template: "vllm-serve", machine: "a10-1" }] };
+  let now = [job("t-waits", "image-generate", waits),
+             job("t-alone", "lora-merge", { waiting_reason: "no machine is ready: a10-2 is still being set up" }), server];
+  await page.route((url) => url.pathname === "/tasks", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { tasks: now } }) : route.fallback());
+  let stopped = "";
+  await page.route((url) => /^\/tasks\/[^/]+\/cancel$/.test(url.pathname), (route) => {
+    stopped = new URL(route.request().url()).pathname;
+    now = [job("t-waits", "image-generate", { status: "running", instance_id: "i-1" })];
+    return route.fulfill({ json: { task: { ...server, status: "failed", error: "cancelled by user" } } });
+  });
+  await visit(page, `${BASE}/jobs`, "/tasks");
+  const stop = page.getByRole("button", { name: "Stop “Run a model on a GPU (vLLM)” on a10-1", exact: true });
+  await stop.waitFor();
+  ok(await page.getByRole("button", { name: /^Stop “/ }).count() === 1, "only the job that a person can help has the button");
+  await stop.click();
+  ok(await until(() => stopped === "/tasks/t-server/cancel"), "it stops the server that is in the way");
+  ok(await until(async () => await stop.count() === 0), "and is gone when the job has started");
+  await page.close();
+}
+
 // Which key opens a machine is known before one is paid for.
 async function sshKey() {
   const page = await newPage();
@@ -913,7 +943,7 @@ async function whatIsFree() {
   await page.close();
 }
 
-const checks = [whatIsFree, auditTrail, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
+const checks = [whatIsFree, auditTrail, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
 await Promise.all(checks.map(run));

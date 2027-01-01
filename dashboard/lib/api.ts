@@ -851,6 +851,9 @@ export type Task = {
   // Why a queued job has not started, or that the machine of a running one
   // does not answer. null: neither, or the queue has not looked at it yet.
   waiting_reason?: string | null;
+  // The servers in its way that only a person stops: it starts when one of them ends.
+  // Absent: none, or it goes on by itself.
+  stop_to_start?: { id: string; template: string; machine: string }[];
   // Phase 79: who enqueued this job (null on pre-attribution rows).
   created_by?: string | null;
   capsule_id?: string | null;

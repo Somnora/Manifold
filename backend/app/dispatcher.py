@@ -1438,8 +1438,8 @@ class Dispatcher:
         # and {server: (when it was tried, why it did not work)}.
         self._in_the_way: dict[str, dict] = {}
         self._stops: dict[str, tuple[float, str]] = {}
-        # Jobs that start only when somebody stops a server: {job: why}.
-        self._waits_for_you: dict[str, str] = {}
+        # Jobs that start only when somebody stops a server: {job: the servers}.
+        self._waits_for_you: dict[str, list[dict]] = {}
         # Agent-readiness probe results (Phase 115): task_id -> the probe's
         # verdict, and the probe tasks still in flight. Dropped when the
         # model stops answering (a restarted server is re-verified) and when
@@ -3006,8 +3006,8 @@ class Dispatcher:
     def _say_who_waits(self) -> None:
         """One notification for a job that starts only when a person stops a server.
         Before Phase 406 it failed, and the bell said that."""
-        for task_id, why in self._waits_for_you.items():
-            task = self.queue.get(task_id)
+        for task_id in self._waits_for_you:
+            task, why = self.queue.get(task_id), self._waiting.get(task_id)
             if self.notifier is not None and task and task["status"] == "queued":
                 self.notifier.notify_once(
                     "job_waiting", f"A job waits for you: {task['template']}",
@@ -3166,6 +3166,15 @@ class Dispatcher:
                    f"({conn.last_error[:200] or 'no answer'})")
         return f"{why}. Whether the job still runs is not known until it answers"
 
+    def stop_to_start(self, task: dict) -> list[dict]:
+        """The servers in the way of a queued job that only a person stops: it starts
+        when one of them ends (Phase 636). None while it goes on by itself."""
+        if task.get("status") != "queued":
+            return []
+        return [{"id": server["id"], "template": server["template"],
+                 "machine": self.db.machine_name(server["instance_id"])}
+                for server in self._waits_for_you.get(task["id"], [])]
+
     def _not_usable(self, instance_id: str) -> str:
         """Why nothing starts on an instance that is not `connected` in the
         sense of _pick_dispatchable."""
@@ -3268,8 +3277,8 @@ class Dispatcher:
         # Who takes all GPU memory of an instance, and who needs some of it.
         takes: dict[str, dict] = {}
         needs: dict[str, dict] = {}
-        # {job: the instances where only a person can make room for it}
-        needs_you: dict[str, list[str]] = {}
+        # {job: the servers in its way that only a person stops, one for each instance}
+        needs_you: dict[str, list[dict]] = {}
 
         def on_the_gpus(task: dict, iid: str) -> None:
             if self._takes_the_gpus(task, iid):
@@ -3292,10 +3301,10 @@ class Dispatcher:
             if task["stop_server"] and left is not None:
                 said = self._stopped_for(task, takes[iid], iid, queued)
                 if self._stops.get(takes[iid]["id"], (0.0, ""))[1]:
-                    needs_you.setdefault(task["id"], []).append(iid)
+                    needs_you.setdefault(task["id"], []).append(takes[iid])
                 return said
             if left is not None and not self._who_else_asks(takes[iid], task, iid, queued):
-                needs_you.setdefault(task["id"], []).append(iid)
+                needs_you.setdefault(task["id"], []).append(takes[iid])
             return (f"{named(iid)} runs {_job(takes[iid])}, which takes all GPU memory "
                     f"there, and this job needs {needed:g} GB. It starts when that server is "
                     f"stopped")
@@ -3468,7 +3477,7 @@ class Dispatcher:
                         self._no_instance_free(busy, connected, auto_owned,
                                                multi_node))
                     if busy and len(needs_you.get(task["id"], [])) == len(busy):
-                        self._waits_for_you[task["id"]] = waiting[task["id"]]
+                        self._waits_for_you[task["id"]] = needs_you[task["id"]]
         return picks
 
     def _parents_left(self, task: dict) -> str:

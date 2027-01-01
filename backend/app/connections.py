@@ -1436,6 +1436,15 @@ class MockSSHConnection:
 
             return _Home()
 
+        if command.startswith("nvidia-smi --query-gpu=memory.free"):
+            # Asked only beside a server that takes all of it (_look_at_the_gpus).
+            class _Free:
+                exit_status = 0
+                stdout = "1024"
+                stderr = ""
+
+            return _Free()
+
         if command.startswith("du -sk "):       # data_safety.measure_copies_command
             class _Size:
                 exit_status = 0
