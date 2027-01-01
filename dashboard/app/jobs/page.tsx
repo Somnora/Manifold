@@ -554,7 +554,7 @@ export default function JobsPage() {
   const said = (
     <>
       {notice && <p className="mt-3 text-xs text-emerald-700">{notice}</p>}
-      {error && <p className="mt-3 text-xs text-red-700"><WithLinks text={error} /></p>}
+      {error && <p className="mt-3 text-xs text-red-700"><WithLinks text={namesJobs(error)} /></p>}
     </>
   );
   const active = (tasks ?? []).filter(isActiveJob);

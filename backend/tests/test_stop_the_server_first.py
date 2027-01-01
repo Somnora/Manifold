@@ -180,6 +180,47 @@ async def test_the_job_names_the_server_that_a_person_can_stop(full):
     assert named(server) == []
 
 
+NEXT = {"model_id": "org/next"}
+
+
+async def test_the_next_model_waits_for_a_person_too(full, bell):
+    """Phase 637: whoever chose another model on the Jobs page while one was running got a
+    server for the same port. It waited without an end, and only its card said for what."""
+    first, second = running(full, "vllm-serve", MODEL), queued(full, "llamacpp-serve", NEXT)
+    full.ready = False                              # the port is taken while it loads as well
+    [(title, body)] = await bell(second)
+    assert title == "A job waits for you: llamacpp-serve"
+    assert (f"gpu_1x_a10 runs job {first} (vllm-serve) on port 8080. This one starts when that "
+            f"is stopped") in body
+    assert [s["id"] for s in full.dispatcher.stop_to_start(full.queue.get(second))] == [first]
+    full.queue.mark_finished(first, exit_code=137, output_paths=[], error="cancelled by user")
+    assert why(full, second) is None
+    assert full.dispatcher.stop_to_start(full.queue.get(second)) == []
+
+
+@pytest.mark.parametrize("what", ["asked", "another port", "not a job", "being started"])
+async def test_the_next_model_needs_nobody(full, bell, what):
+    if what == "not a job":
+        full.db.register_endpoint(instance_id="i-1", port=8080, model_id="m", note="", created_by="a")
+    elif what == "being started":
+        queued(full, "vllm-serve", MODEL)
+    else:
+        running(full, "vllm-serve", MODEL)
+    if what == "asked":
+        queued(full, "llm-judge", target_instance_id="i-1")
+    second = queued(full, "llamacpp-serve", {**NEXT, "port": 8081 if what == "another port" else 8080})
+    assert await bell(second) == []
+    assert full.dispatcher.stop_to_start(full.queue.get(second)) == []
+
+
+async def test_the_next_model_when_every_machine_serves_one(full, bell):
+    machine(full, "i-2")
+    servers = {running(full, "vllm-serve", MODEL), running(full, "vllm-serve", MODEL, on="i-2")}
+    second = queued(full, "vllm-serve", NEXT)
+    assert len(await bell(second)) == 1
+    assert {s["id"] for s in full.dispatcher.stop_to_start(full.queue.get(second))} == servers
+
+
 @pytest.mark.parametrize("what", ["loading", "asked", "stop_server", "another machine"])
 async def test_the_bell_is_silent_while_it_goes_on_by_itself(full, bell, what):
     running(full, "vllm-serve", MODEL)

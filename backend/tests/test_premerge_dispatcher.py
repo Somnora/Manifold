@@ -589,7 +589,7 @@ def test_occupied_ports_counts_a_queued_task_bound_to_the_instance(
 
     taken = serving.occupied_ports(templates, db, "i-1")
     assert set(taken) == {8100}
-    assert bound in taken[8100] and "reserved by queued task" in taken[8100]
+    assert bound in taken[8100] and "reserved by queued job" in taken[8100]
     assert serving.occupied_ports(templates, db, "i-2") == {}
     # The dispatcher's own last check must not see the task it is running.
     assert serving.occupied_ports(templates, db, "i-1",
@@ -600,7 +600,7 @@ def test_occupied_ports_counts_a_queued_task_bound_to_the_instance(
         vllm, coerce_parameters(vllm, {"model_id": "x", "port": 8100}),
         templates, db, "i-1")
     assert len(problems) == 1
-    assert "is already reserved by queued task" in problems[0]
+    assert "is already reserved by queued job" in problems[0]
 
 
 def test_a_queued_launch_bound_task_holds_its_port_on_the_launched_box(
@@ -655,7 +655,7 @@ def test_a_targeted_task_on_a_port_a_queued_task_holds_is_refused(tmp_path):
         assert first.status_code == 202, first.text
         again = client.post("/tasks", json=body)
         assert again.status_code == 409, again.text
-        assert "reserved by queued task" in again.json()["detail"]
+        assert "reserved by queued job" in again.json()["detail"]
         assert first.json()["task"]["id"] in again.json()["detail"]
 
 

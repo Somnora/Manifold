@@ -27679,4 +27679,21 @@ of the demo now says how much GPU memory is free, as a full one does; before, no
 **Alternatives:** ticking the box of Phase 408 afterwards (the same effect a few seconds later, and a second state to explain); finding the server's id in the sentence on the page
 (the sentence is for reading, and a name for one job would become a rule for its wording); moving the server's card to the top (then the newest job is not where one looks for it).
 
-**Not changed:** a second server that waits for a port of the first says so without a button. What to do there is more often to give it another port.
+**Not changed:** a second server that waits for a port of the first says so without a button. (Changed in Phase 637.)
+
+## 2027-01-01 - Phase 637: the next model waits for a person too
+
+All three programs that serve a model start with port 8080. Whoever chose another model from the shelf while one was running got a second server for that port. It waited, and since the
+first server never ends by itself, it waited without an end: its card said "a10-1 runs job … (vllm-serve) on port 8080" and nothing more, and the bell was silent. With the machine
+named, the job was refused with "pick another `port`". That is the wrong way for most: vLLM has all the memory of its GPUs, so the second server downloads its model and ends for want of memory.
+
+**Decided**
+- A server that waits for the port of a running one is a job that waits for a person, like one that needs its GPU memory (Phases 409 and 636): its reason ends with "This one starts when
+  that is stopped", the bell rings once, and its card has the button. Not while another job asks the first server.
+- It does not matter here whether the first server is still loading. It has the port from its start.
+- The refusal for a named machine says "Stop that first", and that another port helps only when both fit. It names the machine by its name and the job as one, so the page shows its title.
+
+**Alternatives:** stopping the first server by itself when somebody queues the next one: an agent or a colleague may be using it. Another port by itself: see above. Queueing the job for a
+named machine as well, instead of refusing it: an agent that reads the refusal can act at once, one that reads "queued" goes and waits.
+
+**Not changed:** two servers on two ports of one machine are still sent (Phase 406), also when the second has no room. Whether it has depends on a share that only its person knows.

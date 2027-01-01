@@ -298,6 +298,9 @@ embedding model cannot chat: wait for `ready: true` and ask it at
    with enable_lora, `load_lora_adapter(instance_id, lora_name,
    lora_path)` (path inside /data/outputs/ or /data/models/) makes it a
    model name of its own, and requests naming it run on the adapter.
+   Another model on the same machine: `cancel_job` the server that runs
+   there first. Two vLLM servers fit on one machine only when each has a
+   share (`--gpu-memory-utilization`) and a port of its own.
 5. If no template can express your serve command, start the server by
    hand (loopback only) and `register_endpoint(instance_id, port,
    model_id)`. It becomes a first-class citizen: proxied, listed, and its

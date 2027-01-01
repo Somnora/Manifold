@@ -441,7 +441,7 @@ def occupied_ports(templates: dict[str, JobTemplate], db,
             continue
         for host in _task_ports(task, templates, db):
             taken.setdefault(
-                host, f"in use by task {task['id']} ({task['template']})")
+                host, f"in use by job {task['id']} ({task['template']})")
     for row in db.list_registered_endpoints(instance_id):
         taken.setdefault(
             int(row["port"]),
@@ -452,7 +452,7 @@ def occupied_ports(templates: dict[str, JobTemplate], db,
                 continue
             for host in _task_ports(task, templates, db):
                 taken.setdefault(
-                    host, f"reserved by queued task {task['id']} "
+                    host, f"reserved by queued job {task['id']} "
                           f"({task['template']}), which binds it when it "
                           f"starts")
     return taken
@@ -473,6 +473,8 @@ def port_collisions(template: JobTemplate, parameters: dict,
     for host, _ in resolve_ports(template, parameters):
         if host in taken:
             problems.append(
-                f"port {host} on {instance_id} is already {taken[host]}; "
-                f"pick another `port`")
+                f"port {host} on {db.machine_name(instance_id)} is already "
+                f"{taken[host]}. Stop that first. Another `port` only helps when both "
+                f"fit on the GPUs there, and a vLLM server without a share of its own "
+                f"takes all of their memory")
     return problems

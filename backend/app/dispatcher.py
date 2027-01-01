@@ -3309,9 +3309,14 @@ class Dispatcher:
                     f"there, and this job needs {needed:g} GB. It starts when that server is "
                     f"stopped")
 
+        # The running server that holds a port of an instance.
+        holds: dict[tuple[str, str], dict] = {}
         for task in self.db.running_tasks():
             if task.get("instance_id"):
                 on_the_gpus(task, task["instance_id"])
+                if self._is_server(task):
+                    holds.update(((task["instance_id"], slot), task)
+                                 for slot in self._server_slots(task))
         picks: list[tuple[dict, str, ManagedConnection]] = []
 
         def held(iid: str, task: dict, server: bool) -> str | None:
@@ -3333,7 +3338,14 @@ class Dispatcher:
             for slot in sorted(self._server_slots(task) & slots.keys()):
                 what = ("" if slot == "portless" else
                         f" on port {slot.removeprefix('port:')}")
-                return f"{named(iid)} runs {slots[slot]}{what}"
+                said = f"{named(iid)} runs {slots[slot]}{what}"
+                first = holds.get((iid, slot))
+                if first is None:       # it is being started, or not a job of ours
+                    return said
+                # It never ends by itself (Phase 637).
+                if not self._who_else_asks(first, task, iid, queued):
+                    needs_you.setdefault(task["id"], []).append(first)
+                return f"{said}. This one starts when that is stopped"
             return no_room(iid, task)
 
         def hold(task: dict, iid: str, server: bool) -> None:

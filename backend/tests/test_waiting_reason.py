@@ -95,7 +95,8 @@ def test_a_port_that_is_taken_is_named(rig):
     model = {"model_id": "Qwen/Qwen3-8B"}
     rig.queue.mark_running(first := queued(rig, "vllm-serve", parameters=model), "i-1")
     second = queued(rig, "vllm-serve", parameters=model, target_instance_id="i-1")
-    assert why(rig, second) == f"gpu_1x_a10 runs job {first} (vllm-serve) on port 8080"
+    assert why(rig, second) == (f"gpu_1x_a10 runs job {first} (vllm-serve) on port 8080. "
+                                f"This one starts when that is stopped")
 
 
 def test_a_job_after_another_one(rig):

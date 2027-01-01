@@ -619,6 +619,8 @@ async function inTheWay() {
     stop_to_start: [{ id: "t-server", template: "vllm-serve", machine: "a10-1" }] };
   let now = [job("t-waits", "image-generate", waits),
              job("t-alone", "lora-merge", { waiting_reason: "no machine is ready: a10-2 is still being set up" }), server];
+  await page.route((url) => url.pathname === "/tasks", (route) => route.request().method() !== "POST" ? route.fallback()
+    : route.fulfill({ status: 409, json: { detail: "port 8080 on a10-1 is already in use by job t-server (vllm-serve). Stop that first." } }));
   await page.route((url) => url.pathname === "/tasks", (route) =>
     route.request().method() === "GET" ? route.fulfill({ json: { tasks: now } }) : route.fallback());
   let stopped = "";
@@ -634,6 +636,10 @@ async function inTheWay() {
   await stop.click();
   ok(await until(() => stopped === "/tasks/t-server/cancel"), "it stops the server that is in the way");
   ok(await until(async () => await stop.count() === 0), "and is gone when the job has started");
+  await page.getByLabel("Template", { exact: true }).selectOption("gpu-smoke");
+  await page.getByRole("button", { name: "Queue job" }).click();
+  ok(await says(page, "port 8080 on a10-1 is already in use by “Run a model on a GPU (vLLM)” (t-server). Stop that first."),
+     "a refusal names the job in the way by its title");
   await page.close();
 }
 

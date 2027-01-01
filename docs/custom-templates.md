@@ -212,8 +212,10 @@ volumes:
 - **role**: a server runs beside batch jobs and is judged by the idle
   sweep on use, not pinned. Declare it for a server that publishes no port
   (a Ray head), which `ports:` alone cannot reveal.
-- **Ports**: two servers can share one instance when their ports differ.
-  A job asking for a port that box already serves is refused at submission.
+- **Ports**: two servers can share one instance when their ports differ and
+  the GPUs have room for both. A job that names a box and a port it already
+  serves is refused at submission; one that names no box waits until that
+  server is stopped.
 - **secret_env**: only names on an allowlist: `HF_TOKEN`, whose value
   comes from the backend `.env`, and `RAY_AUTH_TOKEN`, which the backend
   makes fresh for each cluster group run and never reads from `.env`.

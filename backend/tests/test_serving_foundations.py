@@ -1066,7 +1066,8 @@ def test_occupied_ports_and_collisions_name_the_holder(tmp_path, db,
     probs = serving.port_collisions(
         vllm, coerce_parameters(vllm, {"model_id": "x", "port": 8100}),
         templates, db, "i-1")
-    assert probs and tid in probs[0]
+    assert probs[0].startswith(f"port 8100 on {db.machine_name('i-1')} is already in use by job {tid} "
+                               f"(vllm-serve). Stop that first. Another `port` only helps when")
     assert serving.port_collisions(
         vllm, coerce_parameters(vllm, {"model_id": "x", "port": 8200}),
         templates, db, "i-1") == []
