@@ -61,6 +61,7 @@ import {
   NOT_LATER,
   whereItRan,
   wroteTo,
+  inStorage,
 } from "@/lib/jobGoals";
 import { modelName } from "@/lib/modelName";
 
@@ -1665,14 +1666,24 @@ function TaskCard({
             title={task.output_paths.join("\n")}
           >
             Its files are on{" "}
-            <Link href="/storage" className="text-teal-700 hover:underline">
-              {filesystem}
-            </Link>
-            {folders.length > 0 && (
-              <>
-                , in <span className="font-mono text-zinc-600">{folders.join(", ")}</span>
-              </>
+            {folders.length === 0 && (
+              <Link href={inStorage(filesystem)} className="text-teal-700 hover:underline">
+                {filesystem}
+              </Link>
             )}
+            {folders.length > 0 && `${filesystem}, in `}
+            {folders.map((folder, i) => (
+              <span key={folder}>
+                {i > 0 && ", "}
+                <Link
+                  href={inStorage(filesystem, folder)}
+                  title="Show it on the Storage page"
+                  className="font-mono text-teal-700 hover:underline"
+                >
+                  {folder}
+                </Link>
+              </span>
+            ))}
             .
           </p>
         ))}

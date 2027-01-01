@@ -142,6 +142,15 @@ try {
   await row("talks/").waitFor({ state: "detached" });
   ok(await row("llama-3-8b/").count() === 1, "then that one is gone, and the others are there");
 
+  // What a link asks for (Phase 649), and a link to what is not here.
+  await page.goto(`${BASE}/storage?filesystem=manifold-data&folder=models%2Fllama-3-8b%2F`, { waitUntil: "domcontentloaded" });
+  await row("model.safetensors").waitFor();
+  ok(/models\s*\/\s*llama-3-8b$/.test((await where.innerText()).trim()), "a link opens a folder", await where.innerText());
+  await page.goto(`${BASE}/storage?filesystem=seeds&folder=outputs%2F`, { waitUntil: "domcontentloaded" });
+  await page.getByText("Lambda has no filesystem named seeds.").waitFor();
+  await row("models/").waitFor();
+  ok((await where.innerText()).trim() === "manifold-data", "and says when its filesystem is not here", await where.innerText());
+
   // Several files into the filesystem itself.
   await into.fill("");
   await files.setInputFiles([put("a.txt", "a"), put("b.txt", "b")]);

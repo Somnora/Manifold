@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { ShowFolder } from "@/components/ShowFolder";
 import type { RescueReport } from "@/lib/api";
+import { inStorage, wroteTo } from "@/lib/jobGoals";
 
 export type Ended = {
   id: string;
@@ -39,6 +41,23 @@ export function JustEnded({
   ));
 }
 
+// "/lambda/nfs/data/ephemeral-backup/2027-01-01-ab12/", where it can be looked at.
+function SavedTo({ path }: { path: string }) {
+  const [at] = wroteTo([path]);
+  const shown = <span className="break-all font-mono text-xs">{path}</span>;
+  return at ? (
+    <Link
+      href={inStorage(at.filesystem, at.folders[0])}
+      title="Show them on the Storage page"
+      className="text-teal-700 hover:underline"
+    >
+      {shown}
+    </Link>
+  ) : (
+    shown
+  );
+}
+
 function whereTheFilesAre(rescue: RescueReport | null) {
   if (!rescue) return "Nothing was saved from its disk.";
   if (rescue.files_found === null)
@@ -57,13 +76,11 @@ function whereTheFilesAre(rescue: RescueReport | null) {
       {places.map((place, i) => (
         <span key={place}>
           {i > 0 && " and "}
-          <span className="font-mono text-xs">{place}</span>
           {place === rescue.synced_to ? (
-            ", which a machine with that filesystem shows under Browse"
+            <SavedTo path={place} />
           ) : (
             <>
-              {" "}
-              on this computer{" "}
+              <span className="font-mono text-xs">{place}</span> on this computer{" "}
               <ShowFolder path={place} className="text-xs underline" />
             </>
           )}

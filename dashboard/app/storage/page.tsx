@@ -14,12 +14,13 @@ import { ONCE, usePolling } from "@/lib/usePolling";
 import { useGoogle, useLambda } from "@/lib/useClouds";
 import { Folder } from "lucide-react";
 import { ask } from "@/components/Ask";
+import { Asked } from "@/components/Asked";
 import { NeedsCloud } from "@/components/LambdaOnlyNote";
 import { PageTitle } from "@/components/PageTitle";
 import { WithoutStorageKeys } from "@/components/StorageKeys";
 import { StorageUpload } from "@/components/StorageUpload";
 import { VolumesPanel } from "@/components/VolumesPanel";
-import { useWhere } from "@/lib/gpuWords";
+import { useGpuWords, useWhere } from "@/lib/gpuWords";
 
 export default function StoragePage() {
   const lambda = useLambda();
@@ -49,8 +50,12 @@ export default function StoragePage() {
 // backend's S3 adapter endpoints. Works with no instance running: that is the point.
 function Filesystems() {
   const where = useWhere();
+  const gpu = useGpuWords();
   const [filesystems, setFilesystems] = useState<Filesystem[]>([]);
-  const [selected, setSelected] = useState("");
+  // What somebody chose, or a link to this page named.
+  const [picked, setSelected] = useState("");
+  const isHere = filesystems.some((f) => f.name === picked);
+  const selected = isHere ? picked : (filesystems[0]?.name ?? "");
   // Create a filebase without leaving for the Lambda console: pick a
   // region (e.g. where a GPU has capacity but no storage exists yet),
   // name it, done. Creation is free; storage bills by GB-month used.
@@ -66,7 +71,9 @@ function Filesystems() {
   const [creating, setCreating] = useState(false);
   const [createNote, setCreateNote] = useState("");
   // The open folder: "" or a name with a / at its end.
-  const [folder, setFolder] = useState("");
+  const [opened, setFolder] = useState("");
+  // A folder of a filesystem that is not here is none of the one shown instead.
+  const folder = isHere || !picked ? opened : "";
   // What is looked for in it. It is asked for once the typing has stopped.
   const [typed, setTyped] = useState("");
   const [text, setText] = useState("");
@@ -130,7 +137,6 @@ function Filesystems() {
         setFilesystems(fs);
         setFsLoaded("ok");
         setError("");
-        if (fs.length > 0) setSelected((v) => v || fs[0].name);
       })
       .catch((e) => {
         setFsLoaded("error");
@@ -228,11 +234,12 @@ function Filesystems() {
     }
   }
 
-  async function deleteFolder(name: string, count: number, size: number) {
+  async function deleteFolder(name: string, count: number, size: number, machine = "") {
     const all = `${count.toLocaleString()} ${count === 1 ? "file" : "files"}`;
     const yes = await ask({
       title: `Delete ${name} and all that is in it?`,
       text:
+        (machine && `It was saved from ${gpu(machine)}. `) +
         (count ? `${all}, ${formatBytes(size)}. They cannot be brought back.` : "It has no files in it.") +
         (fs?.is_in_use && count
           ? ` A running machine has ${selected}, and a job there may need them.`
@@ -277,6 +284,21 @@ function Filesystems() {
 
   return (
     <div className="space-y-4">
+      <Asked
+        answers={{
+          filesystem: (name) => {
+            setSelected(name);
+            open("");
+          },
+          folder: (name) => open(`${name.replace(/\/+$/, "")}/`),
+        }}
+      />
+      {fsLoaded === "ok" && picked && !isHere && (
+        <p className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Lambda has no filesystem named {picked}. If it is a data volume at Google Cloud, only a
+          running machine that has it can show its files.
+        </p>
+      )}
       {!(fsLoaded === "ok" && filesystems.length === 0) && (
         <div className="flex flex-wrap items-end gap-3">
           <label className="block min-w-0 max-w-full text-xs font-medium text-zinc-600">
@@ -443,6 +465,11 @@ function Filesystems() {
                       <Folder aria-hidden className="h-3.5 w-3.5 shrink-0" />
                       {f.name}/
                     </button>
+                    {f.machine && (
+                      <span className="ml-2 break-words text-xs text-zinc-500">
+                        from {gpu(f.machine)}
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-2 text-zinc-600">
                     {f.files === null || f.size_bytes === null ? (
@@ -472,7 +499,7 @@ function Filesystems() {
                           </button>
                         )}
                         <button
-                          onClick={() => deleteFolder(name, f.files ?? 0, f.size_bytes ?? 0)}
+                          onClick={() => deleteFolder(name, f.files ?? 0, f.size_bytes ?? 0, f.machine)}
                           disabled={removing !== ""}
                           title={`Delete ${name} and all that is in it`}
                           className="rounded border border-red-200 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50 disabled:opacity-40"

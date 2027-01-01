@@ -700,6 +700,7 @@ export type StoredFolder = {
     files: number | null;
     size_bytes: number | null;
     last_modified: string | null;
+    machine?: string; // in ephemeral-backup/: whose files these were
   }[];
   files: StoredFile[];
   only_first?: number; // there are more than these

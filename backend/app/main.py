@@ -1382,8 +1382,10 @@ def create_app(
         db_file = Path(settings.db_path)
         settings = replace(settings, tasks=replace(
             settings.tasks, results_dir=str(db_file.with_name(f"{db_file.stem}-results"))))
+        on_filesystem = None
         if storage_factory is None:
             shared = MockStorage()
+            on_filesystem = lambda path, data: shared.put(path.split("/", 4)[4], data)  # noqa: E731
             if mock_seed_days > 0:      # what the invented jobs wrote
                 from .mock_seed import add_files
                 add_files(shared, utcnow())
@@ -1391,6 +1393,8 @@ def create_app(
         if connect_fn is None:
             async def _mock_dial():
                 conn = MockSSHConnection()
+                if on_filesystem:
+                    conn.on_filesystem = on_filesystem
                 # Seed the demo's unpersisted files into the mock SFTP store so
                 # a mock-mode rescue really transfers something and the report
                 # is honest. Content is a placeholder; the SIZES the policy
@@ -10074,6 +10078,10 @@ def create_app(
         storage = await _storage_for(filesystem)
         with _storage_errors():
             seen = await run_in_threadpool(storage_folders.look_in, storage, folder, text)
+        if folder == f"{BACKUP_DIR}/":
+            for saved in seen["folders"]:
+                if machine := storage_folders.saved_from(db, saved["name"]):
+                    saved["machine"] = machine
         return {"filesystem": filesystem, **seen}
 
     @app.get("/storage/folder/archive")

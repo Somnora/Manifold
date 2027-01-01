@@ -27869,3 +27869,20 @@ An adapter or a model is a folder of several files, and on the Storage page each
 the folders in the folder are lost.
 
 **Measured:** against a stand-in for S3 that the real boto3 talks to, with long names, an empty file and a line that breaks. Not with Lambda's real storage.
+
+## 2027-01-01 - Phase 649: what is somewhere is a link to there
+
+A finished job said "Its files are on manifold-data, in outputs", and the link led to the Storage page as it opens by itself: the first filesystem, from the top. A machine that had ended said "the files of
+its scratch disk are in /lambda/nfs/...", a path to read and remember, "which a machine with that filesystem shows under Browse". And in `ephemeral-backup/` each folder is called after a day and a launch id,
+so nobody knew whose files they were about to delete.
+
+**Decided**
+- `/storage?filesystem=<name>&folder=<folder>/` opens a folder. The folders on a job's card and the path of what was saved lead there. The address is cleaned afterwards, like every link that asks a page for
+  something (`components/Asked.tsx`), so the same link works twice.
+- A filesystem that Lambda does not have is said and not replaced in silence: a job's files can be on a data volume at Google, which only a machine can read.
+- In `ephemeral-backup/` a folder says which machine or workspace it was saved from, and the question before it is deleted says so too. The backend adds the name when it lists that folder, the folder itself
+  keeps its name: a machine can get another name, and a folder that Manifold does not know stays without one.
+- In the demo the files that a machine saves are on its made-up filesystem now. The link led to an empty folder, and that looks like lost files.
+
+**Alternatives:** a link right to what a job wrote, `outputs/my-lora/`: known for the bundled jobs of the training chain and for no other; the folder above shows it with its size and date. The machine's name in
+the folder's name: two machines can have the same.

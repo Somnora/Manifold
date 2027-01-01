@@ -17,6 +17,7 @@ from threading import Event
 
 from fastapi.concurrency import run_in_threadpool
 
+from .data_safety import launch_of_backup
 from .storage import LIST_LIMIT, StorageClient, StorageError, StoredFile
 from .storage_transfer import Download
 
@@ -75,6 +76,15 @@ def look_in(storage: StorageClient, folder: str, text: str = "") -> dict:
     return {"folder": folder, "folders": [asdict(f) for f in folders[:LIST_LIMIT]],
             "files": [asdict(f) for f in files[:LIST_LIMIT]],
             **({"only_first": LIST_LIMIT} if cut else {})}
+
+
+def saved_from(db, name: str) -> str | None:
+    """Whose files a folder in ephemeral-backup/ has: the name of the machine, or of
+    the workspace. None when Manifold does not know it."""
+    launch = db.get_launch(launch_of_backup(name))
+    if launch and launch["lambda_instance_id"]:
+        return db.machine_name(launch["lambda_instance_id"])
+    return (db.get_cluster(name) or {}).get("name")
 
 
 class NotAsOne(Exception):

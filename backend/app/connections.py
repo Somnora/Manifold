@@ -38,6 +38,7 @@ import httpx
 
 from .config import SSHSettings
 from .data_safety import (
+    copied_by,
     HOME_FILES_NAMED,
     HOME_PATTERNS,
     look_in_home_command,
@@ -1353,6 +1354,9 @@ class MockSSHConnection:
         # What the home folder holds: "~/results/a.pt" -> its size.
         self.home_files: dict[str, int] = {}
         self.sftp_modes: dict[str, int] = {}
+        # Is told what was written to a filesystem, so that the demo's Storage
+        # page has it too: (path on the machine, its bytes).
+        self.on_filesystem: Callable[[str, bytes], None] = lambda path, data: None
 
     async def start_sftp_client(self) -> MockSFTP:
         return MockSFTP(self.sftp_files, self.sftp_modes)
@@ -1482,6 +1486,7 @@ class MockSSHConnection:
             wrote = asked["places"][0] + "/result-of-the-demo.txt"
             text = b"This is the demo: no job really ran, so this is no real result.\n"
             self.sftp_files[wrote] = text
+            self.on_filesystem(wrote, text)
 
             class _Wrote:
                 exit_status = 0
@@ -1491,6 +1496,12 @@ class MockSSHConnection:
                 stderr = ""
 
             return _Wrote()
+
+        if copied := copied_by(command):
+            root, there = (place.rstrip("/") + "/" for place in copied)
+            for path, data in self.sftp_files.items():
+                if path.startswith(root):
+                    self.on_filesystem(there + path.removeprefix(root), data)
 
         if "find \"$real\"" in command:
             # folder_download.look_line: everything here can be read.

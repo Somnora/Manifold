@@ -263,6 +263,14 @@ def copy_command(there: str, *, everything: bool = True, leave: Collection[str] 
         "leave_out": [] if everything else ["node_modules", "site-packages", "/cache"]})])
 
 
+def copied_by(command: str) -> tuple[str, str] | None:
+    """From where to where the copy_command in this one copies, for the demo's
+    machine, which has no Python."""
+    _, _, after = command.partition(shlex.quote(_COPY))
+    root, there, *_ = shlex.split(after) or ("", "")
+    return (root, there) if there else None
+
+
 def look_in_home_command() -> str:
     """What a person would miss from the login user's home folder."""
     return shlex.join(["python3", "-c", _LOOK, "~", str(HOME_FILES_NAMED),
@@ -587,6 +595,11 @@ def backup_destination(filesystem: str, launch: dict | None = None, *,
             f"cannot build a per-node backup path from cluster "
             f"{cluster_id!r} and rank {node_rank!r}")
     return f"{base}{cluster_id}/n{node_rank}/"
+
+
+def launch_of_backup(folder: str) -> str:
+    """The launch of the single instance that has this folder in BACKUP_DIR."""
+    return re.sub(r"^(\d{4}-\d\d-\d\d|undated)-", "", folder)
 
 
 def measure_copies_command(filesystem: str) -> str:

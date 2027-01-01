@@ -580,6 +580,8 @@ const install = async (status) => {
   await left.waitFor({ timeout: 60000 }).catch(() => {});
   const where = await left.count() ? await left.innerText() : "nothing";
   ok(/, in outputs\.$/.test(where), `and where its files are, without the folder for downloads (${where})`);
+  const shown = await left.getByRole("link").getAttribute("href", { timeout: 1000 }).catch(() => "");
+  ok(/^\/storage\/?\?filesystem=[^&]+&folder=outputs%2F$/.test(shown), `a click opens that folder on the Storage page (${shown})`);
 
   // What comes after a job: its card fills in the form of the next one. Three more that
   // have succeeded are made up, on a second filesystem in another region.

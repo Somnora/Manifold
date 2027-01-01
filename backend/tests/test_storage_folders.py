@@ -3,11 +3,16 @@
 import io
 import tarfile
 import threading
+import time
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import storage_folders
+from app.data_safety import backup_destination
+from app.main import create_app
 from app.storage import LIST_LIMIT, MockStorage, StorageError
+from tests.conftest import make_settings, wait_for_launch_status
 from tests.s3_box import S3Box
 
 FILES = {
@@ -236,3 +241,45 @@ def test_the_download_over_http(client, mock_storage):
     # Of what the demo invented nothing can be had, and it says so before it begins.
     invented = client.get("/storage/folder/archive", params={**where, "folder": "models/", "check": "true"})
     assert invented.status_code == 502 and "This is the demo" in invented.json()["detail"]
+
+
+# -- whose files were saved (Phase 649) ---------------------------------------
+
+
+def test_the_saved_files_say_whose_they_are(client, mock_storage):
+    db = client.app.state.orchestrator.db
+    launch = db.create_launch(requested_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+                              connection_mode="direct-ssh", hourly_rate_cents=129)
+    db.update_launch(launch, lambda_instance_id="i-gone", status="terminated")
+    db.set_instance_name("i-gone", "trainer")
+    folder = backup_destination("manifold-data", db.get_launch(launch)).split("/")[-2]
+    for name in (folder, "2020-01-01-somebody-elses"):
+        mock_storage.put(f"ephemeral-backup/{name}/model.pt", b"w")
+    seen = client.get("/storage/folder", params={"filesystem": "manifold-data", "folder": "ephemeral-backup/"})
+    assert {f["name"]: f.get("machine") for f in seen.json()["folders"]} == {
+        folder: "trainer", "2020-01-01-somebody-elses": None}
+
+
+def test_and_those_of_a_workspace():
+    class Db:
+        get_launch = staticmethod(lambda launch_id: None)
+        get_cluster = staticmethod(lambda cluster_id: {"name": "pair"} if cluster_id == "c1" else None)
+    assert (storage_folders.saved_from(Db, "c1"), storage_folders.saved_from(Db, "c2")) == ("pair", None)
+
+
+def test_in_the_demo_what_was_saved_is_there(tmp_path):
+    """Its page says "the files are in ...", and the link led to an empty folder."""
+    app = create_app(make_settings(tmp_path), mock=True, env_path=tmp_path / ".env")
+    with TestClient(app) as client:
+        launch = client.post("/instances", json={
+            "instance_type": "gpu_1x_a10", "region": "us-east-1", "filesystem": "manifold-data",
+            "ssh_key_name": "mock-key", "provider": "lambda", "purpose": "x"}).json()["launch"]["id"]
+        row = wait_for_launch_status(client, launch, "active")
+        iid = row["lambda_instance_id"]
+        until = time.monotonic() + 5
+        while client.post(f"/instances/{iid}/sync").status_code != 200:     # not connected yet
+            assert time.monotonic() < until
+            time.sleep(0.05)
+        where = {"filesystem": "manifold-data", "folder": "ephemeral-backup/"}
+        [saved] = client.get("/storage/folder", params=where).json()["folders"]
+        assert saved["files"] > 0 and saved["machine"]

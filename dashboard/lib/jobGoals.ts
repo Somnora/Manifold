@@ -168,6 +168,12 @@ export function wroteTo(paths: string[]): { filesystem: string; folders: string[
   return [...found].map(([filesystem, folders]) => ({ filesystem, folders }));
 }
 
+/** The Storage page with that folder open (Phase 649). */
+export function inStorage(filesystem: string, folder = ""): string {
+  const open = folder && `${folder.replace(/\/+$/, "")}/`;
+  return `/storage?${new URLSearchParams({ filesystem, ...(open && { folder: open }) })}`;
+}
+
 /** A field in words: `cache_type` becomes "Cache type". */
 export function fieldTitle(name: string): string {
   if (FIELDS[name]) return FIELDS[name];

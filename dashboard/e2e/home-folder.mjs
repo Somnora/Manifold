@@ -104,10 +104,23 @@ ok(asked.length === 3 && asked.every((p) => p.get("force") === "false"),
    "a yes ends it, and its scratch disk is still saved first");
 const where = page.getByTestId("just-ended");
 await where.waitFor({ timeout: 10000 }).catch(() => {});
-ok(/has ended\. The files of its scratch disk are in \/lambda\/nfs\/manifold-data\/ephemeral-backup\/\S+, which/
+ok(/has ended\. The files of its scratch disk are in \/lambda\/nfs\/manifold-data\/ephemeral-backup\/\S+\./
   .test((await where.allInnerTexts()).join()), "and the page says where they are");
+const there = await where.getByRole("link").getAttribute("href");
 await page.getByRole("button", { name: "Dismiss" }).click();
 ok((await where.count()) === 0, "until somebody has read it");
+
+// The link there shows them, without a machine (Phase 649).
+await page.goto(`${BASE}${there}`, { waitUntil: "domcontentloaded" });
+const saved = page.getByRole("navigation", { name: "Folder" });
+await until("their folder", async () => /ephemeral-backup\s*\/\s*\d{4}-\d\d-\d\d-/.test(await saved.innerText().catch(() => "")));
+await until("what is in it", async () => (await page.getByRole("button", { name: "Delete", exact: true }).count()) > 0);
+ok(!new URL(page.url()).search, "its link leads to them, without a machine");
+await saved.getByRole("button", { name: "ephemeral-backup" }).click();
+ok(await page.locator("tr", { hasText: /\d{4}-\d\d-\d\d-.+\/ *from / }).first().waitFor().then(() => true, () => false),
+   "where each folder says whose files it has");
+await shot("saved");
+await page.goto(BASE, { waitUntil: "domcontentloaded" });
 
 // 2. A GPU workspace.
 asked.length = 0;
