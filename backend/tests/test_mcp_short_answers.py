@@ -315,15 +315,25 @@ async def test_a_followed_job_ends_with_its_newest_hundred_lines(backend_says):
 
 
 async def test_a_long_folder_is_listed_in_part_and_counted(backend_says):
-    files = [{"key": f"set/{n}.png", "size_bytes": n} for n in range(3_000)]
-    backend_says({"/instances": {"instances": []},
-                  "/storage/files": {"filesystem": "data", "files": files}})
+    at = "2027-01-01T00:00:00+00:00"
+    files = [{"key": f"set/{n}.png", "size_bytes": n, "last_modified": at} for n in range(3_000)]
+    folders = [{"name": "more", "files": 9, "size_bytes": 90, "last_modified": at}]
+
+    def storage(files, **more):
+        backend_says({"/instances": {"instances": []}, "/storage/folder": {
+            "filesystem": "data", "folder": "set/", "folders": folders, "files": files, **more}})
+
+    storage(files)
     got = await mcp_server.list_persistent_files("set", filesystem="data")
-    assert got["files"] == files[:200] and got["left_out"] == 2_800
-    backend_says({"/instances": {"instances": []},
-                  "/storage/files": {"filesystem": "data", "files": files[:200]}})
+    assert got["entries"][:2] == [
+        {"name": "more", "is_dir": True, "files": 9, "size_bytes": 90, "modified": at},
+        {"name": "0.png", "is_dir": False, "size_bytes": 0, "modified": at}]
+    assert (len(got["entries"]), got["left_out"]) == (200, 2_801)
+    storage(files, only_first=5_000)
+    assert (await mcp_server.list_persistent_files("set", filesystem="data"))["left_out"] == "more than 2801"
+    storage(files[:199])
     got = await mcp_server.list_persistent_files("set", filesystem="data")
-    assert got["files"] == files[:200] and "left_out" not in got
+    assert len(got["entries"]) == 200 and "left_out" not in got
 
 
 async def test_filesystems_that_cannot_be_read_are_not_none(monkeypatch):

@@ -261,6 +261,22 @@ async def test_mcp_list_persistent_files_browses_over_ssh_without_s3(
     assert [e["name"] for e in sub["entries"]] == ["transcripts"]
 
 
+async def test_without_a_machine_it_is_one_level_as_well(mcp_wired_client, mock_storage):
+    """Phase 650: the 200 files that an agent was shown were the first of the
+    model cache, and that there are models and outputs it could not know."""
+    for n in range(300):
+        mock_storage.put(f"cache/huggingface/{n:03}.bin", b"x")
+    top = await mcp_server.list_persistent_files(filesystem="manifold-data")
+    assert all(e["is_dir"] for e in top["entries"]) and "left_out" not in top
+    sizes = {e["name"]: (e["files"], e["size_bytes"]) for e in top["entries"]}
+    assert sizes["cache"] == (300, 300) and {"models", "outputs", "datasets"} < set(sizes)
+    for prefix in ("outputs/whisper", "/outputs/whisper/"):
+        sub = await mcp_server.list_persistent_files(prefix, filesystem="manifold-data")
+        assert [(e["name"], e["is_dir"]) for e in sub["entries"]] == [("day1.srt", False)]
+    none = await mcp_server.list_persistent_files("out", filesystem="manifold-data")
+    assert none["entries"] == [] and "no such folder" in none["hint"]
+
+
 async def test_call_degrades_on_non_json_error_body():
     """A 500 that escapes a route is a Starlette plain-text page; _call must
     surface it as a clean error instead of crashing on the JSON decode."""

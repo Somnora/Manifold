@@ -70,7 +70,7 @@ def test_a_folder_is_listed_folders_first(disks):
     said = disks.ask("list", "/data")["answer"]
     assert [(e["name"], e["is_dir"]) for e in said["entries"]] == [
         ("raw", True), ("apple.txt", False), ("link", False), ("Zebra.txt", False)]
-    assert said["entries"][3]["size_bytes"] == 42 and said["entries"][0]["size_bytes"] == 0
+    assert said["entries"][3]["size_bytes"] == 42 and said["entries"][0]["size_bytes"] is None
     assert said["entries"][3]["modified"].endswith("+00:00")
 
 

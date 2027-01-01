@@ -7,7 +7,7 @@ import { UploadList } from "@/components/UploadList";
 import { formatBytes, formatDate } from "@/lib/format";
 import { uploadFile } from "@/lib/uploads";
 
-type Entry = { name: string; is_dir: boolean; size_bytes: number; modified: string };
+type Entry = { name: string; is_dir: boolean; size_bytes: number | null; modified: string };
 type UsageChild = { name: string; is_dir: boolean; total_bytes: number; file_count: number };
 
 // Full file browser for the instance, read over the managed
@@ -374,7 +374,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
                           }`
                         : entry.is_dir
                           ? ""
-                          : formatBytes(entry.size_bytes)}
+                          : formatBytes(entry.size_bytes ?? 0)}
                     </td>
                     <td className="whitespace-nowrap px-3 py-1.5 text-right text-zinc-400">
                       {formatDate(entry.modified)}

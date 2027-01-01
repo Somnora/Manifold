@@ -290,7 +290,8 @@ def within(disks, path):
 
 
 def list_folder(roots, root_name, path):
-    """One level, folders first. How large a folder is, is for `usage`."""
+    """One level, folders first. How large a folder is, is for `usage`: it has no
+    size here. A 0 told an agent that there is nothing in it (Phase 650)."""
     place = inside(roots, root_name, path)
     if not place.exists():
         raise Refused(f"{root_name}:{path or '/'} not found")
@@ -304,7 +305,7 @@ def list_folder(roots, root_name, path):
             continue
         folder = entry.is_dir(follow_symlinks=False)
         entries.append({"name": readable(entry.name), "is_dir": folder,
-                        "size_bytes": 0 if folder else info.st_size,
+                        "size_bytes": None if folder else info.st_size,
                         "modified": when(info.st_mtime)})
     entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
     return {"root": root_name, "path": path, "entries": entries}

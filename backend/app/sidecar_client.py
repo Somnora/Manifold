@@ -304,7 +304,7 @@ class MockSidecarClient(SidecarClient):
             raise SidecarRefused(f"{root_name}:{path} is a file, not a directory")
         entries = [
             {"name": name, "is_dir": isinstance(child, dict),
-             "size_bytes": 0 if isinstance(child, dict) else child,
+             "size_bytes": None if isinstance(child, dict) else child,
              "modified": _hours_ago(3)}
             for name, child in node.items()
         ]

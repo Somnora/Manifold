@@ -2158,6 +2158,22 @@ async def _connected_instance_for_fs(filesystem: str | None) -> tuple | None:
     return None
 
 
+def _one_level(stored: dict) -> dict:
+    """What GET /storage/folder says, in the form in which an instance lists a folder."""
+    entries = []
+    for f in stored["folders"]:
+        entry = {"name": f["name"], "is_dir": True, "files": f["files"],
+                 "size_bytes": f["size_bytes"], "modified": f["last_modified"]}
+        if "machine" in f:          # in ephemeral-backup/
+            entry["saved_from"] = f["machine"]
+        entries.append(entry)
+    for f in stored["files"]:
+        entries.append({"name": f["key"].rpartition("/")[2], "is_dir": False,
+                        "size_bytes": f["size_bytes"], "modified": f["last_modified"]})
+    cut = {"only_first": stored["only_first"]} if "only_first" in stored else {}
+    return {"path": stored["folder"].rstrip("/"), "entries": entries, **cut}
+
+
 def _listing_in_short(answer: dict, key: str) -> dict:
     """A directory listing with at most 200 entries, and how many more there
     are: a folder of training images has thousands."""
@@ -2175,14 +2191,13 @@ def _listing_in_short(answer: dict, key: str) -> dict:
 async def list_persistent_files(
     prefix: str = "", filesystem: str | None = None, note: str = ""
 ) -> dict:
-    """Browse one directory level of a persistent filesystem.
+    """Browse one directory level of a persistent filesystem: `prefix` is the
+    folder, relative to the filesystem, e.g. "outputs/images".
 
-    If a connected instance mounts the target filesystem, this browses over
-    its SSH connection and needs NO S3 keys. `prefix` is relative to the
-    filesystem, e.g. "outputs/images".
-
-    Otherwise it asks Lambda's S3 "Files" API, which needs no running
-    instance but S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in .env. If `filesystem` is omitted and exactly one exists (or one
+    If a connected instance mounts the filesystem, this browses over its SSH
+    connection and needs NO S3 keys. Otherwise it asks Lambda's storage, which
+    needs no instance but the S3 keys in Settings, and says how much is in
+    each folder. If `filesystem` is omitted and exactly one exists (or one
     instance is connected), it is used.
 
     At most 200 entries are listed; `left_out` counts the others (find or ls
@@ -2225,18 +2240,26 @@ async def list_persistent_files(
                          {"prefix": prefix}, note, result["error"])
             return result
         filesystem = names[0]
+    # One level, like the instance's answer. Until Phase 650 these were the first
+    # files of everything below, and with a model cache none but that was seen.
+    folder = "/".join(p for p in prefix.split("/") if p)
     result = await _call(
-        "list_persistent_files", "GET", "/storage/files",
+        "list_persistent_files", "GET", "/storage/folder",
         note=note, args={"filesystem": filesystem, "prefix": prefix},
-        params={"filesystem": filesystem, "prefix": prefix},
+        params={"filesystem": filesystem, "folder": folder and f"{folder}/"},
     )
+    if "error" not in result:
+        result = {"filesystem": filesystem, "source": "Lambda's storage, no instance needed",
+                  **_one_level(result)}
+        if folder and not result["entries"]:
+            result["hint"] = f"No file's name begins with {folder}/, so there is no such folder, or it is empty."
     # No S3 keys AND no connected instance: point at the keyless route.
     if result.get("error") and "credential" in result["error"].lower():
         result["hint"] = (
             "No S3 Files keys configured. Launch or connect an instance that "
             "mounts this filesystem, then this browses it over SSH with no keys."
         )
-    return _listing_in_short(result, "files")
+    return _listing_in_short(result, "entries")
 
 
 # Stands in the place of an instance's id when none is connected: a filesystem,

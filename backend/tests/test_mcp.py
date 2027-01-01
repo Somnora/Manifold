@@ -277,7 +277,7 @@ async def test_worked_example_transcribe_inbox_then_shut_down(mcp_wired, mock_cl
     templates = await mcp_server.list_templates(note="find transcription")
     assert any(t["name"] == "whisper-batch" for t in templates["templates"])
     files = await mcp_server.list_persistent_files(prefix="")
-    assert files["files"]                    # single filesystem auto-selected
+    assert files["entries"]                  # single filesystem auto-selected
 
     # Launch and wait until active.
     launch = await mcp_server.launch_gpu(

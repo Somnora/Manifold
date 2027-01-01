@@ -27889,3 +27889,16 @@ the folder's name: two machines can have the same.
 
 **Also** (found by the page checks): why a folder was not deleted stood there for a moment only, because the list is read again right after it and a list that could be read took every message away. The reason stays now
 until somebody does the next thing. And after a link to a filesystem that is not there, no folder of the one shown instead could be opened.
+
+## 2027-01-01 - Phase 650: an agent sees the folders of a filesystem without a machine too
+
+`list_persistent_files` says that it browses one directory level. With a machine connected it did. Without one it asked for every file whose name begins with `prefix` and gave the first 200 in the order of their
+names. A filesystem with a model cache has thousands of files in `cache/`, so that was all an agent saw: that there are `models/` and `outputs/` it could not know, only that some thousand files were left out.
+
+**Decided**
+- It asks `GET /storage/folder` now, as the Storage page does since Phase 647, and answers in the same form as with a machine: `entries` with `name`, `is_dir`, `size_bytes`, `modified`. A folder says also how
+  many files it has and how large they are together, and one in `ephemeral-backup/` which machine it was saved from.
+- A folder in which there is nothing gets a hint: the storage knows no folders, so "no such folder" and "empty" are the same there, and a part of a name is no folder.
+- With a machine a folder had `size_bytes: 0`. It is not counted there, so it is null: an agent that reads 0 may take the folder for an empty one.
+
+**Alternatives:** keeping `files` with the whole names beside `entries`: two forms of one answer, and an agent pays for both. An argument for searching by name: the group of everyday tools has 20 characters left.

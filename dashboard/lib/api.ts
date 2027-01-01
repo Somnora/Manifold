@@ -2167,7 +2167,7 @@ export const api = {
       entries: {
         name: string;
         is_dir: boolean;
-        size_bytes: number;
+        size_bytes: number | null; // null: a folder, its size is not counted here
         modified: string;
       }[];
     }>(
