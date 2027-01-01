@@ -47,7 +47,7 @@ async def why_refused(lookup, template: JobTemplate, ref: str, token: str) -> st
             refused = (await lookup(ref, token)).get("refused")
         if meta.get("gated") or not refused:
             refused = (f"{refused or f'{ref} needs a HuggingFace token'}. {template.name} is "
-                       f"not given HF_TOKEN; a copy of it with secret_env: [HF_TOKEN] is")
+                       f"not given your token; a copy of it with secret_env: [HF_TOKEN] is")
     return refused
 
 

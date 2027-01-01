@@ -37,7 +37,7 @@ import { AskedModel, useAskedModel } from "@/components/AskedModel";
 import { EarlierResults } from "@/components/EarlierResults";
 import { EstimateWidget } from "@/components/EstimateWidget";
 import { CopyResults, ResultsLine, type ResultsGoTo } from "@/components/JobResults";
-import { TemplateEditor } from "@/components/TemplateEditor";
+import { openInEditor, TemplateEditor } from "@/components/TemplateEditor";
 import { chainsOf, VisualTaskGraph } from "@/components/VisualTaskGraph";
 import { DistillConfigPanel } from "@/components/DistillConfigPanel";
 import { OwnItLocallyPanel } from "@/components/OwnItLocallyPanel";
@@ -58,6 +58,7 @@ import {
   jobsByGoal,
   jobTitle,
   namesJobs,
+  asksForToken,
   NOT_LATER,
   whereItRan,
   wroteTo,
@@ -87,7 +88,10 @@ export default function JobsPage() {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateErrors, setTemplateErrors] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState("");
-  const engine = SHELVES[selected];
+  const template = templates.find((t) => t.name === selected);
+  // What the page knows about a bundled job is true for a copy of it too (Phase 657).
+  const job = template?.copy_of ?? selected;
+  const engine = SHELVES[job];
   const { data: shelf } = usePolling(
     async () => (engine ? api.modelShelf(engine) : null),
     ONCE,
@@ -124,6 +128,8 @@ export default function JobsPage() {
   const [showGraph, setShowGraph] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  // The values of a job that was refused because it is not given the token.
+  const [refused, setRefused] = useState<Record<string, unknown> | null>(null);
   const [capsule, setCapsule] = useState<RunCapsule | null>(null);
   const [capsuleBusy, setCapsuleBusy] = useState(false);
   const [wanted, setAuto] = useState<AutoManageState>({
@@ -134,7 +140,6 @@ export default function JobsPage() {
     filesystem: "",
   });
 
-  const template = templates.find((t) => t.name === selected);
   // Beside the model that it asks there is no question on which machine.
   const asking = useAskedModel(!!template?.needs_model);
   const { asked } = asking;
@@ -250,6 +255,16 @@ export default function JobsPage() {
   const target = machine.machines.find((i) => i.id === targetInstance);
   const label = (t: Template) =>
     nowhere(t) ? `${jobTitle(t.name)} (needs a filesystem)` : jobTitle(t.name);
+  // `withToken`: for a model that is only given to the user's own token.
+  async function copy(name: string, values: Record<string, unknown>, withToken = false) {
+    setError("");
+    setNotice("");
+    try {
+      openInEditor((await api.copyTemplate(name, values, withToken)).yaml);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : String(err));
+    }
+  }
   function choose(name: string) {
     setSelected(name);
     setSeed(null);
@@ -292,6 +307,7 @@ export default function JobsPage() {
       template,
       pointed,
       machineIsThere: !!instances?.some((i) => i.id === t.instance_id),
+      onCopy: copy,
       next: nextSteps(
         t,
         template,
@@ -434,6 +450,7 @@ export default function JobsPage() {
     } catch (err) {
       // Not kept any more: the next try sends them again.
       if (err instanceof ApiError && err.status === 409) forget(along);
+      if (err instanceof ApiError && asksForToken(err.message)) setRefused(values);
       setError(
         stop.signal.aborted
           ? "Stopped. Nothing was queued."
@@ -564,6 +581,9 @@ export default function JobsPage() {
     <>
       {notice && <p className="mt-3 text-xs text-emerald-700">{notice}</p>}
       {error && <p className="mt-3 text-xs text-red-700"><WithLinks text={namesJobs(error)} /></p>}
+      {refused && template && asksForToken(error) && (
+        <CopyWithToken onCopy={() => copy(template.name, refused, true)} />
+      )}
     </>
   );
   const active = (tasks ?? []).filter(isActiveJob);
@@ -726,8 +746,9 @@ export default function JobsPage() {
                 said={said}
                 showsScript={showsScript}
                 onShowScript={setShowsScript}
+                onCopy={(values) => copy(template.name, values)}
                 whenEmpty={{
-                  ...Object.fromEntries(Object.entries(writtenBefore(selected)).map(([field, results]) => [
+                  ...Object.fromEntries(Object.entries(writtenBefore(job)).map(([field, results]) => [
                     field,
                     (fill: (values: Record<string, string>) => void) => (
                       <EarlierResults
@@ -741,7 +762,7 @@ export default function JobsPage() {
                   ])),
                   // A training needs this file, and the way to one was in a card at the
                   // end of the page.
-                  ...(selected === "axolotl-finetune" && { config_path: () => (
+                  ...(job === "axolotl-finetune" && { config_path: () => (
                     <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
                       <button
                         type="button"
@@ -757,7 +778,7 @@ export default function JobsPage() {
                     </p>
                   ) }),
                   // Nobody can hold rows back after the training, but new ones do as well.
-                  ...(selected === "llm-eval" && tasks && !("eval_name" in writtenBefore(selected)) && { eval_name: () => (
+                  ...(job === "llm-eval" && tasks && !("eval_name" in writtenBefore(job)) && { eval_name: () => (
                     <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
                       <span>No job in the history held rows back.</span>
                       <button
@@ -780,7 +801,7 @@ export default function JobsPage() {
                 } : undefined}
                 front={[
                   ...(template.needs_model?.unless && !asking.looking ? [template.needs_model.unless] : []),
-                  ...(NOT_LATER[selected] ?? []),
+                  ...(NOT_LATER[job] ?? []),
                 ]}
               >
                 {template.needs_model && (
@@ -985,7 +1006,8 @@ export default function JobsPage() {
               onOpen={setDrafting}
               connected={connected}
               onTrain={(values, files) => {
-                setSelected("axolotl-finetune");
+                // A copy of it that somebody chose is filled in as well.
+                if (job !== "axolotl-finetune") setSelected("axolotl-finetune");
                 setSeed(null);
                 setTraining({ values, files, at: Date.now() });
                 formRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -999,7 +1021,14 @@ export default function JobsPage() {
             instances={instances}
             onStarted={() => router.push("/models")}
           />
-          <TemplateEditor templates={templates} onChanged={loadTemplates} />
+          <TemplateEditor
+            templates={templates}
+            onChanged={loadTemplates}
+            onUse={(name) => {
+              choose(name);
+              formRef.current?.scrollIntoView({ behavior: "smooth" });
+            }}
+          />
         </div>
       </section>
 
@@ -1339,6 +1368,20 @@ function CapsulePanel({
   );
 }
 
+// For a job whose model is only given to people with a token, which the job does not get.
+function CopyWithToken({ onCopy }: { onCopy: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onCopy}
+      title="Opens the editor below with a job of your own that is given your token. Nothing is saved until you save it."
+      className="mt-2 rounded border border-zinc-300 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100"
+    >
+      Make a copy that gets my token
+    </button>
+  );
+}
+
 const CANCELLABLE = ["queued", "waiting", "launching", "ready"];
 
 function TaskCard({
@@ -1348,6 +1391,7 @@ function TaskCard({
   machineIsThere,
   next,
   onNext,
+  onCopy,
   servesApi,
   onRemove,
   onCancel,
@@ -1363,6 +1407,7 @@ function TaskCard({
   // What can be done with what it wrote.
   next: NextStep[];
   onNext: (step: NextStep, filesystem: string) => void;
+  onCopy: (name: string, values: Record<string, unknown>, withToken: boolean) => void;
   // This job's template is a server that publishes a model API.
   servesApi: boolean;
   onRemove: (id: string) => void;
@@ -1629,6 +1674,9 @@ function TaskCard({
         >
           <WithLinks text={task.error} />
         </p>
+      )}
+      {template && asksForToken(task.error) && (
+        <CopyWithToken onCopy={() => onCopy(template.name, task.parameters, true)} />
       )}
       {task.status === "failed" && !wasCancelled && failTail !== null && (
         <div className="mt-2">

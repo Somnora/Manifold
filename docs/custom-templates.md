@@ -16,6 +16,11 @@ agent is scaffolding, not a dependency.
 
 - The dashboard: **Jobs → Custom templates → New template.** A YAML editor
   with validation on save; errors come back verbatim.
+- From a job that is there: choose it on the Jobs page and press **Make my own
+  copy** below its form. The editor opens with its YAML under a new name, and
+  what you filled in stands there as the defaults. As long as the copy still does
+  the same as the original, the page helps with it in the same way: models to start
+  with, files of earlier jobs, and what to do next.
 - An agent: the MCP tool `save_template(yaml_text)`. A good prompt:
   "We proved this pipeline works. Save it as a Manifold template named
   `sketch-to-3d`, parameterizing the input directory and the resolution."

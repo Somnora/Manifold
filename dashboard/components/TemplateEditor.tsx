@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type Template } from "@/lib/api";
 import { ask } from "@/components/Ask";
 import { GuideLink } from "@/components/GuideLink";
+import { useIntoView } from "@/lib/useIntoView";
 
 // Author your own job templates, right where you queue jobs. A template is
 // a YAML recipe - image, command with {{param}} placeholders, a parameter
@@ -30,19 +31,28 @@ volumes:
     container: /out
 `;
 
+/** Opens the editor with this text, which is not saved yet. */
+export const openInEditor = (yaml: string) =>
+  window.dispatchEvent(new CustomEvent("editTemplate", { detail: yaml }));
+
 export function TemplateEditor({
   templates,
   onChanged,
+  onUse,
 }: {
   templates: Template[];
   onChanged: () => void;
+  // Somebody wants to fill in the form of the template that they saved.
+  onUse: (name: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [yaml, setYaml] = useState(STARTER);
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [saved, setSaved] = useState("");
+  const [times, setTimes] = useState(0);
+  const card = useIntoView<HTMLElement>(open, times);
 
   const custom = templates.filter((t) => t.custom);
 
@@ -67,31 +77,25 @@ export function TemplateEditor({
     setYaml(text);
     setKept(text);
     setOpen(true);
+    setTimes((n) => n + 1);
     setError("");
-    setNotice("");
+    setSaved("");
   }, []);
 
-  // Listen for 'editCustomTemplate' event to edit an ad-hoc or promoted template.
-  // This allows ParameterForm (or other components) to trigger the editor with pre-rendered YAML.
   useEffect(() => {
-    const handler = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      if (customEvent.detail && customEvent.detail.yaml) {
-        void show(customEvent.detail.name || "promoted-template", customEvent.detail.yaml);
-      }
-    };
-    window.addEventListener("editCustomTemplate", handler);
-    return () => window.removeEventListener("editCustomTemplate", handler);
+    const opened = (e: Event) => void show(null, (e as CustomEvent<string>).detail);
+    window.addEventListener("editTemplate", opened);
+    return () => window.removeEventListener("editTemplate", opened);
   }, [show]);
 
   async function save() {
     setBusy(true);
     setError("");
-    setNotice("");
+    setSaved("");
     try {
-      const saved = await api.saveCustomTemplate(yaml);
-      setNotice(`Saved '${saved.name}' - it is live in the template list now.`);
-      setEditing(saved.name);
+      const { name } = await api.saveCustomTemplate(yaml);
+      setSaved(name);
+      setEditing(name);
       setKept(yaml);
       onChanged();
     } catch (err) {
@@ -125,7 +129,7 @@ export function TemplateEditor({
   }
 
   return (
-    <section className="rounded-lg border border-zinc-200 bg-white p-4">
+    <section ref={card} className="rounded-lg border border-zinc-200 bg-white p-4">
       <div className="flex items-center justify-between">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
           Custom templates{custom.length > 0 ? ` (${custom.length})` : ""}
@@ -204,6 +208,12 @@ export function TemplateEditor({
             spellCheck={false}
             className="w-full rounded border border-zinc-300 bg-[#09090b] p-3 font-mono text-xs leading-relaxed text-[#e4e4e7] caret-teal-400 placeholder:text-[#71717a]"
           />
+          {/^secret_env:.*(\n\s*-.*)*\bHF_TOKEN\b/m.test(yaml) && (
+            <p className="text-xs text-amber-700">
+              What this job runs is given your Hugging Face token. Read its
+              command before you save it. Only an admin can.
+            </p>
+          )}
           <div className="flex items-center justify-between gap-3">
             <p className="text-[11px] text-zinc-400">
               Checked when you save it: folders only under{" "}
@@ -219,7 +229,20 @@ export function TemplateEditor({
               {busy ? "Validating..." : editing ? "Save changes" : "Save template"}
             </button>
           </div>
-          {notice && <p className="text-xs text-emerald-700">{notice}</p>}
+          {saved && (
+            <p className="flex flex-wrap items-center gap-2 text-xs text-emerald-700">
+              <span className="min-w-0 break-words">
+                Saved as {saved}. It is in the list of jobs, under “Your own templates”.
+              </span>
+              <button
+                type="button"
+                onClick={() => onUse(saved)}
+                className="rounded border border-zinc-300 px-2 py-0.5 text-zinc-700 hover:bg-zinc-100"
+              >
+                Fill it in
+              </button>
+            </p>
+          )}
           {error && (
             <p className="whitespace-pre-wrap rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
               {error}

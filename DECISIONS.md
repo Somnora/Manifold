@@ -28010,3 +28010,23 @@ whether the form is right. Correcting the config by ourselves: it is the person'
 it now, and says so when there is none.
 
 **Not measured:** a real training with such a config. What Axolotl refuses was read from its source, not tried.
+
+## 2027-01-01 - Phase 657: a copy of a job can be saved
+
+Below the form of each job stood "Edit as config". It opened the template editor with the config of one run: the values were written into the command, the fields were gone, and the mounts named the filesystem by its path. The loader
+refuses such mounts, so for none of the 22 bundled jobs could it be saved. It had been so since the button was built; the tests looked at the preview and not at what the button was for. Found while looking for a way to train a model
+that Hugging Face gives only to the user's own token: the refusal says "a copy of it with secret_env: [HF_TOKEN]", and there was no way to make that copy but by hand.
+
+**Decided**
+- **Make my own copy** asks the backend for the template's own file under a free name (`my-axolotl-finetune`), with what somebody filled in as the defaults. Only those places in the text change, so the comments and the order stay.
+  The result is parsed and compared with what it should be; a file written in a way that is not known here gives the plain form instead. Nothing is saved until somebody presses Save.
+- Beside a refusal for such a model, and on the card of a job that failed for it, stands **Make a copy that gets my token**. Who gets the token stays as it was: nobody by itself, and only an admin can save such a template. The editor
+  says what it means before.
+- A template whose command, environment, mounts and fields are those of a bundled job says so (`copy_of`). The Jobs page then helps with it as with the original: models to start with, earlier results, the drafted training config, what
+  to do next. It is worked out each time and not written into the file, so it stops being true when the command is changed.
+- After saving there is a button that opens the form of the new job.
+
+**Alternatives:** the config of one run with the path turned back into `{persistent}`: a job without fields, for one file. Giving the bundled training the token: the owner's decision, still open. A key `copy_of` in the file: it would go on
+saying so after the job had become another one.
+
+**Not done:** what the backend knows by a bundled server's name (how many GPUs a value asks for, that it takes all of the GPU's memory) does not go for its copy.

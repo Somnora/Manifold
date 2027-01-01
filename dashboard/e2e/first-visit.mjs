@@ -351,11 +351,29 @@ const install = async (status) => {
   await page.getByRole("button", { name: "Show what will run" }).click();
   await page.getByText("is shown here once this is filled in: Training config file").waitFor();
   await page.waitForTimeout(600);
-  ok(refused.length === 0 && await page.getByRole("button", { name: "Edit as config" }).isDisabled(),
-     `the job form says what the config still needs (${refused})`);
+  ok(refused.length === 0, `the job form says what the config still needs (${refused})`);
+  const named = (name) => page.locator(`[name="${name}"]`);
+  const comes = (what, given) => page.waitForFunction(what, given, { timeout: 10000 }).then(() => true, () => false);
+  // A copy of a job could never be saved: it had the filesystem's path in it (Phase 657).
+  await named("config_path").fill("mine.yaml");
+  await page.getByRole("button", { name: "Make my own copy" }).click();
+  const editor = page.getByLabel("YAML Template Editor");
+  await editor.waitFor();
+  const copied = await editor.inputValue();
+  ok(copied.includes("\nname: my-axolotl-finetune\n") && copied.includes("default: mine.yaml"),
+     "a job of one's own begins as a copy of this one, with what was filled in");
+  ok(await comes(() => document.querySelector('[aria-label="YAML Template Editor"]').getBoundingClientRect().top < innerHeight - 100),
+     "and the editor for it comes into view");
+  await page.getByRole("button", { name: "Save template" }).click();
+  await page.getByText("Saved as my-axolotl-finetune.").waitFor();
+  await page.getByRole("button", { name: "Fill it in" }).click();
+  ok(await comes(() => document.querySelector("select").value === "my-axolotl-finetune"),
+     "it can be saved, and its form is one click away");
+  ok(await comes(() => document.querySelector('[name="config_path"]')?.value === "mine.yaml"),
+     "with the values of before as its defaults");
+  await fetch(`${BASE}/templates/custom/my-axolotl-finetune`, { method: "DELETE" });
   await template.locator('option[value="vllm-serve"]').waitFor({ state: "attached" });
   await template.selectOption("vllm-serve");
-  const named = (name) => page.locator(`[name="${name}"]`);
   await named("model_id").waitFor();
   ok(!await named("max_context").isVisible(), "what a model can run without is folded away");
   await page.getByRole("button", { name: "Queue job" }).click();

@@ -101,7 +101,7 @@ class ForOurToken(Hub):
 async def test_a_training_is_not_given_the_token(machine, hub, token, said):
     error = await machine.train(hub, token)
     assert said in error and not machine.sent
-    assert error.endswith("axolotl-finetune is not given HF_TOKEN; a copy of it with "
+    assert error.endswith("axolotl-finetune is not given your token; a copy of it with "
                           "secret_env: [HF_TOKEN] is. It is named in configs/a.yaml.")
 
 

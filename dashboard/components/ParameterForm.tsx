@@ -42,6 +42,7 @@ export function ParameterForm({
   said,
   showsScript,
   onShowScript,
+  onCopy,
   whenEmpty,
   decided,
   front,
@@ -72,6 +73,8 @@ export function ParameterForm({
   // form is made anew with each model that is picked.
   showsScript: boolean;
   onShowScript: (show: boolean) => void;
+  // Somebody wants a template of their own that begins with this one and these values.
+  onCopy: (values: Record<string, unknown>) => void;
   // By a field's name: what helps somebody who has nothing to put into it yet.
   // `fill` puts a value into this field, and others into those that nobody filled in.
   whenEmpty?: Record<
@@ -187,30 +190,23 @@ export function ParameterForm({
     };
   }, [values, answers, template, missing]);
 
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  function filledIn() {
     const payload: Record<string, unknown> = {};
     for (const p of template.parameters) {
       const raw = p.names_model ? modelName(currentValue(p)) : currentValue(p);
       if (raw === "") continue; // let backend apply defaults / flag missing
       payload[p.name] = raw;    // backend coerces types from the schema
     }
+    return payload;
+  }
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
     const along = template.parameters.flatMap((p) => {
       const [chosen, value] = [picked[p.name], currentValue(p)];
       return p.names_file && chosen && value ? placed(p.names_file, value, chosen) : [];
     });
-    onSubmit(payload, [...along, ...others]);
-  }
-
-  function handleEditAsConfig() {
-    window.dispatchEvent(
-      new CustomEvent("editCustomTemplate", {
-        detail: {
-          name: template.name + "-custom",
-          yaml: renderedYaml,
-        },
-      })
-    );
+    onSubmit(filledIn(), [...along, ...others]);
   }
 
   const field =
@@ -392,12 +388,11 @@ export function ParameterForm({
           </button>
           <button
             type="button"
-            onClick={handleEditAsConfig}
-            disabled={missing !== "" || renderError !== "" || !renderedYaml}
-            className="text-xs text-teal-700 hover:text-teal-800 transition-colors disabled:opacity-50"
-            title="Switching to config editing keeps your values but leaves the form"
+            onClick={() => onCopy(filledIn())}
+            className="text-xs text-teal-700 hover:text-teal-800 transition-colors"
+            title="A job of your own that begins as this one, to change and save. What you filled in becomes its defaults."
           >
-            Edit as config
+            Make my own copy
           </button>
         </div>
         {(showsScript || renderError) && (

@@ -1017,6 +1017,9 @@ BASE_BODIES = {
                        "mem_fraction_static": 0.5, "enable_lora": False}},
     ("POST", "/templates/{name}/render"): {
         "model_id": "Qwen/Qwen2.5-0.5B-Instruct", "port": 8000, "mem_fraction_static": 0.5},
+    ("POST", "/templates/{name}/copy"): {
+        "parameters": {"model_id": "Qwen/Qwen2.5-0.5B-Instruct", "port": 8000},
+        "with_token": False},
     ("PUT", "/preferences"): {
         "guardrails": {"max_hourly_spend_usd": 5.0, "max_concurrent_instances": 2,
                        "monthly_budget_usd": 100.0},

@@ -166,8 +166,9 @@ from .storage import (LIST_LIMIT, MockStorage, S3AdapterStorage, StorageClient,
                       StorageError)
 from .strict_yaml import yes_or_no
 from .task_queue import SQLiteTaskQueue
-from .templates import (AUTOPILOT_AUTHOR, gpu_memory_needed, load_templates, model_port,
-                        parse_template)
+from .template_copy import original_of, own_copy
+from .templates import (AUTOPILOT_AUTHOR, TemplateError, gpu_memory_needed, load_templates,
+                        model_port, parse_template)
 from .run_capsules import (UNSTORABLE_TEXT, as_artifacts, build_capsule_snapshot,
                            capsule_markdown, model_pin, storable)
 from .hub_links import not_a_name
@@ -861,6 +862,13 @@ class NotificationsReadRequest(RequestModel):
 
 class CustomTemplateRequest(RequestModel):
     yaml: str = Field(min_length=20, max_length=65536)
+
+
+class TemplateCopyRequest(RequestModel):
+    # By a field's name: what becomes its default. An empty one stays as it is.
+    parameters: dict = Field(default_factory=dict)
+    # What the copy runs is given the HuggingFace token. Only an admin may save that.
+    with_token: bool = False
 
 
 RUN_OUTPUT_CHARS = 64 * 1024
@@ -1607,9 +1615,12 @@ def create_app(
     templates: dict = {}
     template_errors: dict = {}
     custom_names: set[str] = set()
+    bundled: dict = {}      # also those that a template of the user's stands in for
 
     def reload_templates() -> None:
         loaded, errors = load_templates(bundled_dir)
+        bundled.clear()
+        bundled.update(loaded)
         custom, custom_errors = load_templates(custom_dir)
         loaded.update(custom)
         errors.update({f"custom/{k}": v for k, v in custom_errors.items()})
@@ -5582,6 +5593,11 @@ def create_app(
 
     # -- job templates --------------------------------------------------------------
 
+    def template_text(name: str) -> str | None:
+        """The file of a template, or None."""
+        path = (custom_dir if name in custom_names else bundled_dir) / f"{name}.yaml"
+        return path.read_text(encoding="utf-8") if path.exists() else None
+
     @app.get("/templates")
     async def list_templates():
         """Valid templates with parameter schemas, plus load errors so a
@@ -5600,9 +5616,9 @@ def create_app(
             entry["custom"] = t.name in custom_names
             entry["favorite"] = t.name in favorites
             if entry["custom"]:
-                path = custom_dir / f"{t.name}.yaml"
-                entry["yaml"] = (path.read_text(encoding="utf-8")
-                                 if path.exists() else "")
+                entry["yaml"] = template_text(t.name) or ""
+                if original := original_of(t, bundled.values()):
+                    entry["copy_of"] = original
             out.append(entry)
         out.sort(key=lambda e: (0, favorites.index(e["name"]))
                  if e["favorite"] else (1, 0))
@@ -5651,6 +5667,21 @@ def create_app(
         reload_templates()
         db.record_audit(current_principal(), "template_deleted", f"custom template '{name}'")
         return {"deleted": name, "restored_bundled": name in templates}
+
+    @app.post("/templates/{name}/copy")
+    async def copy_template(name: str, req: TemplateCopyRequest):
+        """The YAML of a template under a free name, for somebody who wants to change
+        it: what was filled in stands there as the defaults. Nothing is saved;
+        POST /templates/custom does that."""
+        template = templates.get(name)
+        if template is None:
+            raise HTTPException(404, f"Unknown template '{name}'")
+        try:
+            own, text = own_copy(template, template_text(name), templates, req.parameters,
+                                 req.with_token)
+        except TemplateError as exc:
+            raise HTTPException(422, f"No copy was made: {exc}")
+        return {"name": own, "yaml": text}
 
     # The filesystem that the preview of a job names in its paths. The form
     # asks for a preview after every pause in typing, so Lambda is asked once a

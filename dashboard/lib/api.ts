@@ -790,6 +790,8 @@ export type Template = {
   // User-authored template (editable/deletable); yaml is its raw source.
   custom?: boolean;
   yaml?: string;
+  // The bundled job that this one is a copy of, as long as it still does the same.
+  copy_of?: string;
   // Pinned by the user; the backend already sorts favorites first.
   favorite?: boolean;
 };
@@ -2082,6 +2084,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ yaml }),
     }).then((r) => r.template),
+
+  // A template's YAML under a free name, with these values as defaults. Nothing is saved.
+  copyTemplate: (name: string, parameters: Record<string, unknown>, with_token = false) =>
+    request<{ name: string; yaml: string }>(`/templates/${encodeURIComponent(name)}/copy`, {
+      method: "POST",
+      body: JSON.stringify({ parameters, with_token }),
+    }),
 
   deleteCustomTemplate: (name: string) =>
     request<{ deleted: string }>(`/templates/custom/${name}`, {

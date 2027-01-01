@@ -286,6 +286,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/templates/custom"): "operator",
     ("DELETE", "/templates/custom/{name}"): "operator",
     ("POST", "/templates/{name}/render"): "operator",
+    ("POST", "/templates/{name}/copy"): "operator",
     ("POST", "/tasks"): "operator",
     ("POST", "/job-files"): "operator",
     ("POST", "/this-computer/show"): "operator",

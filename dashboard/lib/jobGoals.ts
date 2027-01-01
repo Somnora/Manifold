@@ -119,6 +119,11 @@ const WORDS: Record<string, string> = {
 // Optional settings that are too late to think of afterwards, by their job. They stand
 // outside "More options": a model that was trained on every row cannot be compared with its
 // teacher on any of them (Phase 632).
+// How the backend says that a model is only for people with a token, and that the job has
+// none (why_refused in needs_models.py; a test compares it).
+const NO_TOKEN = "is not given your token";
+export const asksForToken = (reason: string | null | undefined) => !!reason?.includes(NO_TOKEN);
+
 export const NOT_LATER: Record<string, string[]> = { "llm-synthesize": ["holdout_pct"] };
 
 /** The settings that somebody chose for a job: not those that its template has

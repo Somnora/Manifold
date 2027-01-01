@@ -34,7 +34,7 @@ async def why(files, parameters=TRAIN, *, template="axolotl-finetune", brings=()
 async def test_the_model_that_a_config_names(orchestrator):
     said = await why(looks(orchestrator, stored(CONFIG, **ROWS), model_lookup=gated().inspect))
     assert said.startswith(GATED)
-    assert "axolotl-finetune is not given HF_TOKEN; a copy of it" in said
+    assert "axolotl-finetune is not given your token; a copy of it" in said
     assert said.endswith(". It is named in configs/support.yaml.")
     free = looks(orchestrator, stored(CONFIG, **ROWS), model_lookup=Hub(200).inspect)
     assert await why(free) is None
