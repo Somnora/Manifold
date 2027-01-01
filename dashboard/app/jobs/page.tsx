@@ -26,6 +26,7 @@ import { useUsualCloud } from "@/lib/useClouds";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { ShowOlder } from "@/components/ShowOlder";
 import { modelField, ParameterForm } from "@/components/ParameterForm";
 import { AskedModel, useAskedModel } from "@/components/AskedModel";
 import { EarlierResults } from "@/components/EarlierResults";
@@ -70,6 +71,16 @@ function isActiveJob(t: Task): boolean {
     !TERMINAL_LIFECYCLE.includes(t.lifecycle)
   );
 }
+
+// The history and the run records start with the newest ones (Phase 638).
+const FEW = 10;
+const MORE = 20;
+const MOST_RECORDS = 500; // what the backend hands out at once
+
+// What somebody may still know of a job: what it did, what it was given, its id.
+const inWords = (t: Task): string =>
+  [jobTitle(t.template), t.template, t.id, t.status, t.created_by, t.error,
+   ...Object.values(t.parameters ?? {})].join(" ").toLowerCase();
 
 // The jobs that have models to start with, and the program that each one runs.
 const SHELVES: Record<string, ShelfEngine | undefined> = {
@@ -154,9 +165,15 @@ export default function JobsPage() {
   } = usePolling(() => api.tasks(), 2000);
   // Connected instances, for the "Run on" picker (manual jobs, multi-GPU).
   const { data: instances } = usePolling(() => api.instances(), 5000);
+  const [records, setRecords] = useState(FEW);
   const { data: capsules, refresh: refreshCapsules } = usePolling(
-    () => api.runCapsules(100), 5000,
+    () => api.runCapsules(records), 5000,
   );
+  useEffect(() => {
+    if (records > FEW) refreshCapsules();
+  }, [records, refreshCapsules]);
+  const [finished, setFinished] = useState(FEW);
+  const [find, setFind] = useState("");
   const machine = useMachine(instances);
   const { connected, picked, lost } = machine;
   const targetInstance = (asked ? asked.instance_id : picked?.id) ?? "";
@@ -559,6 +576,10 @@ export default function JobsPage() {
   );
   const active = (tasks ?? []).filter(isActiveJob);
   const history = (tasks ?? []).filter((t) => !isActiveJob(t));
+  const words = find.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = words.length
+    ? history.filter((t) => words.every((word) => inWords(t).includes(word)))
+    : history;
 
   return (
     // Columns that may be narrower than what stands in them (Phase 525).
@@ -1027,10 +1048,23 @@ export default function JobsPage() {
         </div>
 
         <div>
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
               History {history.length > 0 && `(${history.length})`}
             </h2>
+            {(history.length > FEW || find) && (
+              <input
+                type="search"
+                value={find}
+                onChange={(e) => {
+                  setFind(e.target.value);
+                  setFinished(FEW);
+                }}
+                placeholder="Find a job, a model, a file…"
+                aria-label="Find in the history"
+                className="ml-auto w-56 rounded border border-zinc-300 bg-white px-2 py-1 text-xs"
+              />
+            )}
             {history.length > 0 && (
               <button
                 onClick={clearHistory}
@@ -1042,7 +1076,7 @@ export default function JobsPage() {
             )}
           </div>
           <div className="space-y-3">
-            {history.map((t) => (
+            {found.slice(0, finished).map((t) => (
               <TaskCard
                 key={t.id}
                 {...cardOf(t)}
@@ -1057,20 +1091,31 @@ export default function JobsPage() {
                 No finished jobs yet.
               </p>
             )}
+            {history.length > 0 && found.length === 0 && (
+              <p className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500">
+                No finished job has “{find.trim()}” in it.
+              </p>
+            )}
           </div>
+          <ShowOlder
+            shown={Math.min(finished, found.length)}
+            of={found.length}
+            what={words.length ? "jobs found" : "finished jobs"}
+            onMore={() => setFinished((n) => n + MORE)}
+          />
         </div>
         {/* Every job has a record, so without one there is nothing to say. */}
-        {capsules && capsules.length > 0 && (
+        {capsules && capsules.total > 0 && (
         <div>
           <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-500">
-            Run records ({capsules.length})
+            Run records ({capsules.total})
           </h2>
           <p className="mb-3 mt-1 text-xs text-zinc-500">
             What each job was sent with and what came of it. They stay when the history is
             cleared, and a job can be run again from its record.
           </p>
           <div className="space-y-2">
-            {capsules.map((c) => (
+            {capsules.capsules.map((c) => (
               <button
                 key={c.id}
                 onClick={() => void openCapsule(c.id)}
@@ -1099,6 +1144,16 @@ export default function JobsPage() {
               </button>
             ))}
           </div>
+          <ShowOlder
+            shown={capsules.capsules.length}
+            of={capsules.total}
+            what="records"
+            onMore={
+              records < MOST_RECORDS
+                ? () => setRecords((n) => Math.min(n + MORE, MOST_RECORDS))
+                : undefined
+            }
+          />
         </div>
         )}
         </div>

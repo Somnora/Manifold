@@ -5878,7 +5878,9 @@ def create_app(
     async def list_run_capsules(limit: RowCount = 100, group_id: str | None = None):
         # group_id (Phase 118): only the members of one cluster group, each
         # naming its siblings in its own frozen group block.
-        return {"capsules": db.list_run_capsules(limit, group_id=group_id)}
+        # total: how many there are, of which these are the newest (at most 500).
+        return {"capsules": db.list_run_capsules(limit, group_id=group_id),
+                "total": db.count_run_capsules(group_id)}
 
     @app.get("/run-capsules/{capsule_id}")
     async def get_run_capsule(capsule_id: str, log_tail: OptionalDbInt = None):

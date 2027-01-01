@@ -2914,6 +2914,13 @@ class Database:
         ).fetchone()
         return self.get_run_capsule(row["id"]) if row else None
 
+    def count_run_capsules(self, group_id: str | None = None) -> int:
+        """How many capsules list_run_capsules would have without a limit."""
+        where = "" if group_id is None else \
+            "WHERE json_extract(snapshot_json, '$.group.group_id') = ?"
+        return self._execute(f"SELECT COUNT(*) FROM run_capsules {where}",
+                             () if group_id is None else (group_id,)).fetchone()[0]
+
     def list_run_capsules(self, limit: int = 100,
                           group_id: str | None = None) -> list[dict]:
         """The capsule archive, newest first. Polled every 5 s by the Jobs

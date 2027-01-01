@@ -643,6 +643,49 @@ async function inTheWay() {
   await page.close();
 }
 
+// A long history starts with its newest jobs, and each of the others can be found (Phase 638).
+async function longHistory() {
+  const page = await newPage();
+  const job = (i, more) => ({ id: `t-${i}`, template: "script-run", parameters: { script: `run-${i}.py` }, status: "succeeded",
+    depends_on: [], deps: [], output_paths: [], instance_id: "i-1", created_at: "2026-12-30T10:00:00Z",
+    started_at: "2026-12-30T10:00:00Z", finished_at: "2026-12-30T10:01:00Z", exit_code: 0, error: null, auto_manage: false,
+    lifecycle: null, lifecycle_events: {}, serves: null, runtime_seconds: 60, actual_cost_cents: 1, ...more });
+  const tasks = Array.from({ length: 35 }, (_, i) => job(i, i === 33 ? { status: "failed", exit_code: 1, error: "no room left" } : {}));
+  await page.route((url) => url.pathname === "/tasks", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { tasks } }) : route.fallback());
+  let logs = 0;
+  await page.route((url) => /^\/tasks\/[^/]+\/logs/.test(url.pathname), (route) => {
+    logs += 1;
+    return route.fulfill({ json: { lines: [] } });
+  });
+  const record = (i) => ({ id: `cap_${i}`, task_id: `t-${i}`, template_name: "script-run", status: "succeeded",
+    created_at: "2026-12-30T10:00:00Z", capsule_sha256: "0", integrity_verified: true, task_present: true });
+  await page.route((url) => url.pathname === "/run-capsules", (route) => {
+    const limit = Number(new URL(route.request().url()).searchParams.get("limit"));
+    return route.fulfill({ json: { capsules: Array.from({ length: Math.min(limit, 15) }, (_, i) => record(i)), total: 15 } });
+  });
+  await visit(page, `${BASE}/jobs`, "/tasks");
+  const shown = () => page.getByText(/^t-\d+$/).count();
+  ok(await says(page, "These are the newest 10 of 35 finished jobs.") && await shown() === 10 && logs === 0,
+     "a long history starts with the newest jobs, and says how many there are");
+  const older = page.getByRole("button", { name: "Show older" });
+  await older.first().click();
+  ok(await until(async () => await shown() === 30) && await says(page, "These are the newest 30 of 35 finished jobs."),
+     "the older ones are one click away");
+  const field = page.getByLabel("Find in the history");
+  await field.fill("python NO ROOM");
+  ok(await until(async () => await shown() === 1) && await says(page, "run-33.py"), "a job is found by what it did and what came of it");
+  await field.fill("nothing like it");
+  ok(await says(page, "No finished job has “nothing like it” in it."), "a search without a result says so");
+  await field.fill("");
+  ok(await until(async () => await shown() === 10), "and without words the newest are back");
+  ok(await says(page, "Run records (15)") && await says(page, "These are the newest 10 of 15 records."),
+     "the run records say how many there are");
+  await older.last().click();
+  ok(await until(async () => await page.getByText(/^cap_\d+$/).count() === 15), "and the older ones are asked for");
+  await page.close();
+}
+
 // Which key opens a machine is known before one is paid for.
 async function sshKey() {
   const page = await newPage();
@@ -949,7 +992,7 @@ async function whatIsFree() {
   await page.close();
 }
 
-const checks = [whatIsFree, auditTrail, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay];
+const checks = [whatIsFree, auditTrail, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, longHistory];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
 await Promise.all(checks.map(run));

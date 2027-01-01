@@ -27697,3 +27697,19 @@ named, the job was refused with "pick another `port`". That is the wrong way for
 named machine as well, instead of refusing it: an agent that reads the refusal can act at once, one that reads "queued" goes and waits.
 
 **Not changed:** two servers on two ports of one machine are still sent (Phase 406), also when the second has no room. Whether it has depends on a share that only its person knows.
+
+## 2027-01-01 - Phase 638: a long history starts with its newest jobs
+
+The Jobs page drew a card for each finished job. Measured in a browser: with 20 jobs the page was 3,400 pixels high, with 300 it was 46,000, and it asked for 75 logs at once, because the card
+of a failed job shows the end of its log. The list of run records stands below all that. It asked for 100 records and wrote "Run records (100)", however many there were. What the page computes was
+no problem: 3 percent of the time with 300 jobs, and the backend answers for 2,000 jobs in 0.1 seconds.
+
+**Decided**
+- The history shows the newest ten, says "These are the newest 10 of 35 finished jobs", and has a button for twenty more. So only the cards that are shown ask for logs.
+- From eleven finished jobs on there is a search field. It finds a job by all words that are typed: what the job is called, its template, its id, what it was given, what came of it, who started
+  it. It runs in the page, which has all jobs anyway.
+- The run records are cut in the same way, and `GET /run-capsules` says with `total` how many there are. The backend hands out 500 at most; the page says so by leaving the button out.
+- Active jobs are never cut: each of them costs money or waits for something.
+
+**Alternatives:** pages with numbers, where a job moves to another page whenever one ends; folding the whole history, which hides the result somebody came for; leaving out the
+records of jobs that still have a card, which makes a short list that looks like a loss.

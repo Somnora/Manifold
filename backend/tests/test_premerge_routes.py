@@ -479,7 +479,7 @@ def test_text_that_cannot_be_stored_is_refused_not_crashed(client, tmp_path):
         assert resp.status_code == 422, resp.text
         assert "cannot be stored" in resp.json()["detail"]
     assert client.get("/tasks").json()["tasks"] == []
-    assert client.get("/run-capsules").json()["capsules"] == []
+    assert client.get("/run-capsules").json() == {"capsules": [], "total": 0}
 
     with deploy_client(tmp_path) as deploy:
         iid = connected(deploy)

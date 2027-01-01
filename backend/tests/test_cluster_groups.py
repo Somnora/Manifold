@@ -797,6 +797,8 @@ async def test_a_group_is_every_member_and_its_capsule(tmp_path):
     assert {c["task_id"] for c in listed} == {t["id"] for t in tasks}
     assert all(c["group"]["group_id"] == group_id for c in listed)
     assert h.db.list_run_capsules(group_id="grp_nothing") == []
+    assert h.db.count_run_capsules(group_id) == len(tasks) <= h.db.count_run_capsules()
+    assert h.db.count_run_capsules("grp_nothing") == 0
     await h.orch.shutdown()
 
 
@@ -1971,7 +1973,9 @@ async def test_serve_on_a_cluster_reaches_the_head_through_the_gateway(
 
     # The capsules are linked, listed by group, and never replayed alone.
     caps = (await h.client.get("/run-capsules", params={
-        "group_id": body["group_id"]})).json()["capsules"]
+        "group_id": body["group_id"]})).json()
+    assert caps["total"] == 2
+    caps = caps["capsules"]
     assert {c["task_id"] for c in caps} == {head_id, worker_id}
     replay = await h.client.post(
         f"/run-capsules/{caps[0]['id']}/replay")

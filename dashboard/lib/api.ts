@@ -1691,8 +1691,9 @@ export const api = {
     request<{ cleared: number }>("/tasks/finished", { method: "DELETE" }),
 
   runCapsules: (limit = 100) =>
-    request<{ capsules: RunCapsuleSummary[] }>(`/run-capsules?limit=${limit}`)
-      .then((r) => r.capsules),
+    request<{ capsules: RunCapsuleSummary[]; total: number }>(
+      `/run-capsules?limit=${limit}`,
+    ),
 
   runCapsule: (capsuleId: string) =>
     request<{ capsule: RunCapsule }>(`/run-capsules/${capsuleId}`)

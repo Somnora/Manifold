@@ -123,3 +123,11 @@ def test_legacy_tasks_remain_legacy(db):
     queue.mark_finished(task_id, exit_code=0, output_paths=[])
     assert db.get_run_capsule_for_task(task_id) is None
 
+
+def test_a_cut_list_says_how_many_there_are(client):
+    """The Jobs page asked for 100 and wrote "Run records (100)", however many there were."""
+    for script in ("a.py", "b.py", "c.py"):
+        assert client.post("/tasks", json={
+            "template": "script-run", "parameters": {"script": script}}).status_code == 202
+    answer = client.get("/run-capsules", params={"limit": 2}).json()
+    assert len(answer["capsules"]) == 2 and answer["total"] == 3
