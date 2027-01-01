@@ -7,6 +7,7 @@ import os
 import pytest
 
 from app import needs_files, training_config, volumes
+from app.connections import MockSSHConnection
 from app.distill import build_prompt, demo_answer
 from app.model_catalog import STUDENT_PRESETS
 from app.own_models import NoKeys
@@ -188,6 +189,25 @@ async def test_the_rows_as_a_shell_prints_them(tmp_path, monkeypatch, data, code
     found = await LocalNode(dict(os.environ)).run(
         needs_files.rows_command("it's.jsonl", "fs", 2))
     assert (found[0], found[1]) == (code, out)
+
+
+async def test_the_made_up_machine_knows_what_was_put_there():
+    """Its usual answer, "mock output of: ...", is YAML with one setting. A training in
+    the demo was refused for the model that it does not name."""
+    conn = MockSSHConnection()
+    root = volumes.mount_path("fs")
+    conn.sftp_files |= {f"{root}/it's a.yaml": b"a: 1\n", f"{root}/rows.jsonl": b"1\n2\n3\n",
+                        f"{root}/none.jsonl": b""}
+
+    async def answer(command):
+        done = await conn.run(command)
+        return done.exit_status, done.stdout
+    assert await answer(needs_files.read_command("it's a.yaml", "fs")) == (0, "a: 1\n")
+    assert await answer(needs_files.read_command("b.yaml", "fs")) == (1, "")
+    assert await answer(needs_files.rows_command("rows.jsonl", "fs", 2)) == (0, "1\n2\n")
+    assert await answer(needs_files.rows_command("none.jsonl", "fs", 2)) == (0, "\n")
+    assert await answer(needs_files.rows_command("x.jsonl", "fs", 2)) == (1, "")
+    assert (await answer("head -c 5"))[1] == "mock output of: head -c 5"
 
 
 # -- before a machine is rented -------------------------------------------------------------

@@ -1503,6 +1503,21 @@ class MockSSHConnection:
                 if path.startswith(root):
                     self.on_filesystem(there + path.removeprefix(root), data)
 
+        from .needs_files import read_by
+        if reads := read_by(command):
+            # Only what was put here is known. Any other answer would be taken for
+            # what stands in a training's config.
+            path, rows = reads
+            data = self.sftp_files.get(path)
+
+            class _Text:
+                exit_status = 1 if data is None else 0
+                stdout = ("" if data is None else "\n" if rows and not data else "".join(
+                    data.decode("utf-8", "replace").splitlines(True)[:rows]))
+                stderr = "" if data is not None else f"{path}: No such file or directory"
+
+            return _Text()
+
         if "find \"$real\"" in command:
             # folder_download.look_line: everything here can be read.
             class _Look:

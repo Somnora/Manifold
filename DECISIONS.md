@@ -28006,4 +28006,7 @@ it, but after the machine has booted and the largest of our images is there, so 
 **Alternatives:** Axolotl's own check of a config (`axolotl preprocess`): it needs the image. Rows by the thousand, as the job measures them itself (Phase 338): that is for the tokenizer on the machine, and the first ones tell
 whether the form is right. Correcting the config by ourselves: it is the person's file, and a wrong guess trains on the wrong thing.
 
+**Also:** the demo's made-up machine answered every command with "mock output of: ...", which is YAML with one setting, so each training there was refused for a model that it does not name. It reads a file from what was put on
+it now, and says so when there is none.
+
 **Not measured:** a real training with such a config. What Axolotl refuses was read from its source, not tried.

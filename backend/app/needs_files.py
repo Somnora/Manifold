@@ -79,6 +79,17 @@ def rows_command(path: str, filesystem: str, rows: int) -> str:
             f"head -n {rows} -- {file} | head -c {CONFIG_BYTES}")
 
 
+def read_by(command: str) -> tuple[str, int | None] | None:
+    """(file on the machine, rows) of read_command and rows_command, for the made-up
+    machine of the demo. None for any other command."""
+    found = re.match(r"head -c \d+ -- (.+)", command) or re.match(
+        r"\[ -f .*; head -n (?P<rows>\d+) -- (.+) \| head -c \d+", command)
+    if found is None:
+        return None
+    rows = found.groupdict().get("rows")
+    return shlex.split(found[found.lastindex])[0], rows and int(rows)
+
+
 def on_filesystem(path: str, template: JobTemplate) -> list[str]:
     """Where a file that a config names lies, below the root of the filesystem. Nothing for
     one that the job could also write, and for a pattern."""
