@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type AuditEntry as Entry } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { Badge } from "@/components/Badge";
-import { formatDate } from "@/lib/format";
+import { formatDate, formatDateRange } from "@/lib/format";
 
 // The backend says which entries belong to "agent" and "system" (db.py), so
 // that a filter goes through the whole log and not only through what is here.
@@ -173,14 +173,12 @@ export function AuditLog() {
 
 function CollapsedRow({ group }: { group: Group }) {
   const [expanded, setExpanded] = useState(false);
-  // members are newest-first; show the range oldest → newest.
-  const start = formatDate(group.last.at);
-  const end = formatDate(group.first.at);
   return (
     <>
       <tr className="bg-zinc-50/50">
         <td className="whitespace-nowrap px-4 py-2 text-zinc-600">
-          {start} – {end}
+          {/* members are newest-first; the range goes from the oldest to the newest. */}
+          {formatDateRange(group.last.at, group.first.at)}
         </td>
         <td className="px-4 py-2">
           <Badge label={group.first.who} tone="zinc" />

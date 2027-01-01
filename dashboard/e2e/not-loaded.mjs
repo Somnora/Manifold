@@ -762,6 +762,26 @@ async function auditTrail() {
   await page.close();
 }
 
+// In January most of the log is from last year, and did not say so (Phase 634).
+async function whichYear() {
+  const page = await newPage();
+  await page.clock.setSystemTime(new Date("2027-01-01T09:00:00"));
+  const entry = (id, at, action) => ({ id, at: new Date(at).toISOString(), actor: "system", action,
+    who: "Manifold", said: action, detail: `entry ${id}`, machines: [] });
+  await page.route((url) => url.pathname === "/audit", (route) => route.fulfill({ json: { older: false, entries: [
+    entry(5, "2027-01-01T08:30:00", "this morning"),
+    entry(4, "2026-12-31T17:59:00", "last evening"), entry(3, "2026-12-31T17:46:00", "last evening"),
+    entry(1, "2026-08-14T15:10:00", "last summer")] } }));
+  await visit(page, `${BASE}/history?tab=audit`, "/audit");
+  const row = (name) => page.getByRole("row").filter({ hasText: name });
+  for (const [name, date] of [["this morning", /^Jan 1, 08:30\sAM$/], ["last summer", /^Aug 14, 2026, 03:10\sPM$/],
+                              ["last evening", /^Dec 31, 2026, 0?5:46\s–\s0?5:59\sPM$/]]) {
+    const said = (await row(name).getByRole("cell").first().innerText()).trim();
+    ok(date.test(said), `a date of another year says which: "${said}"`);
+  }
+  await page.close();
+}
+
 // Which GPUs are free changes while the form is open, for days in the app. A
 // newer list must not change what somebody has in front of them (Phase 559).
 async function whatIsFree() {
@@ -893,7 +913,7 @@ async function whatIsFree() {
   await page.close();
 }
 
-const checks = [whatIsFree, auditTrail, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
+const checks = [whatIsFree, auditTrail, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
 await Promise.all(checks.map(run));

@@ -27646,3 +27646,13 @@ day is over.
 changes.
 
 **Not changed:** a launch whose end nobody saw has a range and no days (`unresolved`), and the warning's month is that of UTC.
+
+## 2027-01-01 - Phase 634: a date of another year says which
+
+The pages wrote every date as "Aug 14, 03:10 PM". On the first of January the whole history, the audit log and most files were from a year that nobody was told.
+
+**Decided:** a date has its year when it is not this one. A group of entries in the audit log says what both ends of its time share only once, so the longest dates of
+that table became shorter.
+
+**Alternatives:** always the year, which is the same word in each line of a list for eleven months; no time for what is older than half a year, as `ls` does it,
+because in an audit log the time counts.

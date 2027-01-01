@@ -10,13 +10,26 @@ export function formatMoney(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
-export function formatDate(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, {
+/** With the year where it is another one: in January most of a list is from last year. */
+function dateParts(date: Date): Intl.DateTimeFormatOptions {
+  return {
+    year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
-  });
+  };
+}
+
+export function formatDate(iso: string): string {
+  const date = new Date(iso);
+  return date.toLocaleString(undefined, dateParts(date));
+}
+
+/** "Aug 14, 5:46 – 5:59 PM": what both ends share is said once. */
+export function formatDateRange(from: string, to: string): string {
+  const first = new Date(from);
+  return new Intl.DateTimeFormat(undefined, dateParts(first)).formatRange(first, new Date(to));
 }
 
 export function formatDuration(seconds: number): string {
