@@ -2156,7 +2156,7 @@ class Orchestrator:
         if template is None:
             return None
         needed = engine_options.gpus(
-            template.name, templates_mod.effective_parameters(template, parameters))
+            template.original, templates_mod.effective_parameters(template, parameters))
         if needed == 1:
             return None
         has = spec.gpus if spec else self.gpus_of(instance_id)
@@ -2165,7 +2165,7 @@ class Orchestrator:
         machine = spec.name if spec else self.db.machine_name(instance_id)
         return (f"{machine} has {has} GPU{'s' * (has != 1)}, "
                 f"and {template.name} is to use {needed} "
-                f"({engine_options.GPUS_COME_FROM[template.name]})")
+                f"({engine_options.GPUS_COME_FROM[template.original]})")
 
     def no_place_for_files(self, template, instance_id: str) -> str | None:
         """Why a job cannot keep its files on this machine: it was launched

@@ -67,6 +67,8 @@ class ServingEndpoint:
     # task set served_model_name or an alias. None for a registered
     # endpoint: Manifold did not start it and does not know.
     source_model: str | None = None
+    # The bundled job that its template is, or is a copy of: which engine it runs.
+    original: str | None = None
 
     @property
     def key(self) -> str:
@@ -75,7 +77,9 @@ class ServingEndpoint:
         return f"{self.instance_id}:{self.port}"
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        said = asdict(self)
+        del said["original"]
+        return said
 
 
 def template_for_task(task: dict, templates: dict[str, JobTemplate],
@@ -260,7 +264,8 @@ def list_serving_endpoints(templates: dict[str, JobTemplate], db, *,
             continue
         if not _connected(connections, iid):
             continue
-        endpoint = task_endpoint(task, template_for_task(task, templates, db))
+        template = template_for_task(task, templates, db)
+        endpoint = task_endpoint(task, template)
         if endpoint is None:
             continue
         model_id, port = endpoint
@@ -271,7 +276,8 @@ def list_serving_endpoints(templates: dict[str, JobTemplate], db, *,
             instance_id=iid, port=port, model_id=model_id,
             task_id=task["id"], template=task["template"],
             registered=False, since=task.get("started_at"),
-            source_model=task_source_model(task)))
+            source_model=task_source_model(task),
+            original=template.original if template else task["template"]))
     for row in db.list_registered_endpoints(instance_id):
         iid, port = row["instance_id"], int(row["port"])
         if not _connected(connections, iid):

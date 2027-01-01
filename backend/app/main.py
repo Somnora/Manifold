@@ -166,7 +166,7 @@ from .storage import (LIST_LIMIT, MockStorage, S3AdapterStorage, StorageClient,
                       StorageError)
 from .strict_yaml import yes_or_no
 from .task_queue import SQLiteTaskQueue
-from .template_copy import original_of, own_copy
+from .template_copy import own_copy
 from .templates import (AUTOPILOT_AUTHOR, TemplateError, gpu_memory_needed, load_templates,
                         model_port, parse_template)
 from .run_capsules import (UNSTORABLE_TEXT, as_artifacts, build_capsule_snapshot,
@@ -1615,12 +1615,12 @@ def create_app(
     templates: dict = {}
     template_errors: dict = {}
     custom_names: set[str] = set()
-    bundled: dict = {}      # also those that a template of the user's stands in for
+    bundled_names: set[str] = set()
 
     def reload_templates() -> None:
         loaded, errors = load_templates(bundled_dir)
-        bundled.clear()
-        bundled.update(loaded)
+        bundled_names.clear()
+        bundled_names.update(loaded)
         custom, custom_errors = load_templates(custom_dir)
         loaded.update(custom)
         errors.update({f"custom/{k}": v for k, v in custom_errors.items()})
@@ -1643,6 +1643,10 @@ def create_app(
         from .templates import parse_template
         template = parse_template(yaml_text, source="custom",
                                   author_role=author_role)
+        if template.based_on and template.based_on not in bundled_names:
+            raise TemplateError(
+                f"template '{template.name}': based_on names no bundled job: "
+                f"'{template.based_on}'")
         custom_dir.mkdir(parents=True, exist_ok=True)
         replace_file(custom_dir / f"{template.name}.yaml", yaml_text)
         reload_templates()
@@ -5617,8 +5621,6 @@ def create_app(
             entry["favorite"] = t.name in favorites
             if entry["custom"]:
                 entry["yaml"] = template_text(t.name) or ""
-                if original := original_of(t, bundled.values()):
-                    entry["copy_of"] = original
             out.append(entry)
         out.sort(key=lambda e: (0, favorites.index(e["name"]))
                  if e["favorite"] else (1, 0))
@@ -5677,8 +5679,8 @@ def create_app(
         if template is None:
             raise HTTPException(404, f"Unknown template '{name}'")
         try:
-            own, text = own_copy(template, template_text(name), templates, req.parameters,
-                                 req.with_token)
+            own, text = own_copy(template, template_text(name), templates, bundled_names,
+                                 req.parameters, req.with_token)
         except TemplateError as exc:
             raise HTTPException(422, f"No copy was made: {exc}")
         return {"name": own, "yaml": text}
@@ -9431,7 +9433,8 @@ def create_app(
         # unconfigured/unreachable/unknown type: estimate time only
         rate_cents = spec.price_cents_per_hour if spec is not None else None
         result = estimate_job(
-            template, instance_type, durations, rate_cents
+            template, instance_type, durations, rate_cents,
+            templates[template].original
         ).to_dict()
         result["provider"] = resolved
         return result

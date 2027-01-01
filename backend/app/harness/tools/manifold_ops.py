@@ -650,7 +650,7 @@ async def _terminate_instance(ctx, args, principal):
 
 async def _list_templates(ctx, args, principal):
     return {"templates": [
-        {"name": t.name, "description": t.description, **models_to_start_with(t.name),
+        {"name": t.name, "description": t.description, **models_to_start_with(t.original),
          "parameters": [{"name": p.name, "type": p.type, "required": p.required,
                          "default": p.default, **p.limits(), **t.names_file(p.name)}
                         for p in t.parameters]}

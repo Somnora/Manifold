@@ -67,7 +67,7 @@ const NEXT: Record<string, { named: string; steps: NextStep[] }> = {
 
 function stepsAfter(task: Task, template: Template | undefined): NextStep[] {
   if (!template || task.status !== "succeeded") return [];
-  const next = NEXT[template.copy_of ?? (template.custom ? "" : template.name)];
+  const next = NEXT[template.based_on ?? (template.custom ? "" : template.name)];
   if (!next) return [];
   const given = (field: string) =>
     String(

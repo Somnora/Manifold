@@ -90,7 +90,7 @@ export default function JobsPage() {
   const [selected, setSelected] = useState("");
   const template = templates.find((t) => t.name === selected);
   // What the page knows about a bundled job is true for a copy of it too (Phase 657).
-  const job = template?.copy_of ?? selected;
+  const job = template?.based_on ?? selected;
   const engine = SHELVES[job];
   const { data: shelf } = usePolling(
     async () => (engine ? api.modelShelf(engine) : null),

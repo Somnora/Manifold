@@ -28022,11 +28022,22 @@ that Hugging Face gives only to the user's own token: the refusal says "a copy o
   The result is parsed and compared with what it should be; a file written in a way that is not known here gives the plain form instead. Nothing is saved until somebody presses Save.
 - Beside a refusal for such a model, and on the card of a job that failed for it, stands **Make a copy that gets my token**. Who gets the token stays as it was: nobody by itself, and only an admin can save such a template. The editor
   says what it means before.
-- A template whose command, environment, mounts and fields are those of a bundled job says so (`copy_of`). The Jobs page then helps with it as with the original: models to start with, earlier results, the drafted training config, what
-  to do next. It is worked out each time and not written into the file, so it stops being true when the command is changed.
+- The Jobs page helps with a copy as with the original: models to start with, earlier results, the drafted training config, what to do next. How it knows the original is in Phase 658.
 - After saving there is a button that opens the form of the new job.
 
-**Alternatives:** the config of one run with the path turned back into `{persistent}`: a job without fields, for one file. Giving the bundled training the token: the owner's decision, still open. A key `copy_of` in the file: it would go on
-saying so after the job had become another one.
+**Alternatives:** the config of one run with the path turned back into `{persistent}`: a job without fields, for one file. Giving the bundled training the token: the owner's decision, still open.
 
-**Not done:** what the backend knows by a bundled server's name (how many GPUs a value asks for, that it takes all of the GPU's memory) does not go for its copy.
+## 2027-01-01 - Phase 658: a copy of a job is treated like its original
+
+Much of what Manifold knows about a job goes by its name: how many GPUs `tensor_parallel` asks for, that vLLM takes all of the GPU's memory, which options a server would end with, which field names a model, which engine answers and how
+it loads adapters, how long it takes. Since Phase 657 a copy is one click away, and with its other name all of that was lost: a copy of `vllm-serve` with four GPUs was sent to a machine with one.
+
+**Decided**
+- A copy has the line `based_on: vllm-serve`, and `JobTemplate.original` is that name, or the template's own. Each rule that goes by a job's name asks for `original`. The name itself is for showing it and for finding the template.
+- The line is part of the frozen specification of a run, so a job that is sent later, or looked at after its template is gone, is still known.
+- Saving refuses a name that is no bundled job. Nothing is loosened by the line: the folders, the options a field lets through, who may save a template that gets a secret and the remote code rule look at the template itself.
+
+**Alternatives:** working it out by comparing the command, the environment and the mounts with the bundled jobs, as 657 first did: our start scripts change with most releases, and after an update a copy from before would have been a
+stranger without a word. Knowing the engine from the image: `vllm/vllm-openai` also runs other things, and a job's fields say more.
+
+**Not done:** a copy keeps the start script that it was made with. That the original has changed since is not said.

@@ -333,6 +333,8 @@ class JobTemplate:
     # True: the image is not made for ARM processors, so the job is kept away
     # from a GH200 (Phase 226). It would end there with "exec format error".
     x86_only: bool = False
+    # The bundled job that this one is a copy of (Phase 658). See `original`.
+    based_on: str = ""
     # Set: the job stays in the queue while that model is still loading.
     needs_model: NeedsModel | None = None
     # What has to be on the filesystem, written like a mount:
@@ -366,9 +368,16 @@ class JobTemplate:
         place = _named_by(self, parameter)
         return {"names_file": place} if place else {}
 
+    @property
+    def original(self) -> str:
+        """The bundled job that Manifold treats this one as: its own name, or the one
+        that it was copied from. Ask for this wherever a rule goes by a job's name."""
+        return self.based_on or self.name
+
     def to_api(self) -> dict:
         return {
             "name": self.name,
+            **({"based_on": self.based_on} if self.based_on else {}),
             "description": self.description,
             "image": self.image,
             "command": self.command,
@@ -452,7 +461,8 @@ def _validate_mount(host: str, template_name: str) -> None:
 KNOWN_KEYS = {
     "": ("name", "description", "image", "command", "parameters", "volumes",
          "ports", "env", "gpu", "role", "secret_env", "network", "cluster",
-         "user", "entrypoint", "x86_only", "needs_model", "needs_files"),
+         "user", "entrypoint", "x86_only", "needs_model", "needs_files",
+         "based_on"),
     "parameters": ("name", "type", "description", "default", "choices", "min",
                    "max", "or_repo", "arg_allowlist"),
     "volumes": ("host", "container", "read_only", "fallback_ephemeral",
@@ -818,6 +828,11 @@ def parse_template(text: str, source: str = "<inline>", *,
 
     needs_files = _parse_needs_files(raw.get("needs_files"), name, declared)
 
+    based_on = raw.get("based_on") or ""
+    if not isinstance(based_on, str):
+        raise TemplateError(
+            f"template '{name}': based_on must be the name of a bundled job")
+
     secret_env = raw.get("secret_env") or []
     if not isinstance(secret_env, list) or not all(
             isinstance(k, str) for k in secret_env):
@@ -873,7 +888,7 @@ def parse_template(text: str, source: str = "<inline>", *,
         command=command, parameters=parameters, volumes=volumes, ports=ports,
         env=env, gpu=gpu, network=network, user=user, entrypoint=entrypoint,
         x86_only=x86_only, needs_model=needs_model, warnings=warnings, role=role,
-        needs_files=needs_files,
+        needs_files=needs_files, based_on=based_on,
         secret_env=tuple(dict.fromkeys(secret_env)),
         cluster=cluster,
     )
@@ -1167,7 +1182,7 @@ _MODEL_NAMES = {("vllm-serve", "speculative_model"), ("llamacpp-serve", "model")
 def names_model(template: JobTemplate, parameter: TemplateParameter) -> bool:
     """Whether the parameter takes the name of a model on Hugging Face."""
     return (parameter.or_repo or parameter.name == MODEL_ID_PARAMETER
-            or (template.name, parameter.name) in _MODEL_NAMES)
+            or (template.original, parameter.name) in _MODEL_NAMES)
 
 
 def quoted_placeholders(command: str) -> set[str]:
@@ -1255,7 +1270,7 @@ def parameter_value_problems(template: JobTemplate,
     """
     problems = [f"parameter '{p.name}' {said}" for p in template.parameters
                 if p.name in values and (said := p.refuses(values[p.name]))]
-    problems += engine_options.problems(template.name, values)
+    problems += engine_options.problems(template.original, values)
     flag_params = [p.name for p in template.parameters if p.arg_allowlist]
     for p in template.parameters:
         if p.type != "string":

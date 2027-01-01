@@ -2930,10 +2930,10 @@ class Dispatcher:
         if template is None:
             return False
         values = effective_parameters(template, task.get("parameters") or {})
-        if not engine_options.takes_all_memory(template.name, values):
+        if not engine_options.takes_all_memory(template.original, values):
             return False
         has = self.orchestrator.gpus_of(iid)
-        return has is not None and engine_options.gpus(template.name, values) >= has
+        return has is not None and engine_options.gpus(template.original, values) >= has
 
     def _who_answers(self, server: dict) -> dict:
         """The task whose port this server's questions go to. Of a server across a
@@ -4939,7 +4939,7 @@ class Dispatcher:
                                ) -> str | None:
         """Why this server cannot load its model on any machine, as a plan says it
         (Phase 401). With the Python from the model's repo nobody can tell."""
-        engine = SERVER_ENGINES.get(template.name)
+        engine = SERVER_ENGINES.get(template.original)
         ref = serving.task_source_model({"parameters": parameters})
         if (engine is None or self._model_lookup is None or not ref
                 or str(ref).startswith("/") or parameters.get("allow_remote_code")):
@@ -4995,13 +4995,13 @@ class Dispatcher:
         no more context than its model reads (Phase 403), and on vLLM as much as fits
         when that much does not fit on the GPUs (Phase 404)."""
         ref = str(parameters.get("model_id") or "")
-        if (template.name not in ("vllm-serve", "sglang-serve") or not ref
+        if (template.original not in ("vllm-serve", "sglang-serve") or not ref
                 or ref.startswith("/") or self._model_lookup is None):
             return parameters
         before = effective_parameters(template, parameters)
         try:
             model = await self._model_lookup(ref, self.settings.hf_token)
-            other = has_to_start_with(model, SERVER_ENGINES[template.name], before)
+            other = has_to_start_with(model, SERVER_ENGINES[template.original], before)
         except Exception:           # noqa: BLE001 - nobody can tell; the server will
             logger.debug("model lookup before a server failed", exc_info=True)
             return parameters
@@ -5010,8 +5010,8 @@ class Dispatcher:
                f"reads at most {longest_text(model)} tokens")
         try:
             values = {**before, **other}
-            if (template.name == "vllm-serve" and model.get("weights_gb")
-                    and engine_options.loads_less(template.name, values) is False
+            if (template.original == "vllm-serve" and model.get("weights_gb")
+                    and engine_options.loads_less(template.original, values) is False
                     and (cards := await self._cards_gb(conn))
                     and too_much_context(model, values, max(cards))):
                 why = (f"leaves too little GPU memory for {values['max_context']} tokens "
@@ -5034,11 +5034,11 @@ class Dispatcher:
         values = effective_parameters(template, parameters)
         ref = str(values.get("model_id") or "")
         if (self._model_lookup is None or not ref or ref.startswith("/")
-                or engine_options.loads_less(template.name, values) is not False):
+                or engine_options.loads_less(template.original, values) is not False):
             return None
         try:
             least = least_on_gpu_gb(await self._model_lookup(ref, self.settings.hf_token),
-                                    SERVER_ENGINES[template.name])
+                                    SERVER_ENGINES[template.original])
             if least is None:
                 return None
             cards = await self._cards_gb(conn)
@@ -5046,9 +5046,9 @@ class Dispatcher:
             logger.debug("comparing a model with the GPUs failed", exc_info=True)
             return None
         # With several copies of the model each has its own share of the GPUs.
-        used = engine_options.gpus(template.name, {
+        used = engine_options.gpus(template.original, {
             "tensor_parallel": values.get("tensor_parallel")})
-        copies = engine_options.gpus(template.name, values) // used
+        copies = engine_options.gpus(template.original, values) // used
         if not cards or least <= max(cards) * used:
             return None
         more = next((n for n in (2, 4, 8) if n * copies <= len(cards)

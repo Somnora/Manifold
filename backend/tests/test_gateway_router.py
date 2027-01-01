@@ -389,7 +389,7 @@ class Fleet:
             template="vllm-serve", ready=True):
         self.registry.append(SimpleNamespace(
             instance_id=instance, port=port, task_id=f"t-{instance}-{port}",
-            model_id=model_id, template=template, registered=False,
+            model_id=model_id, template=template, original=template, registered=False,
             since="2026-12-10T11:00:00+00:00"))
         self.mocks.setdefault(instance, MockModelClient(model_id))
         self.ready[(instance, port)] = ready

@@ -18,9 +18,10 @@ agent is scaffolding, not a dependency.
   with validation on save; errors come back verbatim.
 - From a job that is there: choose it on the Jobs page and press **Make my own
   copy** below its form. The editor opens with its YAML under a new name, and
-  what you filled in stands there as the defaults. As long as the copy still does
-  the same as the original, the page helps with it in the same way: models to start
-  with, files of earlier jobs, and what to do next.
+  what you filled in stands there as the defaults. Its line `based_on:` names the
+  original, and Manifold treats the copy like it: models to start with, what to do
+  next, how many GPUs it needs, which engine answers. Take the line out when you
+  turn the job into something else.
 - An agent: the MCP tool `save_template(yaml_text)`. A good prompt:
   "We proved this pipeline works. Save it as a Manifold template named
   `sketch-to-3d`, parameterizing the input directory and the resolution."

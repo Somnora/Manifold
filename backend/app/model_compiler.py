@@ -957,7 +957,7 @@ def parser_advice(template, parameters: dict) -> dict:
     does not have (Phase 616), else {}. Said to
     whoever queues it and whoever looks at it (Phase 374). Another parser that
     somebody chose is left alone."""
-    engine = {"vllm-serve": "vllm", "sglang-serve": "sglang"}.get(template.name)
+    engine = {"vllm-serve": "vllm", "sglang-serve": "sglang"}.get(template.original)
     title = {"vllm": "vLLM", "sglang": "SGLang"}.get(engine)
     model = str(parameters.get("model_id") or "")
     needs = (parsers_by_name(model) or {}).get(engine) or {}

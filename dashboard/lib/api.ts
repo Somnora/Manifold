@@ -790,8 +790,8 @@ export type Template = {
   // User-authored template (editable/deletable); yaml is its raw source.
   custom?: boolean;
   yaml?: string;
-  // The bundled job that this one is a copy of, as long as it still does the same.
-  copy_of?: string;
+  // The bundled job that this one is a copy of.
+  based_on?: string;
   // Pinned by the user; the backend already sorts favorites first.
   favorite?: boolean;
 };

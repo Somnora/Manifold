@@ -98,6 +98,8 @@ class Endpoint:
     task_id: str
     model_id: str                  # what Manifold registered it under
     template: str | None = None
+    # The bundled job that the template is, or is a copy of.
+    original: str | None = None
     registered: bool = False
     since: str | None = None
     ready: bool = False
@@ -118,7 +120,7 @@ class Endpoint:
         server or a custom template cannot, so the server's own word is
         used: SGLang names adapters differently from vLLM, and guessing
         wrong sends an adapter request to the base model."""
-        return engine_for_template(self.template) or self.engine_hint
+        return engine_for_template(self.original or self.template) or self.engine_hint
 
     @property
     def served_ids(self) -> tuple[str, ...]:
@@ -1042,6 +1044,7 @@ class Gateway:
             out.append(Endpoint(
                 instance_id=ep.instance_id, port=ep.port, task_id=ep.task_id,
                 model_id=ep.model_id, template=ep.template,
+                original=ep.original,
                 registered=ep.registered, since=getattr(ep, "since", None),
                 ready=bool(view.get("ready")), error=view.get("error"),
                 served=tuple(tuple(pair) for pair in served)
@@ -1636,7 +1639,7 @@ class Gateway:
         # was meant. Registered endpoints (no template) might be anything.
         capable = [ep for ep in on_box
                    if ep.template is None
-                   or engine_for_template(ep.template) is not None]
+                   or engine_for_template(ep.original or ep.template) is not None]
         if len(capable) == 1:
             return capable[0]
         raise RouteError(
@@ -1657,7 +1660,7 @@ class Gateway:
                 "loras": [name for name, parent in ep.served if parent]
                 if ep.ready and ep.served is not None else None,
                 "takes_loras": takes_loras(
-                    ep.template, task and task["parameters"])})
+                    ep.original or ep.template, task and task["parameters"])})
         return found
 
     async def lora(self, action: str, instance_id: str, *, name,
@@ -1680,8 +1683,8 @@ class Gateway:
         ep = self._lora_endpoint(instance_id, port)
         if action == "load":
             await self._refuse_taken_name(name, ep)
-        engine = engine_for_template(ep.template)
-        if ep.template == "llamacpp-serve":
+        engine = engine_for_template(ep.original or ep.template)
+        if (ep.original or ep.template) == "llamacpp-serve":
             raise RouteError(
                 409, f"The llamacpp-serve server on port {ep.port} cannot "
                      f"load LoRA adapters while running (vllm-serve and "

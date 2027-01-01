@@ -97,6 +97,8 @@ def template_spec_yaml(template: JobTemplate) -> str:
         "image": template.image,
         "command": template.command,
     }
+    if template.based_on:
+        raw["based_on"] = template.based_on
     if template.parameters:
         raw["parameters"] = [
             {

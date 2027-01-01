@@ -5,9 +5,8 @@ import difflib
 import re
 
 import pytest
-import yaml
 
-from app.template_copy import free_name, original_of, own_copy
+from app.template_copy import free_name, own_copy
 from app.templates import TemplateError, parse_template
 from tests.test_no_machine_without_the_files import TEMPLATES
 from tests.test_template_values import REPO
@@ -32,12 +31,14 @@ def saved(text: str, role="admin"):
 @pytest.mark.parametrize("name", sorted(TEMPLATES))
 def test_a_copy_of_each_job_can_be_saved_and_does_the_same(name):
     template = TEMPLATES[name]
-    own, text = own_copy(template, text_of(name), TEMPLATES, {})
+    own, text = own_copy(template, text_of(name), TEMPLATES, TEMPLATES, {})
     assert own == f"my-{name}"
     copy = saved(text)
     assert copy.name == own and copy.parameters == template.parameters
-    assert changed(text_of(name), text) == [f"- name: {name}", f"+ name: {own}"]
-    assert original_of(copy, TEMPLATES.values()) == name
+    assert changed(text_of(name), text) == [
+        f"- name: {name}", f"+ name: {own}", f"+ based_on: {name}"]
+    assert copy.original == name and own_copy(copy, text, {own}, TEMPLATES, {})[1] == (
+        text.replace(f"name: {own}", f"name: {own}-2", 1))
 
 
 @pytest.mark.parametrize("name", sorted(TEMPLATES))
@@ -62,44 +63,45 @@ def test_what_was_filled_in_becomes_the_default(name):
         values[p.name] = value
         if value is None:
             value = VALUES[p.type]
-    text = own_copy(template, text_of(name), TEMPLATES, values)[1]
+    text = own_copy(template, text_of(name), TEMPLATES, TEMPLATES, values)[1]
     copy = saved(text)
     assert {p.name: p.default for p in copy.parameters} == {
         name: value for name, value in values.items()}
     assert not any(p.required for p in copy.parameters)
     lines = changed(text_of(name), text)
-    assert all(line[2:].strip().startswith(("name:", "default:", "- name:", "- {", "{"))
+    assert all(line[2:].strip().startswith(("name:", "based_on:", "default:", "- name:", "- {", "{"))
                or line.startswith("-") for line in lines), lines
     # The comments of the file are all there.
     assert [x for x in text.splitlines() if x.lstrip().startswith("#")] == [
         x for x in text_of(name).splitlines() if x.lstrip().startswith("#")]
-    assert original_of(copy, TEMPLATES.values()) == name
+    assert copy.original == name
 
 
 def test_only_what_differs_from_the_default_is_written():
     template = TEMPLATES["axolotl-finetune"]
-    text = own_copy(template, text_of(template.name), TEMPLATES,
+    text = own_copy(template, text_of(template.name), TEMPLATES, TEMPLATES,
                     {"config_path": "a.yaml", "output_dir": "lora-out"})[1]
     assert changed(text_of(template.name), text) == [
-        "- name: axolotl-finetune", "+ name: my-axolotl-finetune", "+     default: a.yaml"]
-    assert own_copy(template, text_of(template.name), TEMPLATES, {"config_path": ""})[1] == (
-        text_of(template.name).replace("name: axolotl", "name: my-axolotl", 1))
+        "- name: axolotl-finetune", "+ name: my-axolotl-finetune",
+        "+ based_on: axolotl-finetune", "+     default: a.yaml"]
+    assert own_copy(template, text_of(template.name), TEMPLATES, TEMPLATES, {"config_path": ""})[1] == (
+        text_of(template.name).replace("name: axolotl-finetune", "name: my-axolotl-finetune\n"
+                                       "based_on: axolotl-finetune", 1))
 
 
 def test_a_copy_that_is_given_the_token():
     template = TEMPLATES["axolotl-finetune"]
-    text = own_copy(template, text_of(template.name), TEMPLATES, {}, with_token=True)[1]
+    text = own_copy(template, text_of(template.name), TEMPLATES, TEMPLATES, {}, with_token=True)[1]
     assert saved(text).secret_env == ("HF_TOKEN",)
     assert text.endswith("\nsecret_env: [HF_TOKEN]\n")
     with pytest.raises(TemplateError, match="only an admin may save"):
         saved(text, "operator")
-    assert original_of(saved(text), TEMPLATES.values()) == template.name
     # One that has it already stays as it is, and one with another secret keeps that.
     vllm = TEMPLATES["vllm-serve"]
-    assert own_copy(vllm, text_of(vllm.name), TEMPLATES, {}, True)[1].count("secret_env:") == (
+    assert own_copy(vllm, text_of(vllm.name), TEMPLATES, TEMPLATES, {}, True)[1].count("secret_env:") == (
         text_of(vllm.name).count("secret_env:"))
     ray = TEMPLATES["ray-cluster"]
-    both = own_copy(ray, text_of(ray.name), TEMPLATES, {}, True)[1]
+    both = own_copy(ray, text_of(ray.name), TEMPLATES, TEMPLATES, {}, True)[1]
     assert saved(both).secret_env == ("RAY_AUTH_TOKEN", "HF_TOKEN")
 
 
@@ -128,7 +130,7 @@ volumes: []
 
 def test_a_file_that_somebody_else_wrote():
     template = saved(OWN)
-    name, text = own_copy(template, OWN, {"mine", "my-mine"},
+    name, text = own_copy(template, OWN, {"mine", "my-mine"}, TEMPLATES,
                           {"a": "1, 2", "b": "4", "c": "x y", "d": "z"})
     assert name == "my-mine-2"
     assert [(p.name, p.default) for p in saved(text).parameters] == [
@@ -136,7 +138,7 @@ def test_a_file_that_somebody_else_wrote():
     assert "# mine\n" in text and "# its name" in text and "# a comment" in text
     # Written in a way that is not known here, or not there at all.
     for odd in ("{" + "name: mine}", "a: [", "", None, OWN.replace('"mine"', "other") * 2):
-        name, text = own_copy(template, odd, (), {"a": "1"})
+        name, text = own_copy(template, odd, (), (), {"a": "1"})
         assert saved(text).parameters[0].default == "1" and saved(text).name == "my-mine"
 
 
@@ -148,16 +150,6 @@ def test_a_free_name():
     assert free_name("my-x-2", {"my-x", "my-x-2"}) == "my-x-3"
 
 
-def test_what_is_no_copy_any_more():
-    template = TEMPLATES["lora-merge"]
-    text = own_copy(template, text_of("lora-merge"), TEMPLATES, {})[1]
-    other = yaml.safe_load(text)
-    other["image"] = "ubuntu:24.04"
-    assert original_of(saved(yaml.safe_dump(other)), TEMPLATES.values()) == "lora-merge"
-    other["command"] += " --more"
-    assert original_of(saved(yaml.safe_dump(other)), TEMPLATES.values()) is None
-
-
 def test_over_http(client):
     answer = client.post("/templates/gpu-smoke/copy", json={"parameters": {}})
     assert answer.status_code == 200
@@ -165,8 +157,8 @@ def test_over_http(client):
     assert copy["name"] == "my-gpu-smoke"
     assert client.post("/templates/custom", json={"yaml": copy["yaml"]}).status_code == 201
     listed = {t["name"]: t for t in client.get("/templates").json()["templates"]}
-    assert listed["my-gpu-smoke"]["copy_of"] == "gpu-smoke"
-    assert "copy_of" not in listed["gpu-smoke"]
+    assert listed["my-gpu-smoke"]["based_on"] == "gpu-smoke"
+    assert "based_on" not in listed["gpu-smoke"]
     again = client.post("/templates/my-gpu-smoke/copy", json={}).json()
     assert again["name"] == "my-gpu-smoke-2"
     assert client.post("/templates/nothing/copy", json={}).status_code == 404
@@ -177,14 +169,6 @@ def test_over_http(client):
         "parameters": {"output_format": "nope"}})
     assert unfit.status_code == 422 and "output_format" in unfit.json()["detail"]
     client.delete("/templates/custom/my-gpu-smoke")
-
-
-def test_one_that_stands_in_for_a_bundled_job_is_still_its_copy(client):
-    text = text_of("gpu-smoke").replace("description: ", "description: Mine. ", 1)
-    assert client.post("/templates/custom", json={"yaml": text}).status_code == 201
-    listed = {t["name"]: t for t in client.get("/templates").json()["templates"]}
-    assert listed["gpu-smoke"]["custom"] and listed["gpu-smoke"]["copy_of"] == "gpu-smoke"
-    client.delete("/templates/custom/gpu-smoke")
 
 
 async def test_the_page_knows_the_refusal_that_a_copy_helps_with():

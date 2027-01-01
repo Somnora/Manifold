@@ -1019,7 +1019,7 @@ class Autopilot:
             {
                 "name": t.name,
                 "description": t.description,
-                **models_to_start_with(t.name),
+                **models_to_start_with(t.original),
                 "parameters": [
                     {"name": p.name, "type": p.type,
                      "required": p.required, "default": p.default, **p.limits()}

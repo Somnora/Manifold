@@ -92,6 +92,7 @@ def estimate_job(
     instance_type: str,
     durations_seconds: list[float],
     hourly_rate_cents: int | None,
+    original: str = "",
 ) -> Estimate:
     """Estimate runtime + cost for `template` on `instance_type`.
 
@@ -101,6 +102,7 @@ def estimate_job(
       1 .. MEASURED_MIN_RUNS-1 -> "rough"  (median, but still learning)
       0                     -> "rough"  (coarse per-template default), or
                                "none" when the template has no fixed runtime.
+    `original`: the bundled job that the template is a copy of; the default is its.
     """
     rate = (hourly_rate_cents or 0) / 100.0
 
@@ -125,7 +127,7 @@ def estimate_job(
                         conf, basis, n)
 
     # No history for this pair — fall back to the coarse default.
-    default = DEFAULT_MINUTES.get(template, 15)
+    default = DEFAULT_MINUTES.get(original or template, 15)
     if default is None:
         return Estimate(
             template, instance_type, None, None, "none",

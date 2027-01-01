@@ -26,15 +26,17 @@ def free_name(name: str, taken) -> str:
     return own
 
 
-def own_copy(template: JobTemplate, text: str | None, taken, values: dict,
+def own_copy(template: JobTemplate, text: str | None, taken, bundled, values: dict,
              with_token: bool = False) -> tuple[str, str]:
     """(name, YAML) of a copy that can be saved as it is. `text` is the template's own
     file, None when there is none. `values` become defaults; an empty one counts as not
     filled in. `with_token`: what it runs is given the HuggingFace token, which only an
-    admin may save. Raises TemplateError with what cannot be a default."""
+    admin may save. `bundled`: the names of the jobs that come with Manifold; a copy of
+    one says so (Phase 658). Raises TemplateError with what cannot be a default."""
     defaults = _typed(template, values)
     wanted = replace(
         template, name=free_name(template.name, taken),
+        based_on=template.original if template.original in bundled else "",
         parameters=[replace(p, default=defaults.get(p.name, p.default))
                     for p in template.parameters],
         secret_env=tuple(dict.fromkeys((*template.secret_env, *[TOKEN] * with_token))))
@@ -47,15 +49,6 @@ def own_copy(template: JobTemplate, text: str | None, taken, values: dict,
     except (TemplateError, yaml.YAMLError, LookupError, ValueError, AttributeError, TypeError):
         pass                                # written in a way that is not known here
     return wanted.name, spec
-
-
-def original_of(template: JobTemplate, bundled) -> str | None:
-    """The bundled job that this one is a copy of, as long as it still does the same: then
-    what the pages know about that one is true for it. Its image, its defaults and the
-    memory that it asks for may differ."""
-    def does(one: JobTemplate):
-        return one.command, one.env, one.volumes, [(p.name, p.type) for p in one.parameters]
-    return next((one.name for one in bundled if does(one) == does(template)), None)
 
 
 def _typed(template: JobTemplate, values: dict) -> dict:
@@ -79,6 +72,9 @@ def _edited(text: str, wanted: JobTemplate, defaults: dict) -> str:
     root = yaml.compose(text, Loader=yaml.SafeLoader)
     top = _fields(root)
     edits = [_instead(text, top["name"][1], wanted.name)]
+    if wanted.based_on and "based_on" not in top:
+        at = top["name"][1].end_mark.index
+        edits.append((at, at, f"\nbased_on: {wanted.based_on}"))
     for node in top["parameters"][1].value if "parameters" in top else ():
         fields = _fields(node)
         key, name = fields["name"]
