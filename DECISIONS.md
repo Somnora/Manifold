@@ -27780,3 +27780,16 @@ about a job, all 16 jobs were still listed, and since Phase 638 the Jobs page sh
 
 **Alternatives:** the page reads the kind and the `ref` itself, which means a second list of their forms, and links that lead nowhere; showing the whole history down to the old job, which asks for the log of every failed
 one on the way (Phase 638); a page of its own for each job.
+
+## 2027-01-01 - Phase 643: the idle notice names its machine and says what it adds up
+
+It is the most frequent notification in the database of an app in daily use (14 of 36), and it said "gpu_1x_a100_sxm4 has been idle for 30 minutes". Twice it rang in the same minute for two machines
+of one type, with the same words. Every other notification has called a machine by its name since Phase 487.
+
+It also counted something else than it said: the idle minutes since the launch are added up (`spend.idle_spend`), and the text claimed they were the last ones, without a break.
+
+**Decided:** the name from `db.machine_name`, and "for 30 minutes in all" with what that cost. When it rings is as before: once for each machine, from 30 minutes and $1.
+
+**Measured:** for four of the 14 the samples are still kept. Each of those machines had been idle without a break, so the old words were true there; the change is for a machine that works in between.
+
+**Alternatives:** counting only the last stretch without a break. A model server that answers once in 20 minutes would then never be mentioned, and its idle hours are what this notice is for.

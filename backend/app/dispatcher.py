@@ -7255,16 +7255,17 @@ class Dispatcher:
             if (idle_seconds < policy.notify_after_seconds
                     or idle_usd < policy.notify_usd):
                 return
-            gpu = (launch.get("launched_type") or launch.get("requested_type")
-                   or "This instance")
+            # Two machines of one type are told apart by their names. And the
+            # minutes are added up since the launch: they need not be in a row.
+            minutes = round(idle_seconds / 60)
             self.notifier.notify_once(
                 "instance_idle",
-                f"{gpu} has been idle for {round(idle_seconds / 60)} minutes",
-                f"It has stayed at or below {policy.util_pct:g}% average GPU "
-                f"utilization for {round(idle_seconds / 60)} minutes, which "
-                f"is ${idle_usd:.2f} of idle spend so far. That can be "
-                f"normal for a served model between requests. If it is not, "
-                f"give it work or terminate it.",
+                f"{self.db.machine_name(instance_id)} has been idle for {minutes} "
+                f"minutes in all",
+                f"Of the time since its launch its GPUs did next to nothing for "
+                f"{minutes} minutes ({policy.util_pct:g}% in use or less), and that cost "
+                f"${idle_usd:.2f}. A model that waits for requests can look like "
+                f"this. Otherwise give the machine work, or end it.",
                 ref=f"idle:{instance_id}",
             )
         except Exception:   # noqa: BLE001 - reporting must never break sampling

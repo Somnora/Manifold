@@ -320,13 +320,17 @@ async def test_idle_instance_pings_once_with_the_money(tmp_path, db):
     dispatcher = make_dispatcher(tmp_path, db,
                                  notifier=make_notifier(db, pings))
 
+    db.set_instance_name("i-1", "my trainer")
     await dispatcher._sample_telemetry_once()
     await dispatcher._sample_telemetry_once()     # deduped, not a second ping
 
     rows = [n for n in db.list_notifications()if n["kind"] == "instance_idle"]
     assert len(rows) == 1
     assert len(pings) == 1
-    assert "gpu_8x_h100" in rows[0]["title"]
+    # Its name: two of one type rang at the same minute, and nobody could tell
+    # them apart. And the minutes are a sum (Phase 643).
+    assert rows[0]["title"].startswith("my trainer has been idle for ")
+    assert rows[0]["title"].endswith(" minutes in all")
     assert "$" in rows[0]["body"]
     assert rows[0]["ref"] == "idle:i-1"
 
