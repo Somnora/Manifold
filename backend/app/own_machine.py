@@ -30,10 +30,12 @@ def suits(orchestrator, template, parameters: dict, spec, provider: str) -> bool
 
 async def check(orchestrator, template, parameters: dict, *, provider: str | None,
                 gpu_type: str | None, region: str | None,
-                filesystem: str | None, created_by: str | None) -> float:
+                filesystem: str | None, created_by: str | None,
+                brings: list[str] | None = None, follows: bool = False) -> float:
     """What the machine costs per hour. Raises LaunchRejected for a job that
     would pay one in vain, or that could never get one. `provider` as it was
-    asked for: None is the default cloud."""
+    asked for: None is the default cloud. `brings`: where the files go that come
+    with the job. `follows`: it runs after others, which may write what it reads."""
     named, provider = provider, orchestrator.resolve_provider(provider or None, gpu_type)
     if template.is_server:
         # The machine is given back when its job ends, and neither the
@@ -92,6 +94,11 @@ async def check(orchestrator, template, parameters: dict, *, provider: str | Non
     await orchestrator.check_later_launch(
         instance_type=gpu_type, region=region, filesystem=filesystem,
         provider=provider, created_by=created_by)
+    if orchestrator.stored_files is not None and not follows:
+        why = await orchestrator.stored_files.not_there(
+            template, parameters, filesystem, brings or [])
+        if why:
+            raise LaunchRejected(422, f"Nothing was queued: {why}")
     return types[gpu_type].price_in(region) / 100
 
 
@@ -122,7 +129,7 @@ async def queue_for_an_agent(orchestrator, queue, template, parameters: dict,
     where = {"gpu_type": args.get("instance_type"), "region": args.get("region"),
              "filesystem": args.get("filesystem")}
     await check(orchestrator, template, coerced, provider=args.get("provider"),
-                created_by=created_by, **where)
+                created_by=created_by, brings=[file["path"] for file in files or []], **where)
     snapshot = build_capsule_snapshot(
         template=template, parameters=coerced, auto_manage=True, provider=provider,
         target_instance_id=None, dependency_graph=[], created_by=created_by,

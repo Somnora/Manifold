@@ -5808,7 +5808,9 @@ def create_app(
                 raise HTTPException(exc.status_code, exc.detail)
             # Fail fast here; the guarded launch path validates again (and
             # enforces budget/concurrency) when the lifecycle actually fires.
-            await _check_own_machine(template, parameters, req.provider, req.model_dump())
+            await _check_own_machine(
+                template, parameters, req.provider, req.model_dump(),
+                brings=[file.path for file in req.files], follows=bool(req.depends_on))
         depends_on = _validate_dependencies(req.depends_on)
         for artifact in req.input_artifacts:
             if not isinstance(artifact, dict) or not artifact.get("path"):
@@ -6021,7 +6023,8 @@ def create_app(
         replay_provider = env.get("provider") or "lambda"
         if auto_manage:
             await _check_own_machine(template, parameters, replay_provider, {
-                key: env.get(key) for key in ("gpu_type", "region", "filesystem")})
+                key: env.get(key) for key in ("gpu_type", "region", "filesystem")},
+                brings=[file["path"] for file in snapshot.get("files") or []])
 
         replay_snapshot = build_capsule_snapshot(
             template=template,
@@ -6113,12 +6116,12 @@ def create_app(
         return {spec.name: spec for spec in specs}
 
     async def _check_own_machine(template, parameters: dict, provider: str | None,
-                                 where: dict) -> None:
+                                 where: dict, **what) -> None:
         try:
             await own_machine.check(
                 orchestrator, template, parameters, provider=provider,
                 gpu_type=where["gpu_type"], region=where["region"],
-                filesystem=where["filesystem"], created_by=current_principal())
+                filesystem=where["filesystem"], created_by=current_principal(), **what)
         except LaunchRejected as exc:
             raise HTTPException(exc.status_code, exc.detail)
 
@@ -8240,6 +8243,10 @@ def create_app(
     async def _lambda_disks() -> list[str]:
         return [fs.name for fs in await lambda_client.list_filesystems()]
 
+    async def _disk(name: str) -> FilesystemInfo | None:
+        return next((fs for fs in await lambda_client.list_filesystems()
+                     if fs.name == name), None)
+
     async def _readable_disk(name: str) -> StorageClient:
         try:
             return await _storage_for(name)
@@ -8247,7 +8254,9 @@ def create_app(
             raise NoKeys from exc
 
     own_models = OwnModels(_lambda_disks, _readable_disk, made_up=mock)
-    orchestrator.stored_files = StoredFiles(orchestrator, _lambda_disks, _readable_disk)
+    orchestrator.stored_files = StoredFiles(
+        orchestrator, _lambda_disks, _readable_disk, about=_disk,
+        ends=lambda task: not dispatcher._is_server(task), made_up=mock)
 
     async def _model_metadata(model_ref: str, filesystem: str | None = None) -> dict:
         """What is known about the model. A failed lookup is reported in

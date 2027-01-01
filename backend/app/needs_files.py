@@ -18,6 +18,7 @@ NOT_THERE_EXIT = 66                     # sysexits.h: EX_NOINPUT
 LOOK_AGAIN = (3, 5, 7)                  # seconds before each further look
 NAMES = 20
 CONFIG_BYTES = 200_000
+DID_NOT_RUN = "The job did not run: "
 
 
 def wanted(template: JobTemplate, parameters: dict) -> list[str]:
@@ -153,10 +154,13 @@ def what_is_missing(said: str, filesystem: str) -> str | None:
     root = f"{volumes.mount_path(filesystem)}/"
     if not path.startswith(root):
         return None
-    path = path.removeprefix(root)
+    return f"{DID_NOT_RUN}{not_on(filesystem, path.removeprefix(root), there)}"
+
+
+def not_on(filesystem: str, path: str, there: list[str]) -> str:
+    """`there`: what is in its folder instead, which mostly shows the right name."""
     folder = path.rpartition("/")[0]
     names = ", ".join(there[:NAMES]) + (", ..." if len(there) > NAMES else "")
     where = f"in {folder}" if folder else "at the top of it"
-    return (f"The job did not run: {path} is not on {filesystem}. "
-            + (f"What is {where}: {names}" if there else
-               f"There is nothing {where}."))
+    return (f"{path} is not on {filesystem}. "
+            + (f"What is {where}: {names}" if there else f"There is nothing {where}."))

@@ -27948,3 +27948,22 @@ for. Agents over MCP have had `list_persistent_files` from the start.
 and the description of `manifold_ops` is full. Sending the whole tree of files: a model cache alone has thousands.
 
 **Not measured:** how much more often a model finishes such a goal. No real model was asked.
+
+## 2027-01-01 - Phase 654: no machine is rented only for a job whose file is not there
+
+A job that gets a machine only for itself was asked for its files when that machine was up: about a quarter of an hour, and up to some dollars, for "configs/suport.yaml is not on manifold-data". Phase 313 had left it at
+that, because nothing says how soon Lambda's storage shows a new file, and a wrong "not there" would stop a job that is right.
+
+**Decided**
+- Whoever queues such a job hears at once that a file is missing, and what is in its folder instead: the form, agents over MCP, Autopilot before a person is asked, and the agent sessions. Nothing is queued then. The same for
+  a file that a training's config names.
+- Only when it is certain. Either a connected machine that has the filesystem says so, asked twice as by the dispatcher. Or Lambda's storage does not show it, and Lambda says that no machine has the filesystem now, and
+  Manifold knows of none that had it in the last hour. So what a machine wrote has had an hour to show up.
+- Nothing is refused when another job may still write the file (one that is queued or runs there, or goes to any machine), when the job runs after another, when the file comes with the job, without S3 keys, when the storage
+  gives no answer within 10 seconds, or when it shows no file at all on a filesystem that Lambda calls used.
+- The dispatcher asks the machine as before. It is the one who knows for every job.
+
+**Alternatives:** asking again right before the machine is rented: a job that waited for its turn mostly follows others, whose files may not show yet. A warning instead of a refusal: the machine is rented some seconds later,
+and agents do not read warnings of a job that was accepted. A switch "queue it anyway": a job whose file is really there is refused only if Lambda's storage misses it for an hour.
+
+**Not measured:** how soon Lambda's storage shows a file that a machine wrote. Their guide does not say it, and nobody tried it: that needs a rented machine.

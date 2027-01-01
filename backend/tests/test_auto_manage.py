@@ -46,7 +46,8 @@ def _app(settings, *, sidecar, mock=None, image_checker=None):
     app = create_app(
         settings,
         lambda_client=mock,
-        storage_factory=lambda fs: MockStorage(),
+        # What whisper-batch reads when nothing else is said.
+        storage_factory=lambda fs: MockStorage({"inbox/meeting.wav": 1_000}),
         connect_fn=mock_connect_fn,
         sidecar_factory=lambda conn: sidecar,
         model_client_factory=lambda conn: MockModelClient(),

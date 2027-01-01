@@ -1730,6 +1730,16 @@ class Database:
             f"AND COALESCE(filesystem, '') != ''", LIVE_LAUNCH_STATUSES).fetchall()
         return [self._launch_dict(r) for r in rows]
 
+    def had_by_a_machine_since(self, filesystem: str, since: str) -> bool:
+        """Whether a machine has this filesystem, or had it after `since`. True
+        also when nobody saw that it ended."""
+        marks = ",".join("?" for _ in LIVE_LAUNCH_STATUSES)
+        return self._execute(
+            f"SELECT 1 FROM launches WHERE filesystem = ? AND (status IN ({marks}) OR "
+            f"(lambda_instance_id IS NOT NULL AND "
+            f"COALESCE(terminated_at, resolved_at, '9') > ?)) LIMIT 1",
+            (filesystem, *LIVE_LAUNCH_STATUSES, since)).fetchone() is not None
+
     def pending_launch_count(self) -> int:
         """How MANY launches are admitted but not yet visible on the cloud.
 
@@ -2848,6 +2858,10 @@ class Database:
             if machine := job.pop("machine"):
                 jobs.setdefault(machine, []).append(job)
         return jobs
+
+    def unfinished_tasks(self) -> list[dict]:
+        return [self._task_row(row) for row in self._execute(
+            "SELECT * FROM tasks WHERE status IN ('running', 'queued')").fetchall()]
 
     def list_tasks(self) -> list[dict]:
         rows = self._execute(
