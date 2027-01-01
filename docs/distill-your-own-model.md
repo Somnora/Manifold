@@ -312,7 +312,8 @@ filesystem needs a custom template.
 Jobs -> `axolotl-finetune`:
 
 - `config_path`: `distill-kept-distill.yaml` (whatever you named it in
-  `configs/`)
+  `configs/`). **Open it** below the field shows the file and lets you change
+  it, for example to a lower `micro_batch_size` when the GPU was full.
 - `output_dir`: `distill-v1`
 
 Watch the loss in the job logs. The LoRA adapter lands in

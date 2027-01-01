@@ -859,6 +859,32 @@ async function filledAgain() {
   ok(await until(async () => await gpu.count() === 1 && await gpu.inputValue() === "gpu_1x_a100_sxm4")
      && await page.getByLabel("Filesystem", { exact: true }).inputValue() === "manifold-data",
      "and the machine that it had for itself, to choose a larger one");
+  // The config that the job names, from its card and from the form (Phase 663).
+  let text = "micro_batch_size: 4\n";
+  const asked = [], written = [];
+  await page.route((url) => url.pathname === "/storage/text", (route) => {
+    const request = route.request();
+    if (request.method() === "GET") {
+      asked.push(new URL(request.url()).search);
+      return route.fulfill({ json: { filesystem: "manifold-data", key: new URL(request.url()).searchParams.get("path"),
+        text, size_bytes: text.length, mark: "m1" } });
+    }
+    written.push(request.postDataJSON());
+    return route.fulfill({ json: { filesystem: "manifold-data", key: written[0].path, mark: "m2", size_bytes: 20 } });
+  });
+  await page.getByRole("button", { name: "mine.yaml", exact: true }).click();
+  const inside = page.getByLabel("What is in the file");
+  await inside.waitFor();
+  ok(await inside.inputValue() === text && asked[0] === "?filesystem=manifold-data&path=configs%2Fmine.yaml",
+     "a job's card opens the config that the job had");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Open it" }).click();
+  await inside.fill("micro_batch_size: 2\n");
+  await page.getByLabel(/^Name\./).fill("configs/smaller.yaml");
+  await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
+  ok(await says(page, "Saved as configs/smaller.yaml on manifold-data.") && written[0].mark === undefined
+     && await holds("config_path", "smaller.yaml"), "and the form does, and has the name that it was saved under");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
   await again.nth(1).click();
   ok(await holds("model_id", "me/my-model") && await holds("port", "8085") && await holds("enable_prefix_caching", "false")
      && await until(async () => await gpu.count() === 0), "another job takes their place, numbers and switches too");

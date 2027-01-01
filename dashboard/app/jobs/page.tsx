@@ -10,6 +10,7 @@ import {
   ApiError,
   downloadRunCapsule,
   type Instance,
+  type NamesFile,
   type ModelFit,
   type ModelPreset,
   type ModelStatus,
@@ -33,6 +34,7 @@ import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShowOlder } from "@/components/ShowOlder";
 import { modelField, ParameterForm } from "@/components/ParameterForm";
 import { Asked } from "@/components/Asked";
+import { isText, TextFile } from "@/components/TextFile";
 import { ELSEWHERE, AskedModel, useAskedModel } from "@/components/AskedModel";
 import { EarlierResults } from "@/components/EarlierResults";
 import { EstimateWidget } from "@/components/EstimateWidget";
@@ -119,6 +121,12 @@ export default function JobsPage() {
   const [clearing, setClearing] = useState(false);
   // The panel in which a model writes a training config.
   const [drafting, setDrafting] = useState(false);
+  // A text file on a filesystem that is open, from a job's card or from the form.
+  const [reading, setReading] = useState<{
+    filesystem: string;
+    path: string;
+    renamed?: (path: string) => void;
+  } | null>(null);
   const draftRef = useRef<HTMLDivElement>(null);
   // What a job that has succeeded left for the next one: a training file or a model for
   // the panels below the form, and the filesystem it is on. `at`: which click it was.
@@ -347,6 +355,7 @@ export default function JobsPage() {
       machineIsThere: !!instances?.some((i) => i.id === t.instance_id),
       onCopy: copy,
       onAgain: fillAgain,
+      onRead: (filesystem: string, path: string) => setReading({ filesystem, path }),
       next: nextSteps(
         t,
         template,
@@ -422,6 +431,9 @@ export default function JobsPage() {
     fitModel.startsWith("/") ? filesOn : "",
   );
   // Never the verdict on the model or the GPU before.
+  // The filesystem that the job will have, as far as that is known before it is sent.
+  const itsDisk =
+    (auto.enabled ? auto.filesystem : fitInstance?.filesystems?.[0]) || filesOn;
   const shownFit = fitQuestion && fit?.of === fitQuestion ? fit.answer : null;
 
   async function enqueue(values: Record<string, unknown>, along: Along[]) {
@@ -648,6 +660,15 @@ export default function JobsPage() {
           }}
         />
       )}
+      {reading && (
+        <TextFile
+          key={`${reading.filesystem}:${reading.path}`}
+          filesystem={reading.filesystem}
+          path={reading.path}
+          onClose={() => setReading(null)}
+          onSaved={reading.renamed}
+        />
+      )}
       <div className="lg:col-span-2">
         <PageTitle name="Jobs">
           Work that a GPU machine does for you: run a model, make training data, train.
@@ -786,6 +807,8 @@ export default function JobsPage() {
                 showsScript={showsScript}
                 onShowScript={setShowsScript}
                 onCopy={(values) => copy(template.name, values)}
+                onRead={itsDisk ? (path, renamed) =>
+                  setReading({ filesystem: itsDisk, path, renamed }) : undefined}
                 whenEmpty={{
                   ...Object.fromEntries(Object.entries(writtenBefore(job)).map(([field, results]) => [
                     field,
@@ -1423,6 +1446,32 @@ function CopyWithToken({ onCopy }: { onCopy: () => void }) {
 
 const CANCELLABLE = ["queued", "waiting", "launching", "ready"];
 
+// A value of a job. One that names a text file on the job's filesystem opens it.
+function ItsFile({
+  names,
+  value,
+  filesystem,
+  onRead,
+}: {
+  names?: NamesFile;
+  value: string;
+  filesystem?: string;
+  onRead: (filesystem: string, path: string) => void;
+}) {
+  if (!names || names.folder || !filesystem || !isText(value))
+    return <span className="font-mono text-zinc-600">{value}</span>;
+  return (
+    <button
+      type="button"
+      onClick={() => onRead(filesystem, `${names.below}${value}`)}
+      title="Read it, or change it"
+      className="break-all text-left font-mono text-teal-700 hover:underline"
+    >
+      {value}
+    </button>
+  );
+}
+
 function TaskCard({
   task,
   template,
@@ -1432,6 +1481,7 @@ function TaskCard({
   onNext,
   onCopy,
   onAgain,
+  onRead,
   servesApi,
   onRemove,
   onCancel,
@@ -1449,6 +1499,7 @@ function TaskCard({
   onNext: (step: NextStep, filesystem: string) => void;
   onCopy: (name: string, values: Record<string, unknown>, withToken: boolean) => void;
   onAgain: (task: Task) => void;
+  onRead: (filesystem: string, path: string) => void;
   // This job's template is a server that publishes a model API.
   servesApi: boolean;
   onRemove: (id: string) => void;
@@ -1707,7 +1758,12 @@ function TaskCard({
           {chosen.map(([name, value]) => (
             <span key={name} title={name} className="min-w-0 break-words">
               {fieldTitle(name)}:{" "}
-              <span className="font-mono text-zinc-600">{value}</span>
+              <ItsFile
+                names={template?.parameters.find((p) => p.name === name)?.names_file}
+                value={value}
+                filesystem={task.filesystem ?? wroteTo(task.output_paths)[0]?.filesystem}
+                onRead={onRead}
+              />
             </span>
           ))}
         </p>

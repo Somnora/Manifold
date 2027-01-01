@@ -160,7 +160,7 @@ from . import spend
 from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
 from .ssh_keys import LocalKeys, make_key
-from . import storage_folders, storage_transfer
+from . import storage_folders, storage_transfer, stored_text
 from .data_safety import BACKUP_DIR
 from .storage import (LIST_LIMIT, MockStorage, S3AdapterStorage, StorageClient,
                       StorageError)
@@ -862,6 +862,15 @@ class NotificationsReadRequest(RequestModel):
 
 class CustomTemplateRequest(RequestModel):
     yaml: str = Field(min_length=20, max_length=65536)
+
+
+class StoredTextRequest(RequestModel):
+    """PUT /storage/text. `mark` is the one that GET gave for the file that this text
+    replaces; without it the file is a new one."""
+    filesystem: str
+    path: str
+    text: str
+    mark: str = ""
 
 
 class TemplateCopyRequest(RequestModel):
@@ -10076,6 +10085,10 @@ def create_app(
     async def _storage_for(filesystem: str) -> StorageClient:
         filesystems = {fs.name: fs for fs in await lambda_client.list_filesystems()}
         if filesystem not in filesystems:
+            if db.get_volume(filesystem):
+                raise HTTPException(404, (
+                    f"{filesystem} is a data volume at Google Cloud: its files can be read "
+                    f"only on a running machine that has it."))
             raise HTTPException(
                 404,
                 f"Unknown filesystem '{filesystem}'. "
@@ -10189,6 +10202,39 @@ def create_app(
         # To its end also when whoever asked has left.
         with _storage_errors():
             return await harness_manifold_ops.finish_if_cancelled(delete())
+
+    @app.get("/storage/text")
+    async def read_stored_text(filesystem: str, path: str):
+        """A text file of the filesystem, to read it or to change it."""
+        storage = await _storage_for(filesystem)
+        with _storage_errors(path):
+            try:
+                read = await run_in_threadpool(stored_text.read, storage, path)
+            except stored_text.NoText as exc:
+                raise HTTPException(415, str(exc)) from None
+        db.record_audit(current_principal(), "file_download", f"{filesystem}:{path} (read)")
+        return {"filesystem": filesystem, **read}
+
+    @app.put("/storage/text")
+    async def save_stored_text(req: StoredTextRequest):
+        """Write a changed text file, or a new one."""
+        storage = await _storage_for(req.filesystem)
+
+        async def save():
+            try:
+                saved = await run_in_threadpool(
+                    stored_text.save, storage, req.path, req.text, req.mark)
+            except stored_text.NotSaved as exc:
+                raise HTTPException(409, f"Nothing was saved: {exc}.") from None
+            db.record_audit(
+                current_principal(), "file_upload",
+                f"{req.filesystem}:{saved['key']} ({saved['size_bytes']} bytes, "
+                f"{'changed' if req.mark else 'written'} in the page)")
+            return saved
+
+        with _storage_errors(unsure="Open the file again to see whether it was saved."):
+            return {"filesystem": req.filesystem,
+                    **await harness_manifold_ops.finish_if_cancelled(save())}
 
     @app.delete("/storage/files/{key:path}")
     async def delete_storage_file(key: str, filesystem: str):

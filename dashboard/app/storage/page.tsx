@@ -19,6 +19,7 @@ import { NeedsCloud } from "@/components/LambdaOnlyNote";
 import { PageTitle } from "@/components/PageTitle";
 import { WithoutStorageKeys } from "@/components/StorageKeys";
 import { StorageUpload } from "@/components/StorageUpload";
+import { isText, TextFile } from "@/components/TextFile";
 import { VolumesPanel } from "@/components/VolumesPanel";
 import { useGpuWords, useWhere } from "@/lib/gpuWords";
 
@@ -136,6 +137,7 @@ function Filesystems() {
   const [deleting, setDeleting] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState<string | null>(null);
   const [deleteNote, setDeleteNote] = useState("");
+  const [reading, setReading] = useState(""); // the text file that is open
   const [removing, setRemoving] = useState(""); // the file or folder that is being deleted
   const [freed, setFreed] = useState("");
 
@@ -413,6 +415,15 @@ function Filesystems() {
         />
       )}
 
+      {fs && reading && (
+        <TextFile
+          filesystem={fs.name}
+          path={reading}
+          onClose={() => setReading("")}
+          onSaved={() => setAttempt((n) => n + 1)}
+        />
+      )}
+
       {fs && hasKeys && (
         <nav aria-label="Folder" className="flex flex-wrap items-center gap-x-1 text-sm">
           {["", ...folder.split("/").slice(0, -1)].map((name, i, all) => {
@@ -524,7 +535,18 @@ function Filesystems() {
                 {/* break-all: S3 keys have no spaces; without it a long key
                     is what shoved the row past the viewport. */}
                 <td className="break-all px-4 py-2 font-mono text-xs">
-                  {f.key.slice(folder.length)}
+                  {isText(f.key) ? (
+                    <button
+                      type="button"
+                      onClick={() => setReading(f.key)}
+                      title="Read it, or change it"
+                      className="break-all text-left text-teal-700 hover:underline"
+                    >
+                      {f.key.slice(folder.length)}
+                    </button>
+                  ) : (
+                    f.key.slice(folder.length)
+                  )}
                 </td>
                 <td className="px-4 py-2 whitespace-nowrap text-zinc-600">
                   {formatBytes(f.size_bytes)}

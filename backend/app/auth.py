@@ -206,6 +206,8 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/volumes"): "viewer",
     ("GET", "/storage/files"): "viewer",
     ("GET", "/storage/folder"): "viewer",
+    ("GET", "/storage/text"): "operator",
+    ("PUT", "/storage/text"): "operator",
     ("GET", "/storage/folder/archive"): "operator",
     ("GET", "/storage/files/{key:path}"): "operator",
     ("PUT", "/storage/files/{key:path}"): "operator",

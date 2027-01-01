@@ -461,7 +461,12 @@ def add_files(storage, now_iso: str) -> None:
     # Its config is really there, because a plan for the model reads it (Phase 630).
     config = f"models/{_MODEL}/config.json"
     storage.put(config, json.dumps(FIXTURES[_BASE_MODEL]["config"], indent=2).encode())
-    for name, size, hours_ago in (*_FILES, (config, storage.files[config], 67.7)):
+    # And so are the texts that a visitor can open (Phase 663).
+    for name, text in _TEXTS.items():
+        storage.put(name, text.encode())
+    for name, size, hours_ago in (
+            *((name, storage.files.get(name) if name in _TEXTS else size, ago)
+              for name, size, ago in _FILES), (config, storage.files[config], 67.7)):
         storage.files[name] = size
         storage.modified[name] = _iso(now - timedelta(hours=hours_ago))
 
@@ -544,6 +549,46 @@ _STEPS = (
 )
 
 # On the mock filesystem: name, bytes, hours ago.
+_CONFIG = """\
+# The config of an invented training.
+base_model: {model}
+load_in_4bit: true
+adapter: qlora
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target_linear: true
+datasets:
+  - path: /data/synthesized/{data}.jsonl
+    type: chat_template
+dataset_prepared_path: /tmp/axolotl/prepared
+val_set_size: 0.05
+sequence_len: 4096
+micro_batch_size: 4
+gradient_accumulation_steps: 4
+num_epochs: 3
+learning_rate: 0.0002
+optimizer: adamw_torch
+lr_scheduler: cosine
+gradient_checkpointing: true
+output_dir: /data/output/{out}
+"""
+_TEXTS = {
+    f"configs/{_MODEL}.yaml": _CONFIG.format(
+        model=_BASE_MODEL, data=_MODEL, out=f"{_MODEL}-lora"),
+    "configs/contracts-14b.yaml": _CONFIG.format(
+        model="Qwen/Qwen3-14B", data="contracts", out="contracts-lora"),
+    "transcripts/day1.srt": """\
+1
+00:00:00,000 --> 00:00:04,200
+This transcript is invented: nobody said it.
+
+2
+00:00:04,200 --> 00:00:09,800
+A real one has the words of your recording, with their times.
+""",
+}
+
 _FILES = (
     (f"configs/{_MODEL}.yaml", 1_204, 191),
     (f"synthesized/{_MODEL}.jsonl", 18_734_112, 192),

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, type Template, type TemplateParameter } from "@/lib/api";
 import { BringAlong, MoreFiles } from "@/components/BringAlong";
+import { isText } from "@/components/TextFile";
 import { placed, type Along, type Picked } from "@/lib/jobFiles";
 import { fieldTitle } from "@/lib/jobGoals";
 import { modelName, nameFromLink } from "@/lib/modelName";
@@ -43,6 +44,7 @@ export function ParameterForm({
   showsScript,
   onShowScript,
   onCopy,
+  onRead,
   whenEmpty,
   decided,
   front,
@@ -75,6 +77,9 @@ export function ParameterForm({
   onShowScript: (show: boolean) => void;
   // Somebody wants a template of their own that begins with this one and these values.
   onCopy: (values: Record<string, unknown>) => void;
+  // Opens a text file that a field names, where it is known on which filesystem it is.
+  // `renamed` is for when it was saved under another name.
+  onRead?: (path: string, renamed: (path: string) => void) => void;
   // By a field's name: what helps somebody who has nothing to put into it yet.
   // `fill` puts a value into this field, and others into those that nobody filled in.
   whenEmpty?: Record<
@@ -321,6 +326,24 @@ export function ParameterForm({
           onPick={(chosen) => pick(p, chosen)}
         />
       )}
+      {onRead && p.names_file && !p.names_file.folder && !picked[p.name] &&
+        isText(currentValue(p)) && (
+          <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+            <button
+              type="button"
+              className="rounded border border-zinc-300 px-2 py-0.5 text-zinc-700 hover:bg-zinc-100"
+              onClick={() => {
+                const { below } = p.names_file!;
+                onRead(`${below}${currentValue(p)}`, (path) => {
+                  if (path.startsWith(below)) change(p.name, path.slice(below.length));
+                });
+              }}
+            >
+              Open it
+            </button>
+            <span>to read it or to change it.</span>
+          </p>
+        )}
       {currentValue(p) === "" &&
         whenEmpty?.[p.name]?.((all) => fill(p.name, all))}
     </div>

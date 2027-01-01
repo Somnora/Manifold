@@ -717,6 +717,15 @@ export type StoredFolder = {
   only_first?: number; // there are more than these
 };
 
+// `mark`: there when the text is all of the file. Whoever changes it gives it back.
+export type StoredText = {
+  key: string;
+  text: string;
+  size_bytes: number;
+  mark?: string;
+  shown_bytes?: number;
+};
+
 export type StoredFile = {
   key: string;
   size_bytes: number;
@@ -2311,6 +2320,16 @@ export const api = {
     request<StoredFolder>(
       `/storage/folder?${new URLSearchParams({ filesystem, folder, text })}`,
     ),
+
+  storedText: (filesystem: string, path: string) =>
+    request<StoredText>(`/storage/text?${new URLSearchParams({ filesystem, path })}`),
+
+  // `wrong`: why a program will not be able to read what was saved.
+  saveStoredText: (file: { filesystem: string; path: string; text: string; mark?: string }) =>
+    request<{ key: string; mark: string; size_bytes: number; wrong?: string }>("/storage/text", {
+      method: "PUT",
+      body: JSON.stringify(file),
+    }),
 
   storageFolderPath: (filesystem: string, folder: string) =>
     `/storage/folder/archive?${new URLSearchParams({ filesystem, folder })}`,

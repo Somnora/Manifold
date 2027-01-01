@@ -334,7 +334,7 @@ class MockStorage(StorageClient):
             raise KeyError(key)
         if key not in self.contents:
             raise StorageError("refused", (
-                "This is the demo: the file is invented, so there is nothing to download."))
+                "This is the demo: the file is invented, so there is nothing in it."))
         return MockReading(self.contents[key], self.modified.get(key, ""), offset)
 
     def put(self, key: str, data: bytes) -> None:

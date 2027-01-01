@@ -151,6 +151,54 @@ try {
   await row("models/").waitFor();
   ok((await where.innerText()).trim() === "manifold-data", "and says when its filesystem is not here", await where.innerText());
 
+  // A text file is read and changed in the page (Phase 663).
+  await into.fill("configs/");
+  await files.setInputFiles(put("train.yaml", "micro_batch_size: 4\r\nlr: 1\r\n"));
+  await said("Uploaded train.yaml to configs/train.yaml.");
+  await open("train.yaml");
+  const dialog = page.getByRole("dialog", { name: "configs/train.yaml" });
+  const inside = dialog.getByLabel("What is in the file");
+  const save = dialog.getByRole("button", { name: "Save", exact: true });
+  await inside.waitFor();
+  ok(await inside.inputValue() === "micro_batch_size: 4\nlr: 1\n" && await save.isDisabled(), "a text file opens in the page");
+  await shot("text");
+  await inside.fill("micro_batch_size: 2\nlr: 1\n");
+  await page.keyboard.press("Escape");
+  const closing = page.getByRole("dialog", { name: "Close it without saving?" });
+  await closing.waitFor();
+  await page.keyboard.press("Escape");
+  await closing.waitFor({ state: "detached" });
+  await page.waitForTimeout(300);
+  ok(await closing.count() === 0 && await inside.inputValue() === "micro_batch_size: 2\nlr: 1\n",
+     "what was changed is not lost by a key, and the question is asked once");
+  await save.click();
+  await dialog.getByText("Saved as configs/train.yaml on manifold-data.").waitFor();
+  await inside.fill("micro_batch_size: [2\n");
+  await dialog.getByLabel(/^Name\./).fill("configs/smaller.yaml");
+  await save.click();
+  const smaller = page.getByRole("dialog", { name: "configs/smaller.yaml" });
+  await smaller.getByText("A program that reads it will not understand it: it is not valid YAML: line 2").waitFor();
+  ok(true, "under another name it is a new file, and one that no program can read is said");
+  await shot("text-wrong");
+  await smaller.getByRole("button", { name: "Close" }).click();
+  await row("smaller.yaml").waitFor();
+  ok((await comes("train.yaml")).text === "micro_batch_size: 2\r\nlr: 1\r\n" && await page.getByRole("dialog").count() === 0,
+     "the first one has what was saved, its lines end as before, and nothing else is asked");
+  // Changed by somebody else meanwhile.
+  await open("train.yaml");
+  await inside.fill("mine");
+  const theirs = await (await fetch(`${BASE}/storage/text?filesystem=manifold-data&path=configs%2Ftrain.yaml`)).json();
+  await fetch(`${BASE}/storage/text`, { method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filesystem: "manifold-data", path: theirs.key, text: "theirs", mark: theirs.mark }) });
+  await save.click();
+  await dialog.getByText("Nothing was saved: configs/train.yaml has changed since you opened it.").waitFor();
+  ok(await inside.inputValue() === "mine", "a change by somebody else is not written over, and mine is still there");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await closing.getByRole("button", { name: "Close it" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await open("manifold-data");
+  await row("configs/").waitFor();
+
   // Several files into the filesystem itself.
   await into.fill("");
   await files.setInputFiles([put("a.txt", "a"), put("b.txt", "b")]);

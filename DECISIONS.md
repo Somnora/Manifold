@@ -28096,3 +28096,26 @@ has run once, not from its failure.
 **Also:** the failed job of the demo had no error text; it says the same as a real one now.
 
 **Not tried:** llama.cpp's sentences about a full GPU are taken from its source of this day, not from a GPU that was full.
+
+## 2027-01-01 - Phase 663: a text file is opened in the page
+
+Since 661 a training that did not fit on its GPU says what helps: a lower micro_batch_size in its config. The config is a file on the filesystem, and the pages could only give it out and take one in: download it, find a program for it, change one
+number, upload it, answer that it may replace the old one. The same for what a job wrote: a transcript or the scores of an evaluation could not be looked at.
+
+**Decided**
+- A file whose name says that it is text opens from the Storage page, from the card of a job that names it, and from the job's form when it is known on which filesystem the job will run. It can be changed there and saved, under the same name or
+  another one; in the form the field gets the new name.
+- It is never written over what somebody else wrote meanwhile: the page sends the hash of what it has read, and the backend compares it with what is there. Under a new name it writes only where nothing is. Between the look and the write is a
+  moment in which a job could still write; Lambda's adapter has no documented way to close it.
+- Of a file with more than 400,000 bytes the beginning is shown, for JSON lines up to the last whole row, and it cannot be changed there.
+- What a program could not read (YAML or JSON that is broken, a key that stands in it twice) is said after saving and does not stop it: somebody may not be done yet. Whether a training can use the config is asked before its machine is rented, as
+  before (656).
+- Reading needs the role that downloading needs, writing the one that uploading needs. Both are in the audit log. `.env` files have no link: what stands in them is nothing for a screen.
+- It works on Lambda's filesystems. The files of a volume at Google Cloud can only be read on a running machine, and the answer says so.
+
+**Alternatives:** an editor with colours and line numbers: a library of its own for changing one number. Keeping the version before as `<name>-before-<time>`, as jobs do with results: a person who changes a config on purpose would have a folder full of
+them; another name is one field away. Opening files on a running machine in the same dialog: there are the terminal and VS Code.
+
+**Not tried:** Lambda's real storage; the tests use a stand-in that speaks S3.
+
+**Also:** the demo's two training configs and one transcript have a text now.
