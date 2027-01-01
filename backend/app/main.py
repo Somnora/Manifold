@@ -10106,7 +10106,7 @@ def create_app(
                      "Content-Length": str(archive.total)})
 
     @app.delete("/storage/folder")
-    async def delete_storage_folder(filesystem: str, folder: str, files: int):
+    async def delete_storage_folder(filesystem: str, folder: str, files: RowCount):
         """Delete a folder and all that is in it. `files` is how many files it
         had when a person agreed: nothing is deleted when that has changed."""
         storage = await _storage_for(filesystem)
