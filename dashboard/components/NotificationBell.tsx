@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ShowOlder } from "@/components/ShowOlder";
 import { WithLinks } from "@/components/WithLinks";
@@ -64,6 +65,17 @@ const LABEL: Record<NotificationKind, string> = {
   setting_ignored: "settings",
   other_port: "address",
 };
+
+// Where a notification leads, and what the link says.
+function leadsTo({ about }: Notification): { href: string; says: string } | null {
+  const to = (page: string, id: string) => `${page}=${encodeURIComponent(id)}`;
+  if (about?.job) return { href: to("/jobs?job", about.job), says: "Show the job" };
+  if (about?.machine) return { href: to("/?machine", about.machine), says: "Show the machine" };
+  if (about?.run) return { href: "/autopilot", says: "Open Autopilot" };
+  if (about?.session)
+    return { href: to("/workbench?session", about.session), says: "Open the session" };
+  return null;
+}
 
 export function NotificationBell() {
   const [open, setOpen] = useState(false);
@@ -162,7 +174,9 @@ export function NotificationBell() {
             </p>
           )}
           <div className="max-h-96 overflow-y-auto">
-            {items.map((n) => (
+            {items.map((n) => {
+              const link = leadsTo(n);
+              return (
               <div
                 key={n.id}
                 className={`border-b border-zinc-100 px-3 py-2.5 last:border-0 ${
@@ -187,17 +201,18 @@ export function NotificationBell() {
                     <WithLinks text={n.body} />
                   </p>
                 )}
-                {/* Another kind has a job or a machine there, a comparison its own id. */}
-                {n.ref?.startsWith("hs_") && (
-                  <a
-                    href={`/workbench/?session=${encodeURIComponent(n.ref)}`}
+                {link && (
+                  <Link
+                    href={link.href}
+                    onClick={() => setOpen(false)}
                     className="mt-1 inline-block text-xs text-teal-400 hover:underline"
                   >
-                    Open the session
-                  </a>
+                    {link.says}
+                  </Link>
                 )}
               </div>
-            ))}
+              );
+            })}
             {items.length === 0 && (data || !error) && (
               <p className="px-3 py-8 text-center text-xs text-zinc-400">
                 {data

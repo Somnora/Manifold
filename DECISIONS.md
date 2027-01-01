@@ -27765,3 +27765,18 @@ and failed; alone they passed. It now has ten pages open at a time.
 
 **Alternatives:** all jobs in a graph that can be zoomed, which it was; only the newest jobs, which leaves out a chain that has waited for a day; a graph with the jobs that are not done but have
 no arrow, which says nothing that their cards right below do not say.
+
+## 2027-01-01 - Phase 642: a notification opens what it is about
+
+The bell says "Job failed: Teach a language model with your data" and gave no way to that job; only agent sessions had a link. In the database of an app in daily use, 16 of 36 notifications were
+about a job, all 16 jobs were still listed, and since Phase 638 the Jobs page shows the newest ten, so an older one had to be looked for.
+
+**Decided**
+- `GET /notifications` says with each one what it is `about`: `{"job": id}`, `{"machine": id}`, `{"run": id}`, `{"session": id}`, or null. The backend looks whether it is still there, so no link leads
+  to a job that was removed or a machine that has ended. `ref` stays as it is; it also holds words that only keep a condition from ringing twice ("idle:<machine>", "<job>:cloud").
+- `/jobs?job=<id>` and `/?machine=<id>` bring that card to the middle of the window with a ring around it (`usePointed`, `usePointedAt` in `lib/useIntoView.ts`), also when the page is open already.
+- A job that the history does not show is put into its search field, where somebody sees why there is one job in the list and can empty it.
+- A finished Autopilot run leads to the Autopilot page. Its runs are listed with the newest first, and the page has no way to point at one.
+
+**Alternatives:** the page reads the kind and the `ref` itself, which means a second list of their forms, and links that lead nowhere; showing the whole history down to the old job, which asks for the log of every failed
+one on the way (Phase 638); a page of its own for each job.

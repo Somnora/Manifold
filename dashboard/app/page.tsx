@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, LAMBDA_PROVIDER, type Launch } from "@/lib/api";
 import { endAnyway } from "@/lib/endAnyway";
+import { usePointed } from "@/lib/useIntoView";
 import { ONCE, usePolling } from "@/lib/usePolling";
+import { Asked } from "@/components/Asked";
 import { LaunchForm, type Choice } from "@/components/LaunchForm";
 import { WithLinks } from "@/components/WithLinks";
 import { InstanceCard } from "@/components/InstanceCard";
@@ -121,8 +123,12 @@ export default function InstancesPage() {
       pending.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [launched, somethingPending]);
 
+  // The machine that a notification is about.
+  const [pointed, point] = usePointed();
+
   return (
     <div className="space-y-6">
+      <Asked answers={{ machine: point }} />
       {guided && onboardingDone === false && setup && (
         <Onboarding
           envPath={setup.env_path}
@@ -229,6 +235,7 @@ export default function InstancesPage() {
                 key={i.id}
                 instance={i}
                 starting={startOf(i.id)}
+                pointed={pointed}
                 onChanged={refresh}
                 onEnded={(rescue) =>
                   setEnded((all) => [

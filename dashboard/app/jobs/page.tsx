@@ -25,12 +25,14 @@ import { ModalPortal } from "@/components/ModalPortal";
 import { endAnyway } from "@/lib/endAnyway";
 import { useGpuWords } from "@/lib/gpuWords";
 import { useUsualCloud } from "@/lib/useClouds";
+import { usePointed, usePointedAt, type Pointed } from "@/lib/useIntoView";
 import { useNewest } from "@/lib/useNewest";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { Badge, StatusBadge } from "@/components/Badge";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShowOlder } from "@/components/ShowOlder";
 import { modelField, ParameterForm } from "@/components/ParameterForm";
+import { Asked } from "@/components/Asked";
 import { AskedModel, useAskedModel } from "@/components/AskedModel";
 import { EarlierResults } from "@/components/EarlierResults";
 import { EstimateWidget } from "@/components/EstimateWidget";
@@ -159,6 +161,8 @@ export default function JobsPage() {
   );
   const [finished, setFinished] = useState(FEW);
   const [find, setFind] = useState("");
+  // The job that a notification is about.
+  const [pointed, point] = usePointed();
   const machine = useMachine(instances);
   const { connected, picked, lost } = machine;
   const targetInstance = (asked ? asked.instance_id : picked?.id) ?? "";
@@ -285,6 +289,7 @@ export default function JobsPage() {
     return {
       task: t,
       template,
+      pointed,
       next: nextSteps(
         t,
         template,
@@ -570,6 +575,18 @@ export default function JobsPage() {
   return (
     // Columns that may be narrower than what stands in them (Phase 525).
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(360px,460px)_minmax(0,1fr)]">
+      {/* Once the jobs are there: then it is known whether this one is among
+          those that are shown. An older one is looked for by its id. */}
+      {tasks && (
+        <Asked
+          answers={{
+            job: (id) => {
+              setFind(history.findIndex((t) => t.id === id) >= finished ? id : "");
+              point(id);
+            },
+          }}
+        />
+      )}
       <div className="lg:col-span-2">
         <PageTitle name="Jobs">
           Work that a GPU machine does for you: run a model, make training data, train.
@@ -1325,6 +1342,7 @@ const CANCELLABLE = ["queued", "waiting", "launching", "ready"];
 function TaskCard({
   task,
   template,
+  pointed,
   next,
   onNext,
   servesApi,
@@ -1335,6 +1353,8 @@ function TaskCard({
   task: Task;
   // Undefined: it is not loaded yet, or somebody deleted it.
   template: Template | undefined;
+  // The job that a link to the page asked for.
+  pointed: Pointed;
   // What can be done with what it wrote.
   next: NextStep[];
   onNext: (step: NextStep, filesystem: string) => void;
@@ -1344,6 +1364,7 @@ function TaskCard({
   onCancel: (id: string) => void;
   onCapsule: (id: string) => void;
 }) {
+  const { ref, ring } = usePointedAt<HTMLDivElement>(task.id, pointed);
   const [showLogs, setShowLogs] = useState(false);
   const [failTail, setFailTail] = useState<string[] | null>(null);
 
@@ -1404,7 +1425,7 @@ function TaskCard({
   const finished = task.status !== "running" && task.status !== "queued";
 
   return (
-    <div className="rounded-lg border border-zinc-200 bg-white p-4">
+    <div ref={ref} className={`rounded-lg border border-zinc-200 bg-white p-4 ${ring}`}>
       {/* flex-wrap + min-w-0/shrink-0: this row packs badges, id, cost,
           buttons - wider than the column at every real window size. Without
           wrap the labels broke mid-word (the pattern to copy is the run

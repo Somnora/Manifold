@@ -3515,7 +3515,33 @@ class Database:
                 WHERE cleared = 0 {where}ORDER BY at DESC, rowid DESC LIMIT ?""",
             (limit,),
         ).fetchall()
-        return [{**dict(r), "read": bool(r["read"])} for r in rows]
+        about = self._what_is_there({r["ref"] for r in rows if r["ref"]})
+        return [{**dict(r), "read": bool(r["read"]), "about": about.get(r["ref"])}
+                for r in rows]
+
+    def _what_is_there(self, refs: set[str]) -> dict[str, dict]:
+        """What each of these notifications is about, as long as it can be opened:
+        {"job": id}, {"machine": id}, {"run": id} or {"session": id}. Nothing for a
+        job that was removed and a machine that has ended (Phase 642)."""
+        # "idle:<machine>", "<job>:cloud": who wants to ring once adds a word.
+        parts = {ref: [ref, *ref.split(":")] for ref in refs}
+        asked = json.dumps([part for some in parts.values() for part in some])
+        live = ",".join(f"'{status}'" for status in LIVE_LAUNCH_STATUSES)
+        machine = f"""lambda_instance_id FROM launches
+                      WHERE lambda_instance_id IS NOT NULL AND status IN ({live}) AND"""
+        found: dict[str, dict] = {}
+        for what, select in (
+            ("job", "id, id FROM tasks WHERE id"),
+            ("run", "id, id FROM agent_runs WHERE id"),
+            ("session", "id, id FROM harness_sessions WHERE id"),
+            ("machine", f"lambda_instance_id, {machine} lambda_instance_id"),
+            ("machine", f"id, {machine} id"),
+        ):
+            for named, it in self._execute(
+                    f"SELECT {select} IN (SELECT value FROM json_each(?))", (asked,)):
+                found[named] = {what: it}
+        return {ref: next((found[p] for p in some if p in found), None)
+                for ref, some in parts.items()}
 
     def count_notifications(self, *, unread_only: bool = False) -> int:
         return self._execute(

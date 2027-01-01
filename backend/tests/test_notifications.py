@@ -82,3 +82,29 @@ def test_a_kind_that_is_switched_off_stays_quiet_on_a_full_disk(tmp_path, monkey
     center = NotificationCenter(db, prefs, sender=lambda title, body: rang.append(title))
     monkeypatch.setattr(db, "create_notification", lambda **_row: 1 / 0)
     assert center.notify("instance_idle", "idle", ref="i-1") is None and rang == []
+
+
+def test_a_notification_says_what_can_be_opened(client):
+    """16 of the 36 in a bell in daily use were about a job, and none led to it (Phase 642)."""
+    db = client.app.state.orchestrator.db
+    launches = {}
+    for iid, status in (("i-on", "active"), ("i-over", "terminated")):
+        launches[iid] = db.create_launch(
+            requested_type="gpu_1x_a10", region="us-east-1", filesystem="manifold-data",
+            connection_mode="direct-ssh", hourly_rate_cents=129)
+        db.update_launch(launches[iid], lambda_instance_id=iid, status=status)
+    job, removed = (db.create_task(template="gpu-smoke", parameters={}) for _ in range(2))
+    db.update_task(removed, status="succeeded")
+    run = db.create_agent_run(goal="g", brain_instance_id="", brain_model="m", max_steps=3)
+    expected = {
+        job: {"job": job}, f"{job}:cloud": {"job": job}, removed: None, run: {"run": run},
+        "i-on": {"machine": "i-on"}, "idle:i-on": {"machine": "i-on"},
+        f"bootstrap:{launches['i-on']}": {"machine": "i-on"},
+        f"disk:i-on:/data:2027-01-01": {"machine": "i-on"},
+        "i-over": None, launches["i-over"]: None, "hs_gone": None,
+        "budget:2027-01:80:50": None, None: None}
+    for ref in expected:
+        db.create_notification(kind="job_failed", title="t", ref=ref)
+    assert client.delete(f"/tasks/{removed}").status_code == 200
+    listed = client.get("/notifications").json()["notifications"]
+    assert {n["ref"]: n["about"] for n in listed} == expected

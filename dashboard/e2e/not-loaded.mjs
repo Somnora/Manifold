@@ -592,6 +592,48 @@ async function bell() {
   await page.close();
 }
 
+// From a notification to what it is about (Phase 642).
+async function whatItIsAbout() {
+  const page = await newPage();
+  const jobs = Array.from({ length: 40 }, (_, i) => ({ id: `t-about-${i}.`, template: "gpu-smoke", parameters: {},
+    status: "succeeded", depends_on: [], deps: [], output_paths: [], instance_id: "i-about", machine: "a10-7",
+    created_at: "2026-12-30T10:00:00Z", started_at: "2026-12-30T10:00:00Z", finished_at: "2026-12-30T10:01:00Z",
+    exit_code: 0, error: null, auto_manage: false, lifecycle: null, lifecycle_events: {}, serves: null }));
+  await page.route((url) => url.pathname === "/tasks", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { tasks: jobs } }) : route.fallback());
+  const notice = (title, about) => ({ id: title, at: "2026-12-31T00:00:00+00:00", kind: "job_failed", title, body: "", ref: "x", about, read: true });
+  await page.route((url) => url.pathname === "/notifications", (route) => route.fulfill({ json: { total: 4, unread: 0, notifications: [
+    notice("A new one", { job: "t-about-9." }), notice("An old one", { job: "t-about-33." }), notice("A machine", { machine: "i-none" }),
+    notice("Over", null)] } }));
+  await visit(page, `${BASE}/storage`, "/notifications");
+  const bell = page.getByRole("button", { name: /^Notifications/ });
+  await bell.click();
+  const links = page.getByRole("link", { name: "Show the job" });
+  ok(await until(async () => await links.count() === 2) && await page.getByRole("link", { name: "Show the machine" }).count() === 1,
+     "a notification leads to its job or machine, and nowhere once that is gone");
+  const ringed = page.locator(".ring-teal-400");
+  const inView = () => ringed.evaluate((card) => {
+    const { top, bottom } = card.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight;
+  });
+  await links.first().click();
+  ok(await until(async () => await ringed.count() === 1 && /t-about-9\./.test(await ringed.innerText()) && await inView()),
+     "it opens the Jobs page with that job in the middle");
+  ok(await bell.getAttribute("aria-label") === "Notifications" && await links.count() === 0, "and the bell is closed again");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  ok(await until(async () => !(await inView())), "somebody scrolls away from it");
+  await bell.click();
+  await links.first().click();
+  ok(await until(inView), "and the same link brings it back");
+  await bell.click();
+  await links.nth(1).click();
+  ok(await until(async () => await ringed.count() === 1 && /t-about-33\./.test(await ringed.innerText()) && await inView()),
+     "one that the history does not show is looked for");
+  ok(await page.getByLabel("Find in the history").inputValue() === "t-about-33." && !new URL(page.url()).search,
+     "the search field says so, and the address is clean");
+  await page.close();
+}
+
 // A job in the graph: where it is, and how it is now. Only jobs that run after one another are
 // drawn: 300 others made letters of half a pixel out of every name (Phase 641).
 async function graph() {
@@ -1067,7 +1109,7 @@ async function whatIsFree() {
   await page.close();
 }
 
-const checks = [whatIsFree, auditTrail, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, longHistory, cutLists];
+const checks = [whatIsFree, auditTrail, whatItIsAbout, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, longHistory, cutLists];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
 // Ten at a time: each has a page of its own, and with 28 of them the pages took more than

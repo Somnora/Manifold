@@ -38,6 +38,7 @@ import {
   reachedBy,
   whatIsLeft,
 } from "@/lib/format";
+import { usePointedAt, type Pointed } from "@/lib/useIntoView";
 import { usePolling } from "@/lib/usePolling";
 import { motion } from "framer-motion";
 import { Terminal, MessageSquare, FileClock, FolderTree } from "lucide-react";
@@ -53,16 +54,20 @@ const SAVE: Record<Limit, (id: string, seconds: number | null) => Promise<unknow
 export function InstanceCard({
   instance,
   starting,
+  pointed,
   onChanged,
   onEnded,
 }: {
   instance: Instance;
+  // The machine that a link to the page asked for.
+  pointed?: Pointed;
   // Its launch, while it is not ready to use yet.
   starting?: Launch;
   onChanged: () => void;
   onEnded: (rescue: RescueReport | null) => void;
 }) {
   const where = useWhere();
+  const { ref, ring } = usePointedAt<HTMLDivElement>(instance.id, pointed);
   const [confirming, setConfirming] = useState(false);
   // Terminal / Chat / Files / Browse all open in the DOCK (snappable bottom
   // or right, tabs or split) instead of unrolling inside this card.
@@ -237,10 +242,11 @@ export function InstanceCard({
   }
 
   return (
-    <motion.div 
+    <motion.div
+      ref={ref}
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      className="rounded-xl border border-zinc-200/80 bg-white/80 backdrop-blur-md p-5 shadow-sm transition-all hover:shadow-md hover:border-zinc-300"
+      className={`rounded-xl border border-zinc-200/80 bg-white/80 backdrop-blur-md p-5 shadow-sm transition-all hover:shadow-md hover:border-zinc-300 ${ring}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
