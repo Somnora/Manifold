@@ -596,7 +596,7 @@ async function bell() {
 async function whatItIsAbout() {
   const page = await newPage();
   const jobs = Array.from({ length: 40 }, (_, i) => ({ id: `t-about-${i}.`, template: "gpu-smoke", parameters: {},
-    status: "succeeded", depends_on: [], deps: [], output_paths: [], instance_id: "i-about", machine: "a10-7",
+    status: "succeeded", depends_on: [], deps: [], output_paths: [], instance_id: "i-about", machine: i === 2 ? "gpu_1x_a10" : "a10-7",
     created_at: "2026-12-30T10:00:00Z", started_at: "2026-12-30T10:00:00Z", finished_at: "2026-12-30T10:01:00Z",
     exit_code: 0, error: null, auto_manage: false, lifecycle: null, lifecycle_events: {}, serves: null }));
   await page.route((url) => url.pathname === "/tasks", (route) =>
@@ -619,6 +619,8 @@ async function whatItIsAbout() {
   await links.first().click();
   ok(await until(async () => await ringed.count() === 1 && /t-about-9\./.test(await ringed.innerText()) && await inView()),
      "it opens the Jobs page with that job in the middle");
+  ok(await says(page, /^on 1x .*A10/) && await page.getByText("on a10-7", { exact: true }).count() === 9,
+     "a machine that never had a name is called by its GPU, in words");
   ok(await bell.getAttribute("aria-label") === "Notifications" && await links.count() === 0, "and the bell is closed again");
   await page.evaluate(() => window.scrollTo(0, 0));
   ok(await until(async () => !(await inView())), "somebody scrolls away from it");

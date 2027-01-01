@@ -1364,6 +1364,7 @@ function TaskCard({
   onCancel: (id: string) => void;
   onCapsule: (id: string) => void;
 }) {
+  const gpu = useGpuWords();
   const { ref, ring } = usePointedAt<HTMLDivElement>(task.id, pointed);
   const [showLogs, setShowLogs] = useState(false);
   const [failTail, setFailTail] = useState<string[] | null>(null);
@@ -1486,7 +1487,7 @@ function TaskCard({
               exit {task.exit_code}
             </span>
           )}
-          {task.machine && <span className="break-all">on {task.machine}</span>}
+          {task.machine && <span className="break-all">on {gpu(task.machine)}</span>}
           <span>{formatDate(task.created_at)}</span>
           {probeServe && instanceId && (
             <ServeStatus

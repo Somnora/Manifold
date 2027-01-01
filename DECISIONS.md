@@ -27761,7 +27761,7 @@ and failed; alone they passed. It now has ten pages open at a time.
 - Twelve jobs at first, never a part of a group, and `ShowOlder` for more. The graph is as high as its rows need, up to 620 pixels.
 - The details of a job say the day it started, its end and its machine. They had the time of day alone, for a job of last month too.
 - `GET /tasks` and `/tasks/{id}` have `machine`, the name of the machine. The card of a job did not say on which of several machines it runs, and the graph showed the first ten letters of an id.
-  An old machine that never had a name is left out; nothing stands in for it.
+  For an old machine that never had a name it is the type (Phase 644).
 
 **Alternatives:** all jobs in a graph that can be zoomed, which it was; only the newest jobs, which leaves out a chain that has waited for a day; a graph with the jobs that are not done but have
 no arrow, which says nothing that their cards right below do not say.
@@ -27793,3 +27793,13 @@ It also counted something else than it said: the idle minutes since the launch a
 **Measured:** for four of the 14 the samples are still kept. Each of those machines had been idle without a break, so the old words were true there; the change is for a machine that works in between.
 
 **Alternatives:** counting only the last stretch without a break. A model server that answers once in 20 minutes would then never be mentioned, and its idle hours are what this notice is for.
+
+## 2027-01-01 - Phase 644: a job on a machine without a name says which GPU it ran on
+
+Phase 641 put the machine's name on the card of each job. Tried on a copy of the database of an app in daily use: 18 jobs had run on a machine, and not one of those machines had a name, because they
+are from before machines were given one. So nothing had changed for anybody with a history.
+
+**Decided:** `db.machine_names()` says the same as `db.machine_name()`, which has always fallen back to the type, and the page turns the type into words ("on 1x A10 (24 GB PCIe)").
+A machine that Manifold did not launch stays without.
+
+**Alternatives:** giving the old machines names now. They would be new names for something that was called otherwise in the worklog and the bell at that time.

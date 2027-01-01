@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ShowOlder } from "@/components/ShowOlder";
 import { isActiveJob, type Task } from "@/lib/api";
 import { formatDate } from "@/lib/format";
+import { useGpuWords } from "@/lib/gpuWords";
 import { jobTitle } from "@/lib/jobGoals";
 import {
   ReactFlow,
@@ -32,14 +33,14 @@ const MORE = 24;
 // otherwise lie on the first job of the lowest row.
 const PADDING = { x: 0.12, y: 0.12, left: "56px" } as const;
 
-function itsMachine(task: Task): string {
-  // An old one may have no name.
-  if (task.instance_id) return task.machine ? `on ${task.machine}` : "";
+function itsMachine(task: Task, gpu: (type: string) => string): string {
+  if (task.instance_id) return task.machine ? `on ${gpu(task.machine)}` : "";
   return task.status === "queued" ? "no machine yet" : "no machine";
 }
 
 function TaskNode({ data }: { data: { task: Task; before: boolean; after: boolean } }) {
   const { task } = data;
+  const gpu = useGpuWords();
   const isRunning = task.status === "running";
   const isFailed = task.status === "failed";
   const isSuccess = task.status === "succeeded";
@@ -89,7 +90,7 @@ function TaskNode({ data }: { data: { task: Task; before: boolean; after: boolea
       </div>
 
       <div className="mt-2 flex items-center justify-between text-[10px] text-zinc-500 border-t border-zinc-200 pt-1.5">
-        <span className="min-w-0 truncate">{itsMachine(task)}</span>
+        <span className="min-w-0 truncate">{itsMachine(task, gpu)}</span>
         <span className="uppercase font-semibold tracking-wider text-zinc-600">
           {task.status}
         </span>
@@ -300,6 +301,7 @@ function Canvas({
 }
 
 export function VisualTaskGraph({ chains }: { chains: Task[][] }) {
+  const gpu = useGpuWords();
   const [limit, setLimit] = useState(FEW);
   // The job as it is now, and not as it was when somebody clicked on it.
   const [selected, setSelected] = useState("");
@@ -377,7 +379,7 @@ export function VisualTaskGraph({ chains }: { chains: Task[][] }) {
                 {selectedTask.finished_at && (
                   <div>Ended: {formatDate(selectedTask.finished_at)}</div>
                 )}
-                {selectedTask.machine && <div>Machine: {selectedTask.machine}</div>}
+                {selectedTask.machine && <div>Machine: {gpu(selectedTask.machine)}</div>}
               </div>
             </div>
           </div>

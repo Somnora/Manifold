@@ -821,7 +821,8 @@ export type Task = {
   // succeed. Distinct from "failed" (which means the job ran and broke).
   status: "queued" | "running" | "succeeded" | "failed" | "skipped";
   instance_id: string | null;
-  // What that machine is called. null: none yet, or an old one without a name.
+  // What that machine is called, or its type when it never had a name. null: no
+  // machine, or one that Manifold did not launch.
   machine?: string | null;
   started_at: string | null;
   finished_at: string | null;

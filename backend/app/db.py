@@ -3989,11 +3989,13 @@ class Database:
         return {r["instance_id"]: r["name"] for r in rows}
 
     def machine_names(self) -> dict[str, str]:
-        """Every machine that has a name: from its card, or else from its launch."""
-        given = self._execute(
-            """SELECT lambda_instance_id AS id, name FROM launches
-               WHERE name IS NOT NULL AND lambda_instance_id IS NOT NULL""").fetchall()
-        return {**{r["id"]: r["name"] for r in given}, **self.instance_names()}
+        """What machine_name says of each machine that was ever launched: its
+        name, from its card or else its launch, or else its type."""
+        launched = self._execute(
+            """SELECT lambda_instance_id AS id,
+                      COALESCE(name, launched_type, requested_type) AS name
+               FROM launches WHERE lambda_instance_id IS NOT NULL ORDER BY rowid""").fetchall()
+        return {**{r["id"]: r["name"] for r in launched}, **self.instance_names()}
 
     def machine_name(self, instance_id: str) -> str:
         """What a person calls this machine: the name they gave it, on its

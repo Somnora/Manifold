@@ -223,7 +223,8 @@ def test_a_job_names_its_machine(client):
     jobs[None] = db.create_task(template="gpu-smoke", parameters={})
     db.update_task(jobs[None], status="skipped")
     listed = {t["id"]: t["machine"] for t in client.get("/tasks").json()["tasks"]}
-    expected = {"i-card": "my trainer", "i-launch": "i-launch-first", "i-old": None, None: None}
+    # Machines have had names of their own for a short time only (Phase 644).
+    expected = {"i-card": "my trainer", "i-launch": "i-launch-first", "i-old": "gpu_1x_a10", None: None}
     assert {iid: listed[job] for iid, job in jobs.items()} == expected
     assert {iid: client.get(f"/tasks/{job}").json()["machine"]
             for iid, job in jobs.items()} == expected
