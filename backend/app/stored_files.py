@@ -4,9 +4,9 @@ For Autopilot and agent sessions: what is in a folder (Phase 653). They start jo
 that read files there, and guessed what a file is called. Agents over MCP have the
 same as list_persistent_files.
 
-For a job that gets a machine only for itself: whether the files that it needs are
-there (Phase 654), and whether HuggingFace gives it its model (Phase 655), before that
-machine is paid for.
+For a job that gets a machine only for itself, before that machine is paid for: whether
+the files that it needs are there (Phase 654), whether HuggingFace gives it its model
+(Phase 655), and whether a training's config fits its rows (Phase 656).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 
 from fastapi.concurrency import run_in_threadpool
 
-from . import needs_files, needs_models, storage_folders, volumes
+from . import needs_files, needs_models, storage_folders, training_config, volumes
 from .connections import ConnectionState
 from .hf_lookup import split_model_ref
 from .hub_links import not_a_name
@@ -201,27 +201,40 @@ class StoredFiles:
             return why if why and not await ask.has_model(
                 ref, needs_models.kept_in(template)) else None
 
+        async def read(path: str) -> str | None:
+            """The beginning of a file, or None."""
+            try:
+                if comes(path):
+                    return await run_in_threadpool(self._brought, coming.get(path))
+                return await ask.text(path) if ask else None
+            except Exception:       # noqa: BLE001 - the others may still be known
+                logger.debug("%s was not read", path, exc_info=True)
+                return None
+
         if why := await missing(needs_files.wanted(template, parameters)):
             return why
         for ref in needs_models.named(template, parameters):
             if why := await refused(ref):
                 return why
         for config in needs_files.configs(template, parameters):
-            text = (await run_in_threadpool(self._brought, coming.get(config))
-                    if comes(config) else ask and await ask.text(config))
+            text = await read(config)
+            if why := training_config.wrong(config, text, template):
+                return why
             files, model = needs_files.named_in(text or "", template)
             link = not_a_name(model)
             if why := (link and f"base_model {link}"
                        or await missing(files) or await refused(model)):
                 return f"{why.rstrip('.')}. It is named in {config}."
+            if why := await training_config.misfit(config, text, template, read):
+                return why
         return None
 
-    def _brought(self, file: dict | None) -> str:
-        """The text of a config that comes with the job. "" for one in a folder, and for
-        one of an agent session before a person has said yes: it is not kept yet."""
+    def _brought(self, file: dict | None) -> str | None:
+        """The beginning of a file that comes with the job. None for one in a folder, and
+        for one of an agent session before a person has said yes: it is not kept yet."""
         kept = file and not file.get("folder") and self._kept(file.get("id") or "")
         if not kept:
-            return ""
+            return None
         with open(kept, "rb") as handle:
             return handle.read(needs_files.CONFIG_BYTES).decode("utf-8", "replace")
 
@@ -263,10 +276,11 @@ class _Machine:
             await asyncio.sleep(wait)
         return None
 
-    async def text(self, path: str) -> str:
+    async def text(self, path: str) -> str | None:
         code, text, _ = await self._conn.run(
-            needs_files.read_command(path, self._filesystem))
-        return text if code == 0 else ""
+            needs_files.read_command(path, self._filesystem) if path.endswith((".yaml", ".yml"))
+            else needs_files.rows_command(path, self._filesystem, training_config.ROWS + 1))
+        return text or None if code == 0 else None
 
     async def has_model(self, ref: str, folders: list[str]) -> bool:
         root = volumes.mount_path(self._filesystem)
@@ -298,9 +312,12 @@ class _Storage:
                 return needs_files.not_on(self._filesystem, path, [n for n in there if n])
         return None
 
-    async def text(self, path: str) -> str:
-        def read() -> str:
-            reading = self._storage.read(path)
+    async def text(self, path: str) -> str | None:
+        def read() -> str | None:
+            try:
+                reading = self._storage.read(path)
+            except KeyError:
+                return None
             try:
                 return reading.read(needs_files.CONFIG_BYTES).decode("utf-8", "replace")
             finally:

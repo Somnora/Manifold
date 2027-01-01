@@ -64,7 +64,7 @@ from . import detached as det
 from .hf_lookup import least_download_gb, split_model_ref
 from .hub_links import not_a_name
 from . import (awake, engine_options, instance_disks, needs_files, needs_models, serving,
-               uploads)
+               training_config, uploads)
 from .subagent_engine import engine as subagent_engine
 from .task_queue import TaskQueue
 from .templates import (EPHEMERAL_ROOT, JobTemplate, PERSISTENT_TOKEN,
@@ -4865,14 +4865,32 @@ class Dispatcher:
                 code, text, _ = await conn.run(needs_files.read_command(path, filesystem))
             except Exception:       # noqa: BLE001 - sending the job says it better
                 break
-            files, model = needs_files.named_in(text, template) if code == 0 else ([], "")
+            text = text if code == 0 else None
+            files, model = needs_files.named_in(text or "", template)
+            if wrong := training_config.wrong(path, text, template):
+                return f"{needs_files.DID_NOT_RUN}{wrong}"
             link = not_a_name(model)        # a field of the form is asked before (Phase 511)
             said = (link and f"The job did not run: base_model {link}"
                     or await self._missing_file(conn, task_id, files, filesystem)
                     or await self._refused_model(conn, template, [model], filesystem)
                     or await self._no_room_for(conn, template, [model], filesystem))
-            said = said and f"{said.rstrip('.')}. It is named in {path}."
+            if said:
+                return f"{said.rstrip('.')}. It is named in {path}."
+            said = await training_config.misfit(
+                path, text, template, lambda file: self._first_rows(conn, file, filesystem))
+            said = said and f"{needs_files.DID_NOT_RUN}{said}"
         return said
+
+    async def _first_rows(self, conn: ManagedConnection, path: str, filesystem: str
+                          ) -> str | None:
+        """Of a dataset. None when it cannot be read."""
+        try:
+            code, text, _ = await conn.run(needs_files.rows_command(
+                path, filesystem, training_config.ROWS + 1))
+        except Exception:           # noqa: BLE001 - the training reads it itself
+            logger.debug("reading the rows of a dataset failed", exc_info=True)
+            return None
+        return text or None if code == 0 else None
 
     async def _missing_file(self, conn: ManagedConnection, task_id: str,
                             paths: list[str], filesystem: str | None) -> str | None:

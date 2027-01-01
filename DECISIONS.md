@@ -27988,3 +27988,22 @@ only for the exact folder `hub/models--owner--name`: Whisper and older programs 
 **Measured:** HuggingFace's answers of today without a token: google/gemma-3-1b-it and meta-llama/Llama-3.2-1B are refused with the license's address, Qwen/Qwen3-0.6B is not, and a name that is not there is.
 
 **Not measured:** the cache as Lambda's real storage shows it. Without Lambda's S3 keys and without a connected machine everything is as before.
+
+## 2027-01-01 - Phase 656: a training's config is held against its rows before a machine is rented
+
+The most common mistakes in a training are in its config: a broken line of YAML, `type: sharegpt`, which Axolotl took out, or rows that have `instruction` and `output` where the config reads a chat in `messages`. Axolotl says all of
+it, but after the machine has booted and the largest of our images is there, so after half an hour that was paid for.
+
+**Decided**
+- Manifold reads the config and the first 50 rows of each dataset in it, and refuses the job with what is wrong and what to write. With a machine of its own that happens before the machine is rented, under the rules of Phase
+  654. On a machine that runs already the dispatcher does it before it sends the job.
+- Only what Axolotl certainly refuses, read from its source of today: YAML that cannot be parsed, no `base_model`, no `datasets`, `type: sharegpt`, an empty file, and for `chat_template`, `alpaca` and `completion` a field
+  that none of the first 50 rows has. Also a chat in which no turn has the names that the config reads: Axolotl leaves out what it does not find, so the model would learn empty turns.
+- Nothing is said about other types, preference training (`rl`), `input_transform`, a JSON list, CSV or Parquet, or a file of which only a part of one row was read.
+- It goes by the command that the job starts and not by its name, so a copy of the template is checked too. The cluster training names its config elsewhere and is not checked.
+- Only names of fields are in the message, never what a row says.
+
+**Alternatives:** Axolotl's own check of a config (`axolotl preprocess`): it needs the image. Rows by the thousand, as the job measures them itself (Phase 338): that is for the tokenizer on the machine, and the first ones tell
+whether the form is right. Correcting the config by ourselves: it is the person's file, and a wrong guess trains on the wrong thing.
+
+**Not measured:** a real training with such a config. What Axolotl refuses was read from its source, not tried.

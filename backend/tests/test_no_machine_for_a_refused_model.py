@@ -16,6 +16,7 @@ from tests.test_no_machine_without_the_files import (FS, OWN, TEMPLATES, TRAIN, 
                                                      stored)
 
 CONFIG = b"base_model: org/m\ndatasets:\n  - path: /data/datasets/rows.jsonl\n"
+LINK = CONFIG.replace(b"org/m", b"https://huggingface.co/org/m")
 ROWS = {"datasets__rows.jsonl": ""}
 TRAINING = TEMPLATES["axolotl-finetune"]
 GATED = ("org/m is gated, and no HF_TOKEN is configured: accept its license at "
@@ -97,7 +98,7 @@ async def test_a_connected_machine_looks_into_its_cache(orchestrator, db, there,
     orchestrator.connections["i-1"] = SimpleNamespace(state=ConnectionState.CONNECTED, run=run)
     files = looks(orchestrator, NoKeys(), model_lookup=gated().inspect)
     assert bool(await why(files)) is said
-    assert f"/lambda/nfs/{FS}/cache/huggingface" in asked[-1]
+    assert f"/lambda/nfs/{FS}/cache/huggingface" in next(c for c in asked if "-iname" in c)
 
 
 async def keep(tmp_path, data: bytes):
@@ -121,7 +122,7 @@ async def test_a_config_that_comes_with_the_job_is_read_here(tmp_path, orchestra
 
 
 async def test_a_link_in_it_is_wrong_on_every_filesystem(tmp_path, orchestrator):
-    kept, file = await keep(tmp_path, b"base_model: https://huggingface.co/org/m\n")
+    kept, file = await keep(tmp_path, LINK)
     files = looks(orchestrator, NoKeys(), kept=kept.find)
     said = await why(files, brings=[{"path": "configs/support.yaml", **file}])
     assert said == ("base_model is a link, and this takes the model's name. Write org/m. "
@@ -142,7 +143,7 @@ async def test_nothing_is_queued_for_it(orchestrator):
 def test_the_route_reads_what_was_sent(client, mock_storage):
     """The whole way: the file is kept first, and the job names it."""
     mock_storage.put("datasets/rows.jsonl", b"{}")
-    data = b"base_model: https://huggingface.co/org/m\n"
+    data = LINK
     file = client.post(f"/job-files?total={len(data)}", content=data)
     assert file.status_code in (200, 201), file.text
     job = {"template": "axolotl-finetune", "parameters": TRAIN, **OWN,

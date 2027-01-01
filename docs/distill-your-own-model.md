@@ -543,8 +543,14 @@ What actually moves the bill:
 
 ## Honest caveats
 
-- **Gated students (Llama, Gemma) will not pull**: Manifold does not pass a
-  HuggingFace token yet. Every entry on the student shelf is ungated.
+- **Gated students (Llama, Gemma) need one more step**: the bundled training is not
+  given your HuggingFace token, so it is refused before it costs anything. Save the
+  token under Settings, Keys for models, and make your own copy of `axolotl-finetune`
+  on the Jobs page with the line `secret_env: [HF_TOKEN]` (see
+  [custom templates](custom-templates.md)). Every entry on the student shelf is ungated.
+- **The config is checked against your rows before the machine is rented**, as far as
+  Manifold can see both: broken YAML, no `base_model`, `type: sharegpt`, or rows without
+  the fields that their `type` reads.
 - **First axolotl run pulls a large image** (several GB). Expect the job to
   sit in image-pull for a few minutes before logs move. `llm-eval` reuses
   that same image on purpose, so it pulls once per instance.

@@ -19,6 +19,7 @@ LOOK_AGAIN = (3, 5, 7)                  # seconds before each further look
 NAMES = 20
 CONFIG_BYTES = 200_000
 DID_NOT_RUN = "The job did not run: "
+_PATTERN = re.compile(r"[*?\[{$]")
 
 
 def wanted(template: JobTemplate, parameters: dict) -> list[str]:
@@ -70,6 +71,21 @@ def read_command(path: str, filesystem: str) -> str:
             f"{shlex.quote(f'{volumes.mount_path(filesystem)}/{path}')}")
 
 
+def rows_command(path: str, filesystem: str, rows: int) -> str:
+    """Shell that prints the first rows of a file, an empty line for an empty file, and
+    fails when it cannot be read. By rows, so that mostly no letter is cut in two."""
+    file = shlex.quote(f"{volumes.mount_path(filesystem)}/{path}")
+    return (f"[ -f {file} ] && [ -r {file} ] || exit 1; [ -s {file} ] || echo; "
+            f"head -n {rows} -- {file} | head -c {CONFIG_BYTES}")
+
+
+def on_filesystem(path: str, template: JobTemplate) -> list[str]:
+    """Where a file that a config names lies, below the root of the filesystem. Nothing for
+    one that the job could also write, and for a pattern."""
+    return [found for found in _looked_for(_inside(template, [path]))
+            if not _PATTERN.search(found)]
+
+
 def named_in(text: str, template: JobTemplate) -> tuple[list[str], str]:
     """(files, model): what a config names in the folders that the job may only
     read, and its base_model. Patterns and values that the program fills in
@@ -86,8 +102,7 @@ def named_in(text: str, template: JobTemplate) -> tuple[list[str], str]:
         elif isinstance(part, (dict, list)) and id(part) not in seen:
             seen.add(id(part))
             left += part.values() if isinstance(part, dict) else part
-    files = [path for path in _inside(template, sorted(values))
-             if not re.search(r"[*?\[{$]", path)]
+    files = [path for path in _inside(template, sorted(values)) if not _PATTERN.search(path)]
     model = config.get("base_model") if isinstance(config, dict) else None
     return _looked_for(files), model if isinstance(model, str) else ""
 
