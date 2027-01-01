@@ -27931,3 +27931,20 @@ about a machine, and that is gone.
 - A finished model comparison leads to the comparisons on the Workbench. It had no link either.
 
 **Alternatives:** working out the folder from the launch when the bell is read: its name is known, but not whether the copy was made. Reading the path out of the text: a change of the wording would end the links.
+
+## 2027-01-01 - Phase 653: Autopilot and agent sessions see what is on a filesystem
+
+Both start jobs that read files of a filesystem, and neither could look there. With the goal "train on my support data" a model guessed what the file is called, the job failed on the machine, and the machine had been paid
+for. Agents over MCP have had `list_persistent_files` from the start.
+
+**Decided**
+- A new action `list_files {filesystem, folder?}` for both, from one place (`stored_files.py`): one level of a folder, at most 100 entries with a count of the others, and nothing that is unknown.
+- A connected machine that has the filesystem is asked first, as for MCP: it needs no keys and knows Google's volumes too. When it does not answer, Lambda's storage is asked. When neither can, the model hears why and what
+  the user can do (save the S3 keys), so that it asks for the name and does not guess.
+- A folder may be written as a machine has it (`/lambda/nfs/<name>/outputs`) or as most jobs do (`/data/outputs`). The answer says which folder was looked at.
+- It only reads, so it never asks for approval.
+
+**Alternatives:** a check of the parameters before the job is sent: that is there (Phase 313) and says that a file is missing, not what it is called. Reading the text of a file as well: `copy_results` brings a job's results,
+and the description of `manifold_ops` is full. Sending the whole tree of files: a model cache alone has thousands.
+
+**Not measured:** how much more often a model finishes such a goal. No real model was asked.

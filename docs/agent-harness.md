@@ -428,6 +428,11 @@ succeeded, into `~/Manifold/results` (`tasks.results_dir` in config.yaml).
 That works after the machine has ended, and only for jobs of the same person. So an
 agent can write a script, run it on a GPU, read the numbers and go on.
 
+`list_files` says what lies in one folder of a filesystem, so that an agent finds
+the data that a job reads and does not guess its name. It asks a connected machine
+that has the filesystem, and otherwise Lambda's storage, which needs the S3 keys
+(Settings, S3 storage keys). It never asks for approval.
+
 ### Allowing a command for the session
 
 An agent that edits and tests runs the same test command over and over, and

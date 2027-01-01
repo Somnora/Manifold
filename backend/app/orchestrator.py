@@ -1346,6 +1346,9 @@ class Orchestrator:
         # Injected post-construction by create_app (the Worklog is built
         # later there); None = no instance-lifetime entries, never an error.
         self.worklog = None
+        # The same way: stored_files.StoredFiles, which Autopilot and the agent
+        # sessions ask what is on a filesystem. None = they cannot look.
+        self.stored_files = None
         # declared_cache_dirs(instance_id) -> scratch directories a template
         # declared a re-downloadable cache. Set by the Dispatcher, which
         # knows what each task mounted where. None (a bare Orchestrator)

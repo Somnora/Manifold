@@ -26,6 +26,7 @@ const TOOLS: Record<string, [string, string?]> = {
 const OPERATIONS: Record<string, [string, string?]> = {
   list_instances: ["Look which machines run"],
   list_instance_types: ["Look up GPU machines and prices"],
+  list_files: ["Look what is on the filesystem", "filesystem"],
   launch_gpu: ["Launch a GPU machine", "instance_type"],
   get_launch_status: ["Look how the launch goes"],
   cancel_launch: ["Cancel the launch", "launch_id"],

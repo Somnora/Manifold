@@ -49,6 +49,8 @@ from .orchestrator import (LaunchRejected, Orchestrator, TerminationBlocked,
 from .preferences import GATEABLE_ACTIONS
 from .providers.base import ProviderError, price_note
 from .run_capsules import manual_job_snapshot
+from .storage import StorageError
+from .stored_files import CannotLook
 from .task_queue import TaskQueue
 from .templates import JobTemplate
 
@@ -114,6 +116,7 @@ EFFECTFUL_ACTIONS = frozenset({
 ACTION_ARGS = {
     "list_instance_types": ("provider",),
     "list_instances": (),
+    "list_files": ("filesystem", "folder"),
     "launch_gpu": ("instance_type", "region", "filesystem", "provider"),
     "get_launch_status": ("launch_id",),
     "cancel_launch": ("launch_id",),
@@ -277,6 +280,7 @@ Respond with EXACTLY ONE JSON object per turn, nothing else:
 Actions:
 - list_instance_types {"provider"?: str} -> the cloud it read ("provider") and its GPU types with $/hr and regions_with_capacity (regions that have capacity right now). A cloud that does not report capacity gives regions_offered and capacity "unknown" instead: the type is sold there, and only a launch finds out if it is in stock. "filesystems" are the storage that a launch there can name. Omit provider for the account default
 - list_instances {} -> running instances with connection state
+- list_files {"filesystem": str, "folder"?: str} -> what is in one folder of a filesystem, "" being its root. Look here for the name of a file that a job reads, never guess it, and for what a job wrote
 - launch_gpu {"instance_type": str, "region": str, "filesystem"?: str, "provider"?: str} -> start a GPU (async; poll get_launch_status). "filesystem" is one of those list_instance_types gave, and it must be in "region"; without one nothing on the machine outlives it and most jobs refuse to run there. Pass the "provider" list_instance_types reported, so the launch goes to the cloud whose catalog you chose from
 - get_launch_status {"launch_id": str} -> launching|retrying|booting|active|failed
 - cancel_launch {"launch_id": str} -> give up a launch that still waits for a GPU (launching or retrying); later, terminate_instance ends its machine
@@ -969,6 +973,15 @@ class Autopilot:
                                "connection_state", "as_of", "jobs") if k in i}
             for i in fleet["instances"]
         ]}
+
+    async def _act_list_files(self, args: dict) -> dict:
+        if self.orchestrator.stored_files is None:
+            return {"error": "looking at files is not available in this run"}
+        try:
+            return await self.orchestrator.stored_files.list(
+                str(args["filesystem"]), str(args.get("folder") or ""))
+        except (CannotLook, StorageError) as exc:
+            return {"error": str(exc)}
 
     async def _act_launch_gpu(self, args: dict) -> dict:
         launch = await self.orchestrator.request_launch(

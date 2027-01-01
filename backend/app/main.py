@@ -173,6 +173,7 @@ from .run_capsules import (UNSTORABLE_TEXT, as_artifacts, build_capsule_snapshot
 from .hub_links import not_a_name
 from .hf_lookup import empty_metadata, least_download_gb, split_model_ref
 from .own_models import NoKeys, OwnModels
+from .stored_files import StoredFiles
 from . import placement
 from . import cluster_jobs
 from . import autowake as autowake_module
@@ -8246,6 +8247,7 @@ def create_app(
             raise NoKeys from exc
 
     own_models = OwnModels(_lambda_disks, _readable_disk, made_up=mock)
+    orchestrator.stored_files = StoredFiles(orchestrator, _lambda_disks, _readable_disk)
 
     async def _model_metadata(model_ref: str, filesystem: str | None = None) -> dict:
         """What is known about the model. A failed lookup is reported in

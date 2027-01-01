@@ -169,7 +169,7 @@ def test_spend_ops_are_gpu_spend(op):
 
 
 @pytest.mark.parametrize("op", [
-    "list_instances", "list_instance_types", "get_launch_status",
+    "list_instances", "list_instance_types", "list_files", "get_launch_status",
     "list_templates", "get_job_status", "get_job_logs", "get_job_results", "sync_outputs",
     "spend_summary", "list_models"])
 def test_read_ops_never_ask(op):

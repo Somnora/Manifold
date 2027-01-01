@@ -75,7 +75,7 @@ SHELL_TOOLS = frozenset({"run_shell", "verify_workspace"})
 # unanswered approval would keep a GPU billing (the ApprovalPrefs reasoning).
 SPEND_OPS = frozenset({"launch_gpu", "run_job"})
 UNGATED_OPS = frozenset({
-    "list_instances", "list_instance_types", "get_launch_status",
+    "list_instances", "list_instance_types", "list_files", "get_launch_status",
     "terminate_instance", "cancel_launch", "list_templates", "get_job_status",
     "get_job_logs", "get_job_results", "cancel_job", "sync_outputs", "spend_summary",
     "list_models"})

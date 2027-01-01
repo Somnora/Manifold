@@ -165,7 +165,7 @@ def test_builtin_schemas_are_strict_and_byte_stable():
         assert 0 < len(entry["function"]["description"]) < 1200
     ops = FULL.get("manifold_ops").parameters
     assert ops["properties"]["op"]["enum"] == [
-        "list_instances", "list_instance_types", "launch_gpu", "get_launch_status",
+        "list_instances", "list_instance_types", "list_files", "launch_gpu", "get_launch_status",
         "cancel_launch", "terminate_instance", "list_templates", "run_job",
         "get_job_status", "get_job_logs", "get_job_results", "cancel_job", "sync_outputs",
         "spend_summary", "list_models"]

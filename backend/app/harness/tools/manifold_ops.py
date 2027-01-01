@@ -75,6 +75,8 @@ from app.orchestrator import (HomeFilesAtRisk, LaunchRejected, TerminationBlocke
 from app.providers.base import ProviderError, price_note
 from app.run_capsules import manual_job_snapshot
 from app.serving import port_collisions, with_port_to_ask
+from app.storage import StorageError
+from app.stored_files import CannotLook
 
 logger = logging.getLogger("manifold.harness.tools.manifold_ops")
 
@@ -89,6 +91,7 @@ LOG_TAIL_MAX = 500
 OPS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
     "list_instances": ((), (), True),
     "list_instance_types": ((), ("provider",), True),
+    "list_files": (("filesystem",), ("folder",), True),
     "launch_gpu": (("instance_type", "region"),
                    ("filesystem", "provider", "purpose", "name"), False),
     "get_launch_status": (("launch_id",), (), True),
@@ -114,6 +117,9 @@ ARG_PROPERTIES: dict[str, dict] = {
     "filesystem": {"type": "string", "minLength": 1,
                    "description": "One of list_instance_types' filesystems, "
                                   "in the same region."},
+    "folder": {"type": "string",
+               "description": "From the filesystem's root, e.g. datasets/rows. Left out: "
+                              "the root."},
     "provider": {"type": "string", "minLength": 1,
                  "description": "Cloud name; default: the account's default cloud."},
     "purpose": {"type": "string", "maxLength": PURPOSE_MAX_CHARS,
@@ -159,12 +165,13 @@ PARAMS = {
 
 DESCRIPTION = (
     "Use Manifold itself: GPU instances, jobs, spend, served models. launch_gpu "
-    "and run_job may wait for a human's approval. Ops and their args:\n"
+    "and run_job may wait for a human's approval. Ops:\n"
     "- list_instances {}\n"
     "- list_instance_types {provider?}: also filesystems\n"
+    "- list_files {filesystem, folder?}: names there; never guess\n"
     "- launch_gpu {instance_type, region, filesystem?, provider?, purpose?, name?}: "
     "starts billing; then poll get_launch_status. Without a filesystem most jobs "
-    "refuse to run on it. Exactly that type: with no capacity the launch fails\n"
+    "refuse to run on it. No other type is tried\n"
     "- get_launch_status {launch_id}\n"
     "- cancel_launch {launch_id}: while it waits for a GPU\n"
     "- terminate_instance {instance_id, lose_home_files?, save_here?}: saves "
@@ -178,9 +185,9 @@ DESCRIPTION = (
     "- get_job_logs {task_id, tail?}\n"
     "- get_job_results {task_id, file?}: what copy_results copied\n"
     "- cancel_job {task_id}: only a machine of its own ends too\n"
-    "- sync_outputs {instance_id}: copies scratch files to persistent storage\n"
+    "- sync_outputs {instance_id}: copies scratch files to its filesystem\n"
     "- spend_summary {}\n"
-    "- list_models {}: models the gateway serves now")
+    "- list_models {}: those served now")
 
 
 # -- argument checks the schema cannot express --------------------------------------
@@ -577,6 +584,16 @@ async def _list_instance_types(ctx, args, principal):
         **price_note(specs), **await orchestrator.storage_for_launch(provider)}
 
 
+async def _list_files(ctx, args, principal):
+    files = ctx.services.orchestrator.stored_files
+    if files is None:
+        raise ToolProblem("looking at files is not available in this session")
+    try:
+        return await files.list(args["filesystem"], args.get("folder") or "")
+    except (CannotLook, StorageError) as exc:
+        raise ToolProblem(str(exc)) from exc
+
+
 async def _launch_gpu(ctx, args, principal):
     _refuse_over_spend_limit(ctx)
     orchestrator = ctx.services.orchestrator
@@ -825,6 +842,7 @@ async def _list_models(ctx, args, principal):
 HANDLERS: dict[str, Handler] = {
     "list_instances": _list_instances,
     "list_instance_types": _list_instance_types,
+    "list_files": _list_files,
     "launch_gpu": _launch_gpu,
     "get_launch_status": _get_launch_status,
     "cancel_launch": _cancel_launch,
