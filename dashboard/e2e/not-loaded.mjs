@@ -841,13 +841,16 @@ async function filledAgain() {
     job("t-serve", "vllm-serve", { model_id: "me/my-model", port: 8085, max_context: 4096, enable_prefix_caching: false }),
     job("t-asked", "axolotl-finetune", { config_path: "here.yaml", output_dir: "a" }, { exit_code: null, started_at: null,
       error: "cancelled by user", files: [{ path: "configs/here.yaml", bytes: 10, sha256: "0" }] }),
-    job("t-nobody", "deleted-since", {}), job("t-runs", "image-generate", {}, { status: "running", exit_code: null })];
+    job("t-judge", "llm-judge", { input_name: "raw.jsonl", criteria: "short", judge_base_url: "https://models.example/v1", judge_model: "big" }),
+    job("t-nobody", "deleted-since", {}), job("t-member", "deepspeed-cluster", { config_path: "a.yaml", nnodes: 2 }, { group_id: "grp_1" }), job("t-runs", "image-generate", {}, { status: "running", exit_code: null })];
   await page.route((url) => url.pathname === "/tasks", (route) =>
     route.request().method() === "GET" ? route.fulfill({ json: { tasks } }) : route.fallback());
+  await page.route((url) => url.pathname === "/models/askable", (route) => route.fulfill({ json: { models: [
+    { task_id: "t-other", model_id: "small", instance_id: "i-1", machine: "a10-1", port: 8080, running: true, gives_embeddings: null }] } }));
   await visit(page, `${BASE}/jobs`, "/tasks");
   const again = page.getByRole("button", { name: "Fill in the form again" });
   await again.first().waitFor();
-  ok(await again.count() === 3, "a job that is over can be filled in again, one that runs or whose template is gone cannot");
+  ok(await again.count() === 4, "a job that is over can be filled in again; one that runs, one of a workspace and one whose template is gone cannot");
   const field = (name) => page.locator(`form [name="${name}"]`);
   const holds = (name, value) => until(async () => await field(name).count() === 1 && await field(name).inputValue() === value);
   await again.nth(0).click();
@@ -862,6 +865,9 @@ async function filledAgain() {
   await again.nth(2).click();
   ok(await holds("config_path", "here.yaml") && await says(page, /configs\/here\.yaml came from your computer, and the job ended before it started/),
      "a file that came with a job and never arrived is to be chosen again");
+  await again.nth(3).click();
+  ok(await holds("judge_base_url", "https://models.example/v1") && await page.locator('[name="asked_model"]').inputValue() === "elsewhere",
+     "a model at an address is asked again there, not the one that runs now");
   await page.close();
 }
 async function longHistory() {

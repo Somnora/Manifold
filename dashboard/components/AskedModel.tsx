@@ -10,7 +10,7 @@ import { usePolling } from "@/lib/usePolling";
 // the only model at another port, or with none, the job waited for nobody and failed
 // (Phase 621).
 
-const ELSEWHERE = "elsewhere";
+export const ELSEWHERE = "elsewhere";
 
 /** `asked`: the chosen model, null for one that is given by its address or port.
  *  `gone`: the chosen one does not run any more. `looking`: no answer yet. */

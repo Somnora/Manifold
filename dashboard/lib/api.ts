@@ -887,6 +887,8 @@ export type Task = {
   // The servers in its way that only a person stops: it starts when one of them ends.
   // Absent: none, or it goes on by itself.
   stop_to_start?: { id: string; template: string; machine: string }[];
+  // One of the jobs that run together across the machines of a workspace.
+  group_id?: string | null;
   // Phase 79: who enqueued this job (null on pre-attribution rows).
   created_by?: string | null;
   capsule_id?: string | null;

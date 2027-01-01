@@ -33,7 +33,7 @@ import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShowOlder } from "@/components/ShowOlder";
 import { modelField, ParameterForm } from "@/components/ParameterForm";
 import { Asked } from "@/components/Asked";
-import { AskedModel, useAskedModel } from "@/components/AskedModel";
+import { ELSEWHERE, AskedModel, useAskedModel } from "@/components/AskedModel";
 import { EarlierResults } from "@/components/EarlierResults";
 import { EstimateWidget } from "@/components/EstimateWidget";
 import { CopyResults, ResultsLine, type ResultsGoTo } from "@/components/JobResults";
@@ -293,7 +293,10 @@ export default function JobsPage() {
   // What a job had that is over, to change what was wrong with it (Phase 661). Its
   // record can only run exactly the same once more.
   function fillAgain(t: Task) {
-    const fields = templates.find((one) => one.name === t.template)?.parameters ?? [];
+    const its = templates.find((one) => one.name === t.template);
+    const fields = its?.parameters ?? [];
+    // It asked a model at an address, and not one that happens to run now.
+    if (its?.needs_model?.unless && t.parameters[its.needs_model.unless]) asking.pick(ELSEWHERE);
     setSelected(t.template);
     setSeed(null);
     setTraining({
@@ -1625,7 +1628,8 @@ function TaskCard({
               {task.status === "running" ? "Stop" : "Cancel"}
             </button>
           )}
-          {template && finished && !inFlightAuto && (
+          {/* One of a workspace was queued with the others, from the workspace's card. */}
+          {template && finished && !inFlightAuto && !task.group_id && (
             <button
               onClick={() => onAgain(task)}
               title="Puts its values into the form, to change them and queue it once more"

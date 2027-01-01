@@ -28087,6 +28087,9 @@ more, which is right for a server that somebody pulled the plug on and wrong for
 - A job that ended because its GPU was full says what helps: a GPU with more memory, or what makes this job smaller (`SMALLER` in job_errors.py, by the bundled job's name; a test looks whether its form has that field). It stands in the
   error, so the bell, the worklog and an agent have it too. What torch adds for whoever writes the program is left out.
 
+- One of the jobs that run together across the machines of a workspace has no such button: the form queues one job on one machine, and those are started from the workspace's card. A job that asked a model at an address asks it there again, and not
+  the model that happens to run now.
+
 **Alternatives:** changing the value by ourselves and queueing it once more: which one to give up, speed, length or quality, is not ours to choose, and each try costs money. Naming a GPU that would fit: how much a training needs is known after it
 has run once, not from its failure.
 
