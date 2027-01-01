@@ -468,6 +468,50 @@ def test_summarize_buckets_in_the_callers_timezone(db):
     assert summary["timezone_offset_minutes"] == -480
 
 
+def _over_new_year(db, ended=None):
+    """A machine at $2.40 an hour, since the evening of 30 December."""
+    lid = _seed_launch(db, "i-long", rate_cents=240, status="terminated" if ended else "active",
+                       launched_at="2026-12-30T18:00:00+00:00", terminated_at=ended)
+    return [_row(db, lid)]
+
+
+def test_each_day_has_the_cost_of_the_hours_that_ran_in_it(db):
+    """Phase 633: all of it stood on the day of the launch. A machine from December cost
+    nothing in January, and December went on growing."""
+    rows = _over_new_year(db)
+    for now, today, month in (("2026-12-31T12:00:00+00:00", 28.8, 43.2),
+                              ("2027-01-01T05:00:00+00:00", 12.0, 12.0),
+                              ("2027-01-03T10:00:00+00:00", 24.0, 139.2)):
+        said = spend.summarize(rows, now_iso=now, monthly_budget_usd=150)
+        assert (said["today_usd"], said["month_to_date_usd"]) == (today, month)
+        assert said["budget"]["month_to_date_usd"] == month
+    assert said["budget"]["state"] == "warn" and said["all_time_usd"] == 211.2
+
+    days = spend.series(rows, now_iso=now, days=6)
+    assert [(d["bucket"][5:], d["usd"], d["launches"]) for d in days] == [
+        ("12-29", 0, 0), ("12-30", 14.4, 1), ("12-31", 57.6, 0),
+        ("01-01", 57.6, 0), ("01-02", 57.6, 0), ("01-03", 24.0, 0)]
+    months = spend.series(rows, now_iso=now, days=6, bucket="month")
+    assert [(m["bucket"], m["usd"], m["seconds"]) for m in months] == [
+        ("2026-12", 72.0, 30 * 3600), ("2027-01", 139.2, 58 * 3600)]
+    # What a window cost is the same by day and by machine type.
+    (only,) = spend.breakdown(rows, now_iso=now, days=2)
+    assert (only["usd"], only["count"]) == (81.6, 1)
+
+
+def test_the_days_are_those_of_the_caller_and_end_with_the_machine(db):
+    # Its last started minute reaches past midnight, in Berlin at 23:00 UTC.
+    rows = _over_new_year(db, ended="2026-12-31T22:59:30+00:00")
+    now = "2027-01-02T12:00:00+00:00"
+    days = spend.series(rows, now_iso=now, days=4, tz_offset_minutes=60)
+    assert [(d["bucket"][5:], d["usd"]) for d in days] == [
+        ("12-30", 12.0), ("12-31", 57.6), ("01-01", 0), ("01-02", 0)]
+    rows[0]["terminated_at"] = "2026-12-31T22:59:59+00:00"
+    rows[0]["launched_at"] = "2026-12-31T22:58:30+00:00"
+    days = spend.series(rows, now_iso=now, days=4, tz_offset_minutes=60)
+    assert [d["seconds"] for d in days] == [0, 120, 0, 0]
+
+
 def test_series_is_gap_filled_and_oldest_first(db):
     old = BASE - timedelta(days=3)
     lid = db.create_launch(

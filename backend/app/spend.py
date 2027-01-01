@@ -698,6 +698,34 @@ def _cost_rows(rows: list[dict], *, now_iso: str,
 
 # -- aggregates ---------------------------------------------------------------
 
+def _by_day(row: dict, cost: dict, *, now_iso: str,
+            tz_offset_minutes: int) -> list[tuple[date, float | None, float | None]]:
+    """(local day, dollars, seconds) for each day that a launch ran, the first one
+    first. Nothing for a launch that never started.
+
+    It costs the same in every minute, so a day's share is its share of the time
+    (Phase 633). What is unknown (`unresolved`, `rate_unknown`) stays None and stands
+    on the day of the start alone when the time is unknown too."""
+    started = _parse(row.get("launched_at"))
+    if started is None:
+        return []
+    first, seconds, usd = _local_date(started, tz_offset_minutes), cost["seconds"], cost["usd"]
+    if not seconds:
+        return [(first, usd, seconds)]
+    # The last minute is billed in full. It is no reason for a day after the end.
+    last = _local_date(_parse(row.get("terminated_at")) or _now(now_iso), tz_offset_minutes)
+    ends = started + timedelta(seconds=seconds)
+    shares, day, begins = [], first, started
+    while begins < ends:
+        midnight = datetime.fromisoformat(
+            _bucket_start_iso(day + timedelta(days=1), tz_offset_minutes))
+        until = ends if day >= last else min(midnight, ends)
+        part = (until - begins).total_seconds()
+        shares.append((day, None if usd is None else usd * part / seconds, part))
+        day, begins = day + timedelta(days=1), until
+    return shares
+
+
 def summarize(rows: list[dict], *, now_iso: str, tz_offset_minutes: int = 0,
               live_ids: set[str] | None = None,
               listed_providers: set[str] | None = None,
@@ -705,10 +733,9 @@ def summarize(rows: list[dict], *, now_iso: str, tz_offset_minutes: int = 0,
               monthly_budget_usd: float = 0.0) -> dict:
     """Headline spend: today, this week, month to date, all time.
 
-    Windows are LOCAL to `tz_offset_minutes`, and a launch is attributed to
-    the day it STARTED (a run across midnight lands wholly in its start day;
-    splitting it would make every historical number depend on when you asked).
-    "This week" is the trailing 7 local days including today.
+    Windows are LOCAL to `tz_offset_minutes`, and each day has the cost of the
+    hours that ran in it (_by_day). "This week" is the trailing 7 local days
+    including today.
 
     Only rows with a known point cost are added up. `unresolved` and
     `rate_unknown` are reported beside the totals, with their ids, so they
@@ -760,16 +787,14 @@ def summarize(rows: list[dict], *, now_iso: str, tz_offset_minutes: int = 0,
         if usd is None:
             continue
         totals["all_time"] += usd
-        started = _parse(row.get("launched_at"))
-        if started is None:
-            continue                       # never_started: $0 in every window
-        day = _local_date(started, tz_offset_minutes)
-        if day == today:
-            totals["today"] += usd
-        if day >= week_start:
-            totals["week"] += usd
-        if day >= month_start:
-            totals["month"] += usd
+        for day, share, _ in _by_day(row, cost, now_iso=now_iso,
+                                     tz_offset_minutes=tz_offset_minutes):
+            if day == today:
+                totals["today"] += share
+            if day >= week_start:
+                totals["week"] += share
+            if day >= month_start:
+                totals["month"] += share
 
     return {
         "today_usd": round(totals["today"], 2),
@@ -872,9 +897,11 @@ def series(rows: list[dict], *, now_iso: str, bucket: str = "day",
     those days up ("day" | "week" | "month"). Empty buckets are returned as
     zeros so a chart draws a flat line instead of joining two distant points.
 
-    `launches` counts every launch that started in the bucket; `usd` and
-    `seconds` only sum the ones whose cost is actually known, so a bucket can
-    honestly read "2 launches, $0.00" when both are unresolved. Extra keyword
+    `launches` counts every launch that STARTED in the bucket. `usd` and
+    `seconds` are what ran in it, whenever that started, and only sum the
+    launches whose cost is actually known: a bucket can honestly read "2
+    launches, $0.00" when both are unresolved, and "0 launches, $31.00" on the
+    second day of a long one. Extra keyword
     arguments (live_ids, listed_providers, boot_timeout_seconds) go straight
     to launch_cost.
     """
@@ -892,18 +919,15 @@ def series(rows: list[dict], *, now_iso: str, bucket: str = "day",
         day += timedelta(days=1)
 
     for row, cost in _cost_rows(rows, now_iso=now_iso, **kw):
-        started = _parse(row.get("launched_at"))
-        if started is None:
-            continue          # nothing ever ran: it has no place on a time axis
-        started_day = _local_date(started, tz_offset_minutes)
-        if not first_day <= started_day <= today:
-            continue
-        entry = buckets[_bucket_start(started_day, bucket)]
-        entry["launches"] += 1
-        if cost["usd"] is not None:
-            entry["usd"] += cost["usd"]
-        if cost["seconds"] is not None:
-            entry["seconds"] += cost["seconds"]
+        # Nothing for one that never ran: it has no place on a time axis.
+        for n, (day, usd, seconds) in enumerate(_by_day(
+                row, cost, now_iso=now_iso, tz_offset_minutes=tz_offset_minutes)):
+            if not first_day <= day <= today:
+                continue
+            entry = buckets[_bucket_start(day, bucket)]
+            entry["launches"] += n == 0
+            entry["usd"] += usd or 0.0
+            entry["seconds"] += seconds or 0.0
 
     return [
         {
@@ -923,8 +947,9 @@ def breakdown(rows: list[dict], *, now_iso: str, by: str = "instance_type",
     """Where the money went, biggest first.
 
     `by` is instance_type | region | provider | status. `days` limits it to
-    the trailing N local days (None = all time). Same counting rule as
-    series(): every launch is counted, only known costs are summed.
+    the trailing N local days (None = all time): to what ran in them, as in
+    series(), so that both add up to the same. Every launch that ran then is
+    counted, only known costs are summed.
     """
     key_of = _BREAKDOWN_KEYS.get(by)
     if key_of is None:
@@ -937,20 +962,16 @@ def breakdown(rows: list[dict], *, now_iso: str, by: str = "instance_type",
 
     groups: dict[str, dict] = {}
     for row, cost in _cost_rows(rows, now_iso=now_iso, **kw):
-        started = _parse(row.get("launched_at"))
-        if started is None:
+        shares = [(usd, seconds) for day, usd, seconds in _by_day(
+                      row, cost, now_iso=now_iso, tz_offset_minutes=tz_offset_minutes)
+                  if first_day is None or first_day <= day <= today]
+        if not shares:
             continue
-        if first_day is not None:
-            started_day = _local_date(started, tz_offset_minutes)
-            if not first_day <= started_day <= today:
-                continue
         entry = groups.setdefault(key_of(row),
                                   {"usd": 0.0, "seconds": 0.0, "count": 0})
         entry["count"] += 1
-        if cost["usd"] is not None:
-            entry["usd"] += cost["usd"]
-        if cost["seconds"] is not None:
-            entry["seconds"] += cost["seconds"]
+        entry["usd"] += sum(usd or 0.0 for usd, _ in shares)
+        entry["seconds"] += sum(seconds or 0.0 for _, seconds in shares)
 
     out = [
         {"key": key, "usd": round(entry["usd"], 2),

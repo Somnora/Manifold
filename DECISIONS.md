@@ -3207,7 +3207,7 @@ The `GET /tasks/{task_id}/events` route exposes these events to the frontend.
 
 - **Bucketing is local to a caller-supplied `tz_offset_minutes`, with an accepted ≤1h DST defect.** Without it, a PST user's 6pm launch lands in tomorrow every evening. The offset is a single fixed number, so a window that straddles a DST change mis-buckets launches near the boundary by up to one hour — a launch within an hour of local midnight on a changeover day can land in the adjacent day. **Alternatives:** a full IANA zone (correct, but pushes zoneinfo, a zone-name round trip, and per-row timezone math into what is otherwise pure arithmetic), or bucket in UTC only (wrong for everyone west of Greenwich, every single evening). **Why:** the defect is bounded, twice a year, and never changes a *total* — only which day a launch is attributed to. Every response echoes `timezone_offset_minutes` and `timezone_label` so the user can see which midnight the numbers used. Revisit if per-day attribution ever becomes contractual.
 
-- **A launch is attributed wholly to the day it STARTED.** **Alternative:** split a multi-day run across the days it spanned. **Why:** splitting makes every historical bucket depend on when you asked, so yesterday's chart changes shape overnight. Whole-launch attribution is stable and explains the one-day spikes a 52-hour fine-tune produces.
+- **A launch is attributed wholly to the day it STARTED.** **Alternative:** split a multi-day run across the days it spanned. **Why:** splitting makes every historical bucket depend on when you asked, so yesterday's chart changes shape overnight. Whole-launch attribution is stable and explains the one-day spikes a 52-hour fine-tune produces. (Phase 633 splits them: it is this attribution that changed old bars.)
 
 - **The spend routes read the last sweep, never the cloud.** `Orchestrator.last_cloud_snapshot()` returns copies of the ids and providers from the most recent `instances_with_state()` sweep; `/spend/*` pass them straight to `spend.py`. **Alternatives:** a fresh `list_instances()` per request (these routes are polled — that is an API call per poll, and the page's load time becomes the cloud's latency), or no evidence at all (rows trusted blindly, so an orphaned instance never surfaces). Before the first sweep the snapshot is `(None, None)`, which the cost model reads as "trust the row" — the safe direction.
 
@@ -26836,6 +26836,10 @@ anything is written, and says what to look at.
 **Why:** the merge is the last step of a chain that costs money at each one, and nobody looks at a warning in
 the log of a job that succeeded.
 
+**Measured (2027-01-01):** with torch 2.16, transformers 5.27 and peft 0.22, on a made-up Qwen3.5 of a few MB, on the CPU. An adapter of the whole model
+changed 0 of 55 tensors with the old program, which ended with success, and 2 of 76 with this one. `llm-eval` loads both kinds of merged model with the weights
+that are on the disk. Not tried: a real model on a GPU.
+
 ## 2026-12-31 - Phase 589: pictures from a model of this time
 
 The owner asked for the latest and most efficient models on the Jobs page. Phase 586 renewed the lists for
@@ -26862,6 +26866,9 @@ as much as the training config asks for with long sessions. It is Qwen3-4B-Instr
 Jobs page: it calls tools and reads 262,144.
 
 **Not measured:** the model on a real GPU.
+
+**Measured (2027-01-01):** the script with diffusers 0.43 and a made-up model of a few MB, on the CPU: two pictures in one run, three sizes, and a prompt of 900
+words. Not tried: the real model on a GPU.
 
 ## 2026-12-31 - Phase 590: a model above the spending limit
 
@@ -27624,3 +27631,18 @@ back, and what does as well: new rows that the teacher answers and that the mode
 **Alternatives:**
 - 10 percent by itself: a trial with five rows, which docs/data-pipeline.md recommends, then ends with an error, because one row in ten of five is none.
 - A key in the templates that names such settings: one job has one.
+
+## 2027-01-01 - Phase 633: each day has the cost of the hours that ran in it
+
+All that a launch cost stood on the day it started. So a machine that had run since December cost nothing "today" and nothing in January, while the bar of
+30 December went on growing. The warnings about the monthly budget go by the same figure: a training over the turn of a month was missing in it from its first hour
+in the new month to its last.
+
+**Decided:** a launch costs the same in every minute, so each local day gets its share of the time. What a window cost is now the same number in the headline, in
+the chart and by machine type. The number of launches stays with the day on which they began, so a day can have a cost and no launch. An old bar is final once its
+day is over.
+
+**Alternatives:** the day of the start, as decided in Phase 76a, because a split would change old bars overnight. It is the other way round: with a split only today
+changes.
+
+**Not changed:** a launch whose end nobody saw has a range and no days (`unresolved`), and the warning's month is that of UTC.

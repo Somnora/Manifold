@@ -105,7 +105,9 @@ export function SpendChart({
         </h3>
         <p className="font-mono text-xs tabular-nums text-zinc-500">
           {active
-            ? `${bucketLabel(active.bucket)} · ${formatMoney(active.usd)} · ${active.launches} launch${active.launches === 1 ? "" : "es"}`
+            ? `${bucketLabel(active.bucket)} · ${formatMoney(active.usd)}` +
+              // A day can cost something without a launch: a machine from the day before.
+              (active.launches > 0 ? ` · ${active.launches} launch${active.launches === 1 ? "" : "es"}` : "")
             : `in ${currency}`}
         </p>
       </div>
