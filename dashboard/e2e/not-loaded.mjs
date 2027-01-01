@@ -949,12 +949,16 @@ async function auditTrail() {
      "an entry says in words what was done, and on which machine");
   // Entries come and go every 3 seconds: what is typed is asked for once.
   const before = asked.length;
-  await page.getByLabel("Find in the audit trail").pressSequentially("nobody did this", { delay: 20 });
+  // The page's clock stands still meanwhile: on a busy computer there was more
+  // time between two letters than the page waits for the next one.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 1000);
+  await page.getByLabel("Find in the audit trail").pressSequentially("nobody did this");
   await page.clock.fastForward(400);
-  ok(await says(page, "Nothing in this part of the log has “nobody did this” in it.") &&
-     asked.slice(before).filter((a) => a.includes("text=")).every((a) =>
-       a === "limit=200&kind=system&text=nobody+did+this"),
-     "a search goes through the whole log too, once somebody has typed");
+  await page.clock.resume();
+  const found = await says(page, "Nothing in this part of the log has “nobody did this” in it.");
+  const texts = asked.slice(before).filter((a) => a.includes("text="));
+  ok(found && texts.every((a) => a === "limit=200&kind=system&text=nobody+did+this"),
+     `a search goes through the whole log too, once somebody has typed (${[...new Set(texts)].join(" ")})`);
   await page.close();
 }
 
