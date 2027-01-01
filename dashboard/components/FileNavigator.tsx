@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { UploadFolderButton } from "@/components/UploadFolderButton";
 import { UploadList } from "@/components/UploadList";
-import { formatBytes, formatDate } from "@/lib/format";
+import { counted, formatBytes, formatDate } from "@/lib/format";
 import { uploadFile } from "@/lib/uploads";
 
 type Entry = { name: string; is_dir: boolean; size_bytes: number | null; modified: string };
@@ -168,7 +168,7 @@ export function FileNavigator({ instanceId }: { instanceId: string }) {
         // UploadList says why.
       }
     }
-    if (done) setNotice(`Uploaded ${done} file(s) to ${folder}`);
+    if (done) setNotice(`Uploaded ${counted(done, "file")} to ${folder}`);
     changed();
     setUploading(false);
     if (fileInput.current) fileInput.current.value = "";

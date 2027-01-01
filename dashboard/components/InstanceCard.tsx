@@ -32,6 +32,7 @@ import { ask } from "@/components/Ask";
 import { MachineJobs, whatStops } from "@/components/MachineJobs";
 import { endAnyway } from "@/lib/endAnyway";
 import {
+  counted,
   cloudName,
   costWords,
   formatBytes,
@@ -231,7 +232,7 @@ export function InstanceCard({
           rescue.synced_to
             ? `Saved to ${rescue.synced_to}`
             : rescue.downloaded.length > 0
-              ? `Saved ${rescue.downloaded.length} file(s) to ${rescue.local_dir}`
+              ? `Saved ${counted(rescue.downloaded.length, "file")} to ${rescue.local_dir}`
               : "No results are left to save",
         );
         setBlockedFiles(null);
@@ -753,7 +754,7 @@ export function InstanceCard({
                 </>
               ) : blockedRescue.downloaded.length > 0 ? (
                 <>
-                  Saved {blockedRescue.downloaded.length} file(s) to{" "}
+                  Saved {counted(blockedRescue.downloaded.length, "file")} to{" "}
                   <span className="font-mono">{blockedRescue.local_dir}</span>.{" "}
                   {blockedRescue.local_dir && (
                     <ShowFolder path={blockedRescue.local_dir} className="mr-1 underline" />

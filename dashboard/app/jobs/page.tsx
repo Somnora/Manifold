@@ -49,7 +49,7 @@ import { LifecyclePipeline } from "@/components/LifecyclePipeline";
 import { deployLink, ModelShelf } from "@/components/ModelShelf";
 import { PageTitle } from "@/components/PageTitle";
 import { useTerminalDock } from "@/components/TerminalDock";
-import { formatBytes, formatDate, formatDuration } from "@/lib/format";
+import { counted, formatBytes, formatDate, formatDuration } from "@/lib/format";
 import { forget, keepFiles, type Along, type Picked } from "@/lib/jobFiles";
 import { nextSteps, writtenFor, type NextStep } from "@/lib/nextJobs";
 import {
@@ -510,7 +510,7 @@ export default function JobsPage() {
     // finished jobs a queued job still depends on are spared.
     if (
       !(await ask({
-        title: `Clear up to ${history.length} finished job(s)?`,
+        title: `Clear up to ${counted(history.length, "finished job")}?`,
         text:
           `This removes operational task history and the rows that make cost ` +
           `estimates "measured" rather than "rough". Run records stay, with their ` +
@@ -523,7 +523,7 @@ export default function JobsPage() {
     setError("");
     try {
       const { cleared } = await api.clearFinishedTasks();
-      setNotice(`Cleared ${cleared} finished job(s); their run records stay`);
+      setNotice(`Cleared ${counted(cleared, "finished job")}; their run records stay`);
       refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));

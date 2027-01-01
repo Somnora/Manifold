@@ -13,7 +13,7 @@ import { PageTitle } from "@/components/PageTitle";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShowOlder } from "@/components/ShowOlder";
 import { SpendSummaryPanel } from "@/components/SpendSummary";
-import { costWords, formatDate, formatDuration, formatMoney, reachedBy } from "@/lib/format";
+import { costWords, counted, formatDate, formatDuration, formatMoney, reachedBy } from "@/lib/format";
 
 // Activity: everything that happened, in three ledgers. "Spend" is the
 // backend's spend summary over the launch history; "Audit" is the full
@@ -391,8 +391,8 @@ function UtilizationDetail({ launch }: { launch: Launch }) {
         </p>
       )}
       <p className="text-[11px] text-zinc-400">
-        From {util.sample_count} measurement(s). Manifold never changes your
-        GPU choice.
+        {util.sample_count != null && `From ${counted(util.sample_count, "measurement")}. `}
+        Manifold never changes your GPU choice.
       </p>
     </div>
   );

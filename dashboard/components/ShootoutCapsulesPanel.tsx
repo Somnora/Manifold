@@ -24,7 +24,7 @@ import { ShowFolder } from "@/components/ShowFolder";
 import { ShowOlder } from "@/components/ShowOlder";
 import { useSessionModels } from "@/lib/sessionModels";
 import { useProposal } from "@/lib/useProposal";
-import { formatDate, formatMoney } from "@/lib/format";
+import { counted, formatDate, formatMoney } from "@/lib/format";
 import { fieldTitle, jobTitle } from "@/lib/jobGoals";
 import { modelName, modelWords, nameFromLink } from "@/lib/modelName";
 
@@ -45,7 +45,6 @@ function fmtCost(v: number | null | undefined): string {
   return v > 0 && v < 1 ? `$${v.toFixed(4)}` : formatMoney(v);
 }
 
-const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 function CheckVerdict({ run, checked }: { run: EvalRunRow; checked: boolean }) {
   if (run.verification_passed === false) {
@@ -757,7 +756,7 @@ function NewShootoutModal({
 
         {selectedCaps.length > 0 && (
           <p className="rounded bg-teal-50 px-2.5 py-1.5 text-xs text-teal-800">
-            Does the tasks of the {selectedCaps.length} chosen run record(s) again, and
+            Does the tasks of the {counted(selectedCaps.length, "chosen run record")} again, and
             the one below if you write one.
           </p>
         )}

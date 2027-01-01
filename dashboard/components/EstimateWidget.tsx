@@ -9,7 +9,7 @@ import {
   type Estimate,
   type InstanceTypeInfo,
 } from "@/lib/api";
-import { formatMoney } from "@/lib/format";
+import { counted, formatMoney } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 
 const NO_TYPES: Record<string, InstanceTypeInfo> = {};
@@ -135,7 +135,7 @@ function ConfidenceTag({ est }: { est: Estimate }) {
   }
   return (
     <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
-      rough{est.sample_size > 0 ? ` · ${est.sample_size} run(s)` : " · no history yet"}
+      rough{est.sample_size > 0 ? ` · ${counted(est.sample_size, "run")}` : " · no history yet"}
     </span>
   );
 }

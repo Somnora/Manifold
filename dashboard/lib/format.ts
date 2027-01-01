@@ -1,5 +1,8 @@
 import type { LaunchCost } from "@/lib/api";
 
+/** "1 file", "2 files": for words that take an s. */
+export const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
 export function formatBytes(n: number): string {
   if (n === 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
