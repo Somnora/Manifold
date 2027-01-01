@@ -33,7 +33,9 @@ page.on("pageerror", (e) => ok(false, `page error: ${e.message}`));
 const box = page.locator("[data-storage-upload]");
 const [files, folder] = [0, 1].map((i) => box.locator('input[type="file"]').nth(i));
 const into = box.getByLabel("Upload from this computer into");
+const where = page.getByRole("navigation", { name: "Folder" });
 const row = (key) => page.locator("tr", { has: page.getByRole("cell", { name: key, exact: true }) });
+const open = (name) => page.getByRole("button", { name, exact: true }).click();
 const said = (text) => box.getByText(text).waitFor();
 const comes = async (key) => {
   const [download] = await Promise.all([
@@ -58,7 +60,7 @@ const withoutKeys = async () => {
     return route.fulfill({ json: { saved: true, validated: true, note: "they open it" } });
   });
   page.on("request", (r) => {
-    if (r.url().includes("/storage/files?") && !is.s3_configured) asked.push(r.url());
+    if (r.url().includes("/storage/f") && !is.s3_configured) asked.push(r.url());
   });
   await page.reload({ waitUntil: "domcontentloaded" });
   return { box: page.locator("[data-without-keys]"), asked, keys };
@@ -75,9 +77,10 @@ try {
   const name = "rows #1 of 100% ü.jsonl"; // (a browser saves a "?" as "_")
   await files.setInputFiles(put(name, "one\n"));
   await said(`Uploaded ${name} to datasets/${name}.`);
-  await row(`datasets/${name}`).waitFor();
-  ok(true, "a file is sent, and stands in the list");
-  const came = await comes(`datasets/${name}`);
+  await row(name).waitFor();
+  ok(/^manifold-data\s*\/\s*datasets$/.test((await where.innerText()).trim()),
+     "a file is sent, and the page shows the folder it is in", await where.innerText());
+  const came = await comes(name);
   ok(came.name === name && came.text === "one\n", "it comes back as it was", JSON.stringify(came));
   await shot("sent");
 
@@ -89,11 +92,11 @@ try {
   await shot("question");
   await question.getByRole("button", { name: "Send nothing" }).click();
   await said("Nothing was sent.");
-  ok((await comes(`datasets/${name}`)).text === "one\n", "after a no the file there stays");
+  ok((await comes(name)).text === "one\n", "after a no the file there stays");
   await files.setInputFiles(path.join(mine, name));
   await question.getByRole("button", { name: "Replace", exact: true }).click();
   await said(`Uploaded ${name} to`);
-  ok((await comes(`datasets/${name}`)).text === "two\n", "after a yes the new one is there");
+  ok((await comes(name)).text === "two\n", "after a yes the new one is there");
 
   // A folder, with what must stay here.
   put("talks/day 1/x.txt", "x");
@@ -104,10 +107,37 @@ try {
      "it says where that is on a machine");
   await folder.setInputFiles(path.join(mine, "talks"));
   await said("Uploaded talks/ to models/talks/.");
-  await row("models/talks/day 1/x.txt").waitFor();
-  ok(await row("models/talks/y.txt").count() === 1 && await row("models/talks/.env").count() === 0
-     && (await box.innerText()).includes("Not sent: .env"),
+  ok(/2\.0 B in 2 files/.test(await row("talks/").innerText()), "a folder says how much is in it");
+  await open("talks/");
+  await row("y.txt").waitFor();
+  ok(await row("day 1/").count() === 1 && await row(".env").count() === 0
+     && await into.inputValue() === "models/talks/" && (await box.innerText()).includes("Not sent: .env"),
      "a folder arrives with its folders, and without its .env");
+
+  // Found from above by a part of its name, and the folder deleted as a whole (Phase 647).
+  await open("manifold-data");
+  await row("models/").waitFor();
+  const find = page.getByLabel("Find a file");
+  await find.fill("X.TX");
+  await row("models/talks/day 1/x.txt").waitFor();
+  ok(await page.locator("tbody tr").count() === 1, "a file is found in whatever folder it is");
+  await find.fill("");
+  await open("models/");
+  const gone = async (answer) => {
+    await row("talks/").getByRole("button", { name: "Delete" }).click();
+    await question.getByText("Delete models/talks/ and all that is in it?").waitFor();
+    const text = await question.innerText();
+    await question.getByRole("button", { name: answer }).click();
+    return text;
+  };
+  const warned = await gone("Keep it");
+  ok(warned.includes("2 files, 2.0 B. They cannot be brought back.") && await row("talks/").count() === 1,
+     "before a folder is deleted one reads what is in it", warned);
+  await shot("folders");
+  await gone("Delete the folder");
+  await page.getByText("Deleted models/talks/: 2 files, 2.0 B.").waitFor();
+  await row("talks/").waitFor({ state: "detached" });
+  ok(await row("llama-3-8b/").count() === 1, "then that one is gone, and the others are there");
 
   // Several files into the filesystem itself.
   await into.fill("");
@@ -125,13 +155,13 @@ try {
 
   // Lambda is gone while a file is on its way: the browser sees only that the
   // connection broke, and the page finds out why.
-  let gone = false;
-  await page.route((url) => url.pathname.startsWith("/storage/files"), (route) => {
+  let silent = false;
+  await page.route((url) => url.pathname.startsWith("/storage/f"), (route) => {
     if (route.request().method() === "PUT") {
-      gone = true;
+      silent = true;
       return route.abort();
     }
-    return gone
+    return silent
       ? route.fulfill({ status: 504, json: { detail: "Lambda gave no usable answer." } })
       : route.continue();
   });
@@ -144,7 +174,9 @@ try {
   await page.unrouteAll();
   await again.click();
   await box.getByRole("button", { name: "Dismiss" }).click();
-  ok(await row("datasets/late.txt").count() === 0, "and it is not in the list");
+  await open("datasets/");
+  await row(name).waitFor();
+  ok(await row("late.txt").count() === 0, "and it is not in the list");
 
   // Without Lambda's storage keys (Phase 533). It asked for the files all the
   // same, and what it showed was a red error about ".env".
@@ -161,12 +193,14 @@ try {
   await without.getByLabel("Access key ID").fill("an-id");
   await without.getByLabel("Secret access key").fill("a-secret-of-the-check");
   await without.getByRole("button", { name: "Save" }).click();
-  await page.locator("tr", { hasText: "model.safetensors" }).first().waitFor();
+  await row("models/").waitFor();
   ok(keys.length === 1 && await without.count() === 0, "and with the keys the list is there");
   await page.unrouteAll();
 
   // What the demo only invented.
-  const invented = page.locator("tr", { hasText: "model.safetensors" }).first();
+  await open("models/");
+  await open("llama-3-8b/");
+  const invented = row("model.safetensors");
   await invented.getByRole("button", { name: "Download" }).click();
   await page.getByText("This is the demo: the file is invented").waitFor();
   ok(new URL(page.url()).pathname.startsWith("/storage"), "a download that is refused keeps the page");

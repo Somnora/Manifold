@@ -1,0 +1,149 @@
+"""Phase 647: the Storage page shows folders with their sizes, and deletes a whole one."""
+
+import threading
+
+import pytest
+
+from app import storage_folders
+from app.storage import LIST_LIMIT, MockStorage, StorageError
+from tests.s3_box import S3Box
+
+FILES = {
+    "readme.txt": 5,
+    "models/base.gguf": 100,
+    "models/support/config.json": 1,
+    "models/support/model.safetensors": 1000,
+    "models/support/more/x.bin": 7,
+    "models-old/x": 3,
+    "empty/": 0,
+}
+
+
+@pytest.fixture
+def box():
+    box = S3Box()
+    yield box
+    box.close()
+
+
+@pytest.fixture(params=["demo", "s3"])
+def storage(request, box):
+    """The demo's own and the real one have to say the same."""
+    if request.param == "demo":
+        return MockStorage(dict(FILES))
+    for key, size in FILES.items():
+        box.put(key, b"x" * size)
+    return box.storage()
+
+
+def keys(storage) -> list[str]:
+    return [f.key for f in storage.list_files()]
+
+
+def test_a_folder_says_what_is_in_it(storage):
+    top = storage_folders.look_in(storage, "")
+    assert {f["name"]: (f["files"], f["size_bytes"]) for f in top["folders"]} == {
+        "models": (4, 1108), "models-old": (1, 3), "empty": (0, 0)}
+    assert [f["key"] for f in top["files"]] == ["readme.txt"] and "only_first" not in top
+    models = storage_folders.look_in(storage, "models/")
+    assert [(f["name"], f["files"]) for f in models["folders"]] == [("support", 3)]
+    assert [f["key"] for f in models["files"]] == ["models/base.gguf"]
+    assert models["folders"][0]["last_modified"] == max(
+        f.last_modified for f in storage.list_files("models/support/"))
+    nothing = storage_folders.look_in(storage, "empty/")
+    assert nothing["folders"] == nothing["files"] == []
+
+
+def test_a_file_is_found_by_a_part_of_its_name(storage):
+    found = storage_folders.look_in(storage, "", " SafeTensors ")
+    assert [f["key"] for f in found["files"]] == ["models/support/model.safetensors"]
+    assert found["folders"] == []
+    # What the name of the open folder says is no find.
+    assert storage_folders.look_in(storage, "models/", "models")["files"] == []
+
+
+def test_a_folder_is_deleted_and_nothing_else(storage):
+    done = storage_folders.delete(storage, "models/", 4)
+    assert done == {"deleted": "models/", "files": 4, "size_bytes": 1108}
+    assert keys(storage) == ["empty/", "models-old/x", "readme.txt"]
+    storage_folders.delete(storage, "empty/", 0)
+    assert keys(storage) == ["models-old/x", "readme.txt"]
+
+
+@pytest.mark.parametrize("folder, files, why", [
+    ("models/", 3, "has 4 files now, and had 3"),
+    ("models", 4, "is no folder"), ("", 7, "is no folder"), ("/", 7, "is no folder"),
+])
+def test_what_is_not_deleted(storage, folder, files, why):
+    with pytest.raises(storage_folders.NotDeleted, match=why):
+        storage_folders.delete(storage, folder, files)
+    assert keys(storage) == sorted(FILES)
+
+
+@pytest.fixture
+def crowded():
+    """More files than are listed, and the list ends in the middle of `img`."""
+    return MockStorage({"a/1": 2, "a/2": 3, **{f"img/{i:06}.png": 1 for i in range(LIST_LIMIT)},
+                        "z/1": 1, "last.txt": 1})
+
+
+def test_a_folder_that_was_not_counted_says_so(crowded):
+    top = storage_folders.look_in(crowded, "")
+    assert {f["name"]: (f["files"], f["size_bytes"]) for f in top["folders"]} == {
+        "a": (2, 5), "img": (None, None), "z": (None, None)}
+    assert [f["key"] for f in top["files"]] == ["last.txt"] and "only_first" not in top
+    # One with too many files right in it is cut, and says it.
+    crowded.files["img/one more.png"] = 1
+    assert len(storage_folders.look_in(crowded, "img/")["files"]) == LIST_LIMIT
+    assert storage_folders.look_in(crowded, "img/")["only_first"] == LIST_LIMIT
+    with pytest.raises(storage_folders.NotDeleted, match="more than 5,000 files"):
+        storage_folders.delete(crowded, "img/", LIST_LIMIT + 1)
+    assert len(crowded.list_files("img/")) == LIST_LIMIT + 1
+
+
+def test_a_list_in_another_order_is_not_counted_on(crowded, monkeypatch):
+    listed = crowded.list_files("", LIST_LIMIT + 1)
+    monkeypatch.setattr(crowded, "list_files", lambda *_: listed[::-1])
+    assert {f["files"] for f in storage_folders.look_in(crowded, "")["folders"]} == {None}
+
+
+def test_it_stops_when_the_storage_does(monkeypatch):
+    storage = MockStorage({f"x/{i:03}": 1 for i in range(200)})
+    delete, lock, asked = storage.delete_file, threading.Lock(), []
+
+    def until_then(key):
+        with lock:
+            asked.append(key)
+            if len(asked) > 20:
+                raise StorageError("silent", "Lambda said nothing.")
+            delete(key)
+
+    monkeypatch.setattr(storage, "delete_file", until_then)
+    with pytest.raises(storage_folders.PartlyDeleted) as said:
+        storage_folders.delete(storage, "x/", 200)
+    assert said.value.gone == 20 and len(storage.files) == 180
+    assert len(asked) <= 20 + storage_folders.AT_ONCE
+    assert "20 of the 200 files in x/ were deleted" in str(said.value)
+    assert "load the list again" in str(said.value) and said.value.status == 504
+
+
+def test_over_http(client, mock_storage):
+    db = client.app.state.orchestrator.db
+    mock_storage.files.clear()
+    mock_storage.files.update({**FILES, "ephemeral-backup/2026-12-30-l1/out.bin": 9})
+    db.record_saved_copies("manifold-data", 9)
+    where = {"filesystem": "manifold-data"}
+    top = client.get("/storage/folder", params=where).json()
+    assert top["filesystem"] == "manifold-data" and [f["name"] for f in top["folders"]] == [
+        "empty", "ephemeral-backup", "models", "models-old"]
+    refused = client.delete("/storage/folder", params={**where, "folder": "models/", "files": 1})
+    assert refused.status_code == 409 and "Load the list again" in refused.json()["detail"]
+    done = client.delete("/storage/folder", params={**where, "folder": "models/", "files": 4})
+    assert done.json() == {"deleted": "models/", "files": 4, "size_bytes": 1108}
+    newest = client.get("/audit").json()["entries"][0]
+    assert (newest["action"], newest["detail"]) == (
+        "file_delete", "manifold-data:models/ (4 files, 1108 bytes)")
+    # What the page says about the copies of ended machines ends with them.
+    assert db.saved_copies()
+    client.delete("/storage/folder", params={**where, "folder": "ephemeral-backup/", "files": 1})
+    assert not db.saved_copies()

@@ -124,8 +124,11 @@ class S3Box:
         if http.command == "DELETE" and upload:
             del self.uploads[upload]
             return lambda: http.answer(204)
+        if http.command == "DELETE":    # S3 says the same when there was none
+            self.files.pop(key, None)
+            return lambda: http.answer(204)
         if "list-type" in query:
-            return lambda: http.answer(200, self._list(query.get("prefix", "")))
+            return lambda: http.answer(200, self._list(query.get("prefix", ""), query.get("delimiter", "")))
         if key not in self.files:
             return self._no(http, 404, "NoSuchKey")
         return lambda: self._give(http, key)
@@ -139,13 +142,22 @@ class S3Box:
     def _changed(self, key: str) -> float:
         return 1_798_000_000 + self.versions[key]
 
-    def _list(self, prefix: str) -> bytes:
+    def _list(self, prefix: str, delimiter: str) -> bytes:
+        keys = [key for key in sorted(self.files) if key.startswith(prefix)]
+        folders = []
+        if delimiter:
+            below = [key for key in keys if delimiter in key[len(prefix):]]
+            folders = list(dict.fromkeys(
+                prefix + key[len(prefix):].partition(delimiter)[0] + delimiter for key in below))
+            keys = [key for key in keys if key not in below]
         return ("<ListBucketResult><EncodingType>url</EncodingType>"
                 "<IsTruncated>false</IsTruncated>" + "".join(
                     f"<Contents><Key>{quote(key)}</Key><Size>{len(self.files[key])}</Size>"
                     f"<LastModified>{datetime.fromtimestamp(self._changed(key), UTC):%FT%TZ}"
                     f"</LastModified></Contents>"
-                    for key in sorted(self.files) if key.startswith(prefix))
+                    for key in keys)
+                + "".join(f"<CommonPrefixes><Prefix>{quote(folder)}</Prefix></CommonPrefixes>"
+                          for folder in folders)
                 + "</ListBucketResult>").encode()
 
     def _give(self, http, key):

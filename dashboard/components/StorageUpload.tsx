@@ -10,6 +10,9 @@ import { formatBytes, formatDate } from "@/lib/format";
 import type { Picked } from "@/lib/jobFiles";
 import { reason, storageId, uploadToStorage } from "@/lib/uploads";
 
+// Where the bundled jobs look for what they read.
+const JOBS_READ_FROM = "datasets/";
+
 class CannotTell extends Error {}
 
 // Whether files that are there may be replaced: asked when there are any.
@@ -44,13 +47,21 @@ async function mayReplace(
 // runs. `onStored` is called when the list of its files may be another one.
 export function StorageUpload({
   filesystem: { name: filesystem, mount_point },
+  opened,
   onStored,
 }: {
   filesystem: Filesystem;
-  onStored: () => void;
+  // The folder that is open on the page. Files go there unless somebody types another.
+  opened: string;
+  // With the folder they went into; null: nothing arrived.
+  onStored: (folder: string | null) => void;
 }) {
-  // Where the bundled jobs look for what they read.
-  const [typed, setTyped] = useState("datasets/");
+  const [typed, setTyped] = useState(opened || JOBS_READ_FROM);
+  const [was, setWas] = useState(opened);
+  if (was !== opened) {
+    setWas(opened);
+    setTyped(opened || JOBS_READ_FROM);
+  }
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState("");
   const folder = typed.trim().replace(/\/*$/, typed.trim() ? "/" : "");
@@ -71,13 +82,14 @@ export function StorageUpload({
         : [picked[0].name, files[0].key];
     setBusy(true);
     setSaid("");
+    let arrived = 0;
     try {
       const replace = await mayReplace(filesystem, place, files.map((f) => f.key));
       if (replace === null) {
         setSaid("Nothing was sent.");
         return;
       }
-      const arrived = await uploadToStorage(filesystem, name, files, replace);
+      arrived = await uploadToStorage(filesystem, name, files, replace);
       const left = Array.isArray(picked) ? "" : notSent(picked);
       setSaid(
         arrived < files.length
@@ -89,7 +101,7 @@ export function StorageUpload({
       if (err instanceof CannotTell) setSaid(`Nothing was sent: ${err.message}`);
     } finally {
       setBusy(false);
-      onStored();
+      onStored(arrived ? folder : null);
     }
   }
 

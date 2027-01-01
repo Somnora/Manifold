@@ -76,6 +76,11 @@ class StorageClient(abc.ABC):
     def list_files(self, prefix: str = "", limit: int | None = None) -> list[StoredFile]: ...
 
     @abc.abstractmethod
+    def list_folder(self, folder: str, limit: int) -> tuple[list[str], list[StoredFile]]:
+        """The names of the folders right in `folder` ("" or "a/b/"), and its own
+        files. Also where there are too many files below it to list them all."""
+
+    @abc.abstractmethod
     def delete_file(self, key: str) -> None: ...
 
     @abc.abstractmethod
@@ -160,20 +165,33 @@ class S3AdapterStorage(StorageClient):
         with self.in_words("open"):
             self._s3.list_objects_v2(Bucket=self._bucket, MaxKeys=1)
 
+    @staticmethod
+    def _file(obj: dict) -> StoredFile:
+        return StoredFile(key=obj["Key"], size_bytes=obj["Size"],
+                          last_modified=obj["LastModified"].isoformat())
+
     def list_files(self, prefix: str = "", limit: int | None = None) -> list[StoredFile]:
         files: list[StoredFile] = []
         with self.in_words("list the files of"):
             paginator = self._s3.get_paginator("list_objects_v2")
             for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
-                for obj in page.get("Contents", []):
-                    files.append(StoredFile(
-                        key=obj["Key"],
-                        size_bytes=obj["Size"],
-                        last_modified=obj["LastModified"].isoformat(),
-                    ))
+                files += [self._file(obj) for obj in page.get("Contents", [])]
                 if limit is not None and len(files) >= limit:
                     return files[:limit]
         return files
+
+    def list_folder(self, folder: str, limit: int) -> tuple[list[str], list[StoredFile]]:
+        names: list[str] = []
+        files: list[StoredFile] = []
+        with self.in_words("list a folder of"):
+            pages = self._s3.get_paginator("list_objects_v2").paginate(
+                Bucket=self._bucket, Prefix=folder, Delimiter="/")
+            for page in pages:
+                names += [p["Prefix"][len(folder):-1] for p in page.get("CommonPrefixes", [])]
+                files += [self._file(obj) for obj in page.get("Contents", []) if obj["Key"] != folder]
+                if len(names) + len(files) >= limit:
+                    break
+        return names, files
 
     def delete_file(self, key: str) -> None:
         with self.in_words("delete a file of"):
@@ -296,6 +314,11 @@ class MockStorage(StorageClient):
             for k, v in sorted(self.files.items())
             if k.startswith(prefix)
         ][:limit]
+
+    def list_folder(self, folder: str, limit: int) -> tuple[list[str], list[StoredFile]]:
+        below = self.list_files(folder)
+        names = [f.key[len(folder):].partition("/")[0] for f in below if "/" in f.key[len(folder):]]
+        return list(dict.fromkeys(names)), [f for f in below if "/" not in f.key[len(folder):]]
 
     def delete_file(self, key: str) -> None:
         if key not in self.files:

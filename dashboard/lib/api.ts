@@ -692,6 +692,19 @@ export type Principal = {
   max_hourly_spend_usd: number | null;
 };
 
+export type StoredFolder = {
+  folder: string;
+  // null: it has more files than are counted.
+  folders: {
+    name: string;
+    files: number | null;
+    size_bytes: number | null;
+    last_modified: string | null;
+  }[];
+  files: StoredFile[];
+  only_first?: number; // there are more than these
+};
+
 export type StoredFile = {
   key: string;
   size_bytes: number;
@@ -2263,6 +2276,20 @@ export const api = {
     // only_first: the filesystem holds more than the backend reads.
     request<{ files: StoredFile[]; only_first?: number }>(
       `/storage/files?filesystem=${encodeURIComponent(filesystem)}&prefix=${encodeURIComponent(prefix)}`,
+    ),
+
+  // What lies in one folder ("" or a name with a / at its end). With `text`:
+  // the files below it that have that in their name, and no folders.
+  storageFolder: (filesystem: string, folder = "", text = "") =>
+    request<StoredFolder>(
+      `/storage/folder?${new URLSearchParams({ filesystem, folder, text })}`,
+    ),
+
+  // `files` is how many a person was told. Nothing is deleted when it has others.
+  deleteStorageFolder: (filesystem: string, folder: string, files: number) =>
+    request<{ deleted: string; files: number; size_bytes: number }>(
+      `/storage/folder?${new URLSearchParams({ filesystem, folder, files: String(files) })}`,
+      { method: "DELETE" },
     ),
 
   // Uploading there is in lib/uploads.ts.

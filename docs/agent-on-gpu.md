@@ -69,7 +69,7 @@ While the agent (or any job) works, the machine's card gives you:
 - how busy the GPU is, its memory and its temperature, live
 - **Files**: a newest-first list of files recently created or modified on
   both disks, so you can watch outputs appear as they are produced
-- The **Storage page**: browse, upload, download and clean up the persistent
+- The **Storage page**: browse its folders and see how much is in each, upload, download and clean up the persistent
   filesystem, on Lambda even after the instance is gone. That needs the S3 keys from Lambda's
   console, under Settings, and a filesystem in one of the
   [few regions](https://docs.lambda.com/platform/regions/#filesystem-s3-adapter)

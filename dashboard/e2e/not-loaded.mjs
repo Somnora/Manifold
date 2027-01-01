@@ -391,7 +391,7 @@ async function trainingConfig() {
 async function storage() {
   const page = await newPage();
   const regions = await refuse(page, "/regions");
-  const files = await refuse(page, "/storage/files", { detail: "The storage did not answer." });
+  const files = await refuse(page, "/storage/folder", { detail: "The storage did not answer." });
   await visit(page, `${BASE}/storage`, "/regions");
   const create = page.getByRole("button", { name: "Create", exact: true }).first();
   await page.getByPlaceholder("e.g. training-data").fill("new-disk");
@@ -414,21 +414,38 @@ async function storage() {
 
   // A name with characters that end an address, and a filesystem with more
   // files than the backend reads.
-  const deleted = [];
-  await page.route((url) => url.pathname.startsWith("/storage/files"), (route) => {
+  const deleted = [], at = "2026-12-29T10:00:00+00:00";
+  await page.route((url) => url.pathname.startsWith("/storage/f"), (route) => {
+    const asked = new URL(route.request().url());
     if (route.request().method() === "DELETE") {
-      deleted.push(route.request().url());
-      return route.fulfill({ json: { deleted: "" } });
+      deleted.push(asked.href);
+      return asked.pathname === "/storage/folder"
+        ? route.fulfill({ status: 409, json: { detail: "Nothing was deleted: logs/ has 3 files now." } })
+        : route.fulfill({ json: { deleted: "" } });
     }
-    return route.fulfill({ json: { only_first: 5000, files: [
-      { key: "runs/loss #1?.png", size_bytes: 3, last_modified: "2026-12-29T10:00:00+00:00" }] } });
+    const [folder, text] = ["folder", "text"].map((name) => asked.searchParams.get(name));
+    return route.fulfill({ json: folder || text
+      ? { folder, folders: [], only_first: 5000, files: text ? [] : [{ key: "runs/loss #1?.png", size_bytes: 3, last_modified: at }] }
+      : { folder, files: [], folders: [{ name: "logs", files: 2, size_bytes: 9, last_modified: at },
+                                       { name: "runs", files: null, size_bytes: null, last_modified: null }] } });
   });
-  await page.getByPlaceholder("e.g. models/").fill("runs/");
-  ok(await says(page, /only the first 5,000 of this filesystem/), "a list that was cut says so");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const row = (name) => page.locator("tr", { has: page.getByRole("button", { name, exact: true }) });
+  ok(await says(page, /How much this is in all was not counted/) && /too many files to count/.test(await row("runs/").innerText())
+     && !await row("runs/").getByRole("button", { name: "Delete" }).count(),
+     "a folder that was not counted says so, and is not deleted as a whole");
+  await row("logs/").getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete the folder" }).click();
+  ok(await says(page, "Nothing was deleted: logs/ has 3 files now.") && /folder=logs%2F&files=2$/.test(deleted.shift()),
+     "nor is one that has changed since");
+  await page.getByRole("button", { name: "runs/", exact: true }).click();
+  ok(await says(page, /These are only the first 5,000: there are more/), "a list that was cut says so");
   await page.getByRole("button", { name: "Delete", exact: true }).first().click();
   await page.getByRole("button", { name: "Yes", exact: true }).click();
-  ok(await says(page, /No file here has a name that begins with runs\//),
-     "and an empty list says what was looked for");
+  ok(await says(page, "No files in this folder."), "the last one leaves an empty folder");
+  await page.getByLabel("Find a file in runs/").fill("best");
+  ok(await says(page, "No file here has “best” in its name.") && await says(page, /Only the first 5,000 files here were looked through/),
+     "and an empty list says what was looked for, and how far");
   ok(await until(() => deleted.length === 1)
      && deleted[0].includes("/storage/files/runs/loss%20%231%3F.png?filesystem="),
      "a file is deleted by its whole name");

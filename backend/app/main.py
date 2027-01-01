@@ -160,7 +160,8 @@ from . import spend
 from .sidecar_client import MockSidecarClient
 from .image_checker import MockImageChecker, RealImageChecker
 from .ssh_keys import LocalKeys, make_key
-from . import storage_transfer
+from . import storage_folders, storage_transfer
+from .data_safety import BACKUP_DIR
 from .storage import (LIST_LIMIT, MockStorage, S3AdapterStorage, StorageClient,
                       StorageError)
 from .strict_yaml import yes_or_no
@@ -10064,6 +10065,42 @@ def create_app(
                 for f in files[:LIST_LIMIT]
             ],
         }
+
+    @app.get("/storage/folder")
+    async def look_into_storage_folder(filesystem: str, folder: str = "", text: str = ""):
+        """What lies in one folder of a filesystem ("" or a name that ends with
+        "/"), with the size of each folder in it. `text` looks for files by a
+        part of their name instead, through all folders below."""
+        storage = await _storage_for(filesystem)
+        with _storage_errors():
+            seen = await run_in_threadpool(storage_folders.look_in, storage, folder, text)
+        return {"filesystem": filesystem, **seen}
+
+    @app.delete("/storage/folder")
+    async def delete_storage_folder(filesystem: str, folder: str, files: int):
+        """Delete a folder and all that is in it. `files` is how many files it
+        had when a person agreed: nothing is deleted when that has changed."""
+        storage = await _storage_for(filesystem)
+
+        async def delete():
+            what, done = f"{filesystem}:{folder}", None
+            try:
+                done = await run_in_threadpool(storage_folders.delete, storage, folder, files)
+            except storage_folders.NotDeleted as exc:
+                raise HTTPException(409, str(exc)) from None
+            except storage_folders.PartlyDeleted as exc:
+                db.record_audit(current_principal(), "file_delete",
+                                f"{what} ({exc.gone} of its {files} files)")
+                raise HTTPException(exc.status, str(exc)) from None
+            db.record_audit(current_principal(), "file_delete",
+                            f"{what} ({done['files']} files, {done['size_bytes']} bytes)")
+            if folder == f"{BACKUP_DIR}/":
+                db.forget_saved_copies(filesystem)      # that they are there is not true any more
+            return done
+
+        # To its end also when whoever asked has left.
+        with _storage_errors():
+            return await harness_manifold_ops.finish_if_cancelled(delete())
 
     @app.delete("/storage/files/{key:path}")
     async def delete_storage_file(key: str, filesystem: str):

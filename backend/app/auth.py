@@ -205,6 +205,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/filesystems"): "viewer",
     ("GET", "/volumes"): "viewer",
     ("GET", "/storage/files"): "viewer",
+    ("GET", "/storage/folder"): "viewer",
     ("GET", "/storage/files/{key:path}"): "operator",
     ("PUT", "/storage/files/{key:path}"): "operator",
     ("GET", "/principals"): "viewer",
@@ -339,6 +340,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("POST", "/volumes"): "operator",
     ("DELETE", "/volumes/{name}"): "operator",
     ("DELETE", "/storage/files/{key:path}"): "operator",
+    ("DELETE", "/storage/folder"): "operator",
     ("POST", "/v1/chat/completions"): "operator",
     # Every protocol that makes a model generate drives a paid GPU.
     ("POST", "/v1/messages"): "operator",

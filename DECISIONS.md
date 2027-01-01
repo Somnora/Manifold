@@ -27830,3 +27830,25 @@ over. Its files are saved first, as with every termination; the hours since its 
 - The question before the end says how many jobs are still running and would be stopped, by name. For a GPU workspace it asks for the jobs at that moment, and says so when they cannot be loaded.
 
 **Alternatives:** a refusal by the backend while a job runs. Ending the machine is how somebody stops a job that went wrong, and agents would learn to send `force`, which also skips saving the files.
+
+## 2027-01-01 - Phase 647: the Storage page has folders
+
+The Storage page listed every file of a filesystem under its whole name, one below the other, up to 5,000. A model is a folder with up to some dozens of files. So nobody could see which model takes the
+space that is paid for every month, and to get rid of one meant a click and a yes for each of its files. What was saved from ended machines piles up in `ephemeral-backup/`, and the page sent people to a
+running machine to delete it: a machine that costs money, to save money.
+
+**Decided**
+- The page shows what lies in one folder: first its folders with their size, how many files they have and when the newest was written, then its own files. A click opens a folder, and the line above leads
+  back. Uploads go into the folder that is open, unless somebody types another, and the page then shows where they went.
+- `GET /storage/folder` does the counting (`storage_folders.py`). With more than 5,000 files it asks the storage for the names of the folders alone, so that none is missing. A folder that was not counted
+  to its end says so instead of a number that is too small.
+- A whole folder can be deleted, after a question with its name, files and size. The request carries the number of files the person read. When the folder has another number by then, a job may be writing
+  into it, and nothing is deleted. One that was not counted cannot be deleted as a whole.
+- When the storage fails in the middle, it stops and says how many of the files are gone. It goes on to its end when the page is closed meanwhile. Both are in the audit log.
+- The field above the list finds a file by any part of its name, in the open folder and all below. It was "only names that begin with", which is what the storage can do by itself and not what somebody
+  knows who looks for a file.
+
+**Alternatives:** the page sorting the files into folders by itself: for a filesystem with more files than are listed it would have shown folders with too little in them, and none after the cut. S3's request that
+deletes many files at once: whether Lambda's storage has it is not in the facts we have, so it is one request for each file, eight at a time.
+
+**Not measured:** Lambda's real storage. Whether an empty folder stays behind on the disk, seen from a machine, is not known either.

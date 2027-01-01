@@ -6,12 +6,14 @@ import {
   ApiError,
   LAMBDA_PROVIDER,
   type Filesystem,
-  type StoredFile,
+  type StoredFolder,
 } from "@/lib/api";
 import { API_BASE } from "@/lib/backend";
 import { formatBytes, formatDate } from "@/lib/format";
 import { ONCE, usePolling } from "@/lib/usePolling";
 import { useGoogle, useLambda } from "@/lib/useClouds";
+import { Folder } from "lucide-react";
+import { ask } from "@/components/Ask";
 import { NeedsCloud } from "@/components/LambdaOnlyNote";
 import { PageTitle } from "@/components/PageTitle";
 import { WithoutStorageKeys } from "@/components/StorageKeys";
@@ -63,7 +65,24 @@ function Filesystems() {
   const newRegion = pickedRegion || regions?.[0]?.code || "";
   const [creating, setCreating] = useState(false);
   const [createNote, setCreateNote] = useState("");
-  const [prefix, setPrefix] = useState("");
+  // The open folder: "" or a name with a / at its end.
+  const [folder, setFolder] = useState("");
+  // What is looked for in it. It is asked for once the typing has stopped.
+  const [typed, setTyped] = useState("");
+  const [text, setText] = useState("");
+  useEffect(() => {
+    const wanted = typed.trim();
+    if (wanted === text) return;
+    const later = setTimeout(() => setText(wanted), 300);
+    return () => clearTimeout(later);
+  }, [typed, text]);
+  const open = (name: string) => {
+    setFolder(name);
+    setTyped("");
+    setText("");
+    setConfirming(null);
+    setFreed("");
+  };
   // Without Lambda's storage keys no file is asked for. Not known yet: neither.
   const { data: status, refresh: lookAgain } = usePolling(
     () => api.settingsStatus(),
@@ -73,11 +92,7 @@ function Filesystems() {
   // The files that were read last, and of which filesystem they are. Only the
   // chosen filesystem's own are shown: the rows have Delete buttons, and the
   // same file name can exist on two filesystems.
-  const [listing, setListing] = useState<{
-    of: string;
-    files: StoredFile[];
-    onlyFirst?: number;
-  } | null>(null);
+  const [listing, setListing] = useState<(StoredFolder & { of: string }) | null>(null);
   const [error, setError] = useState("");
   // Unreachable is UNKNOWN, not empty: only trust the file list (and the
   // "no files" / count copy) when the last read of it succeeded.
@@ -92,7 +107,8 @@ function Filesystems() {
   // early-returns when nothing is selected, so readOk never flips).
   const [fsLoaded, setFsLoaded] = useState<"ok" | "error" | null>(null);
   const [attempt, setAttempt] = useState(0); // "Try again" asks once more
-  const asked = `${selected}\n${prefix}\n${attempt}`;
+  const place = `${selected}\n${folder}\n${text}`;
+  const asked = `${place}\n${attempt}`;
   const [answered, setAnswered] = useState("");
   const loading = selected !== "" && answered !== asked;
   const [confirming, setConfirming] = useState<{
@@ -104,7 +120,8 @@ function Filesystems() {
   const [deleting, setDeleting] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState<string | null>(null);
   const [deleteNote, setDeleteNote] = useState("");
-  const [removing, setRemoving] = useState(""); // the file that is being deleted
+  const [removing, setRemoving] = useState(""); // the file or folder that is being deleted
+  const [freed, setFreed] = useState("");
 
   useEffect(() => {
     api
@@ -166,10 +183,10 @@ function Filesystems() {
     if (!selected || !hasKeys) return;
     let cancelled = false;
     api
-      .storageFiles(selected, prefix)
+      .storageFolder(selected, folder, text)
       .then((r) => {
         if (!cancelled) {
-          setListing({ of: selected, files: r.files, onlyFirst: r.only_first });
+          setListing({ ...r, of: place });
           setError("");
           setReadFailure(null);
         }
@@ -177,7 +194,7 @@ function Filesystems() {
       .catch((e) => {
         if (!cancelled) {
           // The list on screen is not truth any more.
-          setReadFailure({ of: selected, text: e.message });
+          setReadFailure({ of: place, text: e.message });
         }
       })
       .finally(() => {
@@ -186,7 +203,7 @@ function Filesystems() {
     return () => {
       cancelled = true;
     };
-  }, [selected, prefix, asked, hasKeys]);
+  }, [selected, folder, text, place, asked, hasKeys]);
 
   async function deleteFile(key: string) {
     setError("");
@@ -198,7 +215,7 @@ function Filesystems() {
           prev && {
             ...prev,
             files:
-              prev.of === selected
+              prev.of === place
                 ? prev.files.filter((f) => f.key !== key)
                 : prev.files,
           },
@@ -208,6 +225,33 @@ function Filesystems() {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
       setRemoving("");
+    }
+  }
+
+  async function deleteFolder(name: string, count: number, size: number) {
+    const all = `${count.toLocaleString()} ${count === 1 ? "file" : "files"}`;
+    const yes = await ask({
+      title: `Delete ${name} and all that is in it?`,
+      text:
+        (count ? `${all}, ${formatBytes(size)}. They cannot be brought back.` : "It has no files in it.") +
+        (fs?.is_in_use && count
+          ? ` A running machine has ${selected}, and a job there may need them.`
+          : ""),
+      action: "Delete the folder",
+      no: "Keep it",
+    });
+    if (!yes) return;
+    setError("");
+    setRemoving(name);
+    try {
+      await api.deleteStorageFolder(selected, name, count);
+      setFreed(`Deleted ${name}: ${all}, ${formatBytes(size)}.`);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setRemoving("");
+      // A part of it can be gone.
+      setAttempt((n) => n + 1);
     }
   }
 
@@ -221,11 +265,14 @@ function Filesystems() {
   }
 
   const fs = filesystems.find((f) => f.name === selected);
-  const known = listing !== null && listing.of === selected;
+  const known = listing !== null && listing.of === place;
   const files = known ? listing.files : [];
-  const failure = readFailure?.of === selected ? readFailure.text : "";
+  const folders = known ? listing.folders : [];
+  const failure = readFailure?.of === place ? readFailure.text : "";
   const readOk = known && !failure;
-  const totalBytes = files.reduce((sum, f) => sum + f.size_bytes, 0);
+  const counted = folders.every((f) => f.files !== null) && !listing?.only_first;
+  const inAll = files.length + folders.reduce((sum, f) => sum + (f.files ?? 0), 0);
+  const totalBytes = [...files, ...folders].reduce((sum, f) => sum + (f.size_bytes ?? 0), 0);
 
   return (
     <div className="space-y-4">
@@ -236,7 +283,10 @@ function Filesystems() {
             <select
               className="mt-1 block max-w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 text-sm"
               value={selected}
-              onChange={(e) => setSelected(e.target.value)}
+              onChange={(e) => {
+                setSelected(e.target.value);
+                open("");
+              }}
             >
               {filesystems.map((f) => (
                 <option key={f.name} value={f.name}>
@@ -247,12 +297,12 @@ function Filesystems() {
           </label>
           {hasKeys !== false && (
             <label className="block flex-1 text-xs font-medium text-zinc-600">
-              Only names that begin with
+              Find a file{folder && ` in ${folder}`}
               <input
                 className="mt-1 block w-full max-w-sm rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
-                placeholder="e.g. models/"
-                value={prefix}
-                onChange={(e) => setPrefix(e.target.value)}
+                placeholder="a part of its name"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
               />
             </label>
           )}
@@ -277,8 +327,21 @@ function Filesystems() {
           </span>{" "}
           here on {formatDate(fs.saved_copies.measured_at)}. They are in
           ephemeral-backup/, one folder for each machine, and stay until you
-          delete them: in the Files panel of a running machine that has this
-          filesystem.
+          delete them
+          {hasKeys ? (
+            <>
+              .{" "}
+              <button
+                type="button"
+                onClick={() => open("ephemeral-backup/")}
+                className="text-teal-700 hover:underline"
+              >
+                Show them
+              </button>
+            </>
+          ) : (
+            ": with Browse on a running machine that has this filesystem."
+          )}
         </p>
       )}
 
@@ -307,12 +370,41 @@ function Filesystems() {
 
       {/* Not before a first list: without the keys, or in a region where Lambda
           has no such service, nothing can be sent either. */}
-      {fs && known && (
+      {fs && listing?.of.startsWith(`${fs.name}\n`) && (
         <StorageUpload
           key={fs.name}
           filesystem={fs}
-          onStored={() => setAttempt((n) => n + 1)}
+          opened={folder}
+          onStored={(into) => {
+            // To where they are now. Who looks for something goes on looking.
+            if (into !== null && !typed) open(into);
+            setAttempt((n) => n + 1);
+          }}
         />
+      )}
+
+      {fs && hasKeys && (
+        <nav aria-label="Folder" className="flex flex-wrap items-center gap-x-1 text-sm">
+          {["", ...folder.split("/").slice(0, -1)].map((name, i, all) => {
+            const to = all.slice(1, i + 1).map((part) => `${part}/`).join("");
+            return (
+              <span key={to} className="flex min-w-0 max-w-full items-center gap-1">
+                {i > 0 && <span className="text-zinc-400">/</span>}
+                {i === all.length - 1 ? (
+                  <span className="min-w-0 break-all font-medium">{name || selected}</span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => open(to)}
+                    className="min-w-0 break-all text-left text-teal-700 hover:underline"
+                  >
+                    {name || selected}
+                  </button>
+                )}
+              </span>
+            );
+          })}
+        </nav>
       )}
 
       {/* overflow-x-auto, not overflow-hidden: a 120-character HF cache key
@@ -329,19 +421,64 @@ function Filesystems() {
         <table className="w-full text-sm">
           <thead className="bg-zinc-50 text-left text-xs uppercase tracking-wide text-zinc-500">
             <tr>
-              <th className="px-4 py-2 font-medium">File</th>
+              <th className="px-4 py-2 font-medium">Name</th>
               <th className="px-4 py-2 font-medium">Size</th>
               <th className="px-4 py-2 font-medium">Modified</th>
               <th className="px-4 py-2" />
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100">
+            {folders.map((f) => {
+              const name = `${folder}${f.name}/`;
+              return (
+                <tr key={name}>
+                  <td className="break-all px-4 py-2">
+                    <button
+                      type="button"
+                      onClick={() => open(name)}
+                      title={`Open ${name}`}
+                      className="inline-flex items-center gap-2 text-left font-mono text-xs text-teal-700 hover:underline"
+                    >
+                      <Folder aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                      {f.name}/
+                    </button>
+                  </td>
+                  <td className="px-4 py-2 text-zinc-600">
+                    {f.files === null || f.size_bytes === null ? (
+                      "too many files to count"
+                    ) : (
+                      <>
+                        <span className="whitespace-nowrap">{formatBytes(f.size_bytes)}</span>{" "}
+                        <span className="whitespace-nowrap text-xs text-zinc-500">
+                          in {f.files.toLocaleString()} {f.files === 1 ? "file" : "files"}
+                        </span>
+                      </>
+                    )}
+                  </td>
+                  <td className="px-4 py-2 whitespace-nowrap text-zinc-600">
+                    {f.last_modified && formatDate(f.last_modified)}
+                  </td>
+                  <td className="px-4 py-2 text-right">
+                    {f.files !== null && f.size_bytes !== null && (
+                      <button
+                        onClick={() => deleteFolder(name, f.files ?? 0, f.size_bytes ?? 0)}
+                        disabled={removing !== ""}
+                        title={`Delete ${name} and all that is in it`}
+                        className="rounded border border-red-200 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50 disabled:opacity-40"
+                      >
+                        {removing === name ? "Deleting..." : "Delete"}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
             {files.map((f) => (
               <tr key={f.key}>
                 {/* break-all: S3 keys have no spaces; without it a long key
                     is what shoved the row past the viewport. */}
                 <td className="break-all px-4 py-2 font-mono text-xs">
-                  {f.key}
+                  {f.key.slice(folder.length)}
                 </td>
                 <td className="px-4 py-2 whitespace-nowrap text-zinc-600">
                   {formatBytes(f.size_bytes)}
@@ -395,7 +532,7 @@ function Filesystems() {
                 </td>
               </tr>
             ))}
-            {files.length === 0 && (!known || !loading) && (
+            {files.length === 0 && folders.length === 0 && (!known || !loading) && (
               <tr>
                 <td
                   colSpan={4}
@@ -416,9 +553,11 @@ function Filesystems() {
                           ? `Loading the files of ${selected}...`
                           : failure
                             ? "The files could not be listed (the reason is above), so this list is unknown, not necessarily empty."
-                            : prefix
-                              ? `No file here has a name that begins with ${prefix}`
-                              : "No files on it yet."}
+                            : text
+                              ? `No file here has “${text}” in its name.`
+                              : folder
+                                ? "No files in this folder."
+                                : "No files on it yet."}
                 </td>
               </tr>
             )}
@@ -434,14 +573,18 @@ function Filesystems() {
         hasKeys &&
         (readOk ? (
           <p className="text-xs text-zinc-500">
-            {files.length} file{files.length === 1 ? "" : "s"},{" "}
-            {formatBytes(totalBytes)} total
-            {listing?.onlyFirst !== undefined &&
-              `. These are only the first ${listing.onlyFirst.toLocaleString()} of this filesystem: type how a name begins to see others.`}
+            {counted
+              ? `${inAll.toLocaleString()} ${inAll === 1 ? "file" : "files"}, ${formatBytes(totalBytes)} total`
+              : listing?.only_first === undefined
+                ? "How much this is in all was not counted: there are too many files."
+                : text
+                  ? `Only the first ${listing.only_first.toLocaleString()} files here were looked through. Open a folder to look in fewer.`
+                  : `These are only the first ${listing.only_first.toLocaleString()}: there are more.`}
           </p>
         ) : (
           <p className="text-xs text-zinc-400">File count unavailable.</p>
         ))}
+      {freed && <p className="text-xs text-zinc-600">{freed}</p>}
 
       <form
         onSubmit={createFilebase}

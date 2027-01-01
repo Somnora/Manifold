@@ -313,10 +313,10 @@ async function storageFiles() {
   await page.route(`${BASE}/filesystems`, (route) =>
     route.fulfill({ json: { filesystems: [volume("first"), volume("second")] } }));
   const files = (fs) => (url) =>
-    url.pathname === "/storage/files" && url.searchParams.get("filesystem") === fs;
+    url.pathname === "/storage/folder" && url.searchParams.get("filesystem") === fs;
   await page.route(files("first"), (route) =>
-    route.fulfill({ json: { files: [
-      { key: "models/best.safetensors", size_bytes: 7, last_modified: "2026-12-01T00:00:00+00:00" },
+    route.fulfill({ json: { folder: "", folders: [], files: [
+      { key: "best.safetensors", size_bytes: 7, last_modified: "2026-12-01T00:00:00+00:00" },
     ] } }));
   const second = await hold(page, files("second"));
   await page.route(`${BASE}/filesystems`, (route) =>
@@ -326,7 +326,7 @@ async function storageFiles() {
   ok(!/No filesystems yet/.test(await page.locator("body").innerText()),
      "a list that could not be read is not told as empty");
   await page.getByRole("button", { name: "Try again" }).click();
-  const row = page.getByRole("cell", { name: "models/best.safetensors", exact: true });
+  const row = page.getByRole("cell", { name: "best.safetensors", exact: true });
   await row.waitFor();
   await page.locator("select", { has: page.locator('option[value="second"]') }).first()
     .selectOption("second");
