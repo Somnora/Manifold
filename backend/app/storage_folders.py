@@ -6,12 +6,19 @@ in one folder and how much is in each folder below it, and deletes a whole one.
 
 from __future__ import annotations
 
+import posixpath
+import tarfile
+from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from itertools import pairwise
 from threading import Event
 
+from fastapi.concurrency import run_in_threadpool
+
 from .storage import LIST_LIMIT, StorageClient, StorageError, StoredFile
+from .storage_transfer import Download
 
 AT_ONCE = 8     # files that are deleted at the same time
 
@@ -68,6 +75,68 @@ def look_in(storage: StorageClient, folder: str, text: str = "") -> dict:
     return {"folder": folder, "folders": [asdict(f) for f in folders[:LIST_LIMIT]],
             "files": [asdict(f) for f in files[:LIST_LIMIT]],
             **({"only_first": LIST_LIMIT} if cut else {})}
+
+
+class NotAsOne(Exception):
+    """Why a folder cannot be downloaded as one file."""
+
+
+class Archive:
+    """A folder as one .tar file, as it comes. It is not packed smaller: models
+    do not get smaller, and this way its size is known before the first byte, so
+    that a browser shows how far it is and notices when it broke off."""
+
+    def __init__(self, storage: StorageClient, folder: str):
+        """NotAsOne or StorageError when it cannot be had. Asks Lambda, so it is
+        made in a thread."""
+        self._storage = storage
+        self.name = posixpath.basename(folder.rstrip("/"))
+        if not self.name or not folder.endswith("/"):
+            raise NotAsOne(f"{folder!r} is no folder. Its name ends with a /.")
+        listed = storage.list_files(folder, LIST_LIMIT + 1)
+        if len(listed) > LIST_LIMIT:
+            raise NotAsOne(f"{folder} has more than {LIST_LIMIT:,} files. Download the folders in "
+                           f"it one after the other.")
+        files = [f for f in listed if not f.key.endswith("/")]
+        if not files:
+            raise NotAsOne(f"There are no files in {folder}.")
+        self._heads = [(f, self._head(f, folder)) for f in files]
+        self.total = sum(len(head) + _padded(f.size_bytes) for f, head in self._heads) + len(_END)
+        # Whether the storage gives its files out at all is said before it begins.
+        self._first: Download | None = Download(storage, files[0].key)
+
+    def _head(self, file: StoredFile, folder: str) -> bytes:
+        info = tarfile.TarInfo(f"{self.name}/{file.key[len(folder):]}")
+        info.size, info.mode = file.size_bytes, 0o644
+        info.mtime = int(datetime.fromisoformat(file.last_modified).timestamp())
+        return info.tobuf(tarfile.PAX_FORMAT)
+
+    async def pieces(self) -> AsyncIterator[bytes]:
+        for file, head in self._heads:
+            first, self._first = self._first, None
+            download = first or await run_in_threadpool(Download, self._storage, file.key)
+            if download.total != file.size_bytes:
+                download.close()
+                # Ends it in the middle, and the browser says that it failed.
+                raise StorageError("refused", f"{file.key} was changed while the folder was downloaded.")
+            yield head
+            async for piece in download.pieces():
+                yield piece
+            yield bytes(_padded(file.size_bytes) - file.size_bytes)
+        yield _END
+
+    def close(self) -> None:
+        if self._first:
+            self._first.close()
+            self._first = None
+
+
+# Each file fills whole blocks, and two empty ones are the end.
+_END = bytes(2 * tarfile.BLOCKSIZE)
+
+
+def _padded(size: int) -> int:
+    return -(-size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
 
 
 class NotDeleted(Exception):

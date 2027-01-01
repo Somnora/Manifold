@@ -2285,6 +2285,9 @@ export const api = {
       `/storage/folder?${new URLSearchParams({ filesystem, folder, text })}`,
     ),
 
+  storageFolderPath: (filesystem: string, folder: string) =>
+    `/storage/folder/archive?${new URLSearchParams({ filesystem, folder })}`,
+
   // `files` is how many a person was told. Nothing is deleted when it has others.
   deleteStorageFolder: (filesystem: string, folder: string, files: number) =>
     request<{ deleted: string; files: number; size_bytes: number }>(

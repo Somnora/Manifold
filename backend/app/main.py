@@ -10076,6 +10076,25 @@ def create_app(
             seen = await run_in_threadpool(storage_folders.look_in, storage, folder, text)
         return {"filesystem": filesystem, **seen}
 
+    @app.get("/storage/folder/archive")
+    async def download_storage_folder(filesystem: str, folder: str, check: bool = False):
+        """A whole folder of the filesystem as one .tar file, without a machine.
+        `check` only says whether it can be had."""
+        storage = await _storage_for(filesystem)
+        with _storage_errors(f"a file of {folder}"):
+            try:
+                archive = await run_in_threadpool(storage_folders.Archive, storage, folder)
+            except storage_folders.NotAsOne as exc:
+                raise HTTPException(409, str(exc)) from None
+        if check:
+            archive.close()
+            return {"folder": folder, "size_bytes": archive.total}
+        db.record_audit(current_principal(), "file_download", f"{filesystem}:{folder}")
+        return StreamingResponse(
+            archive.pieces(), media_type="application/x-tar",
+            headers={"Content-Disposition": _as_attachment(f"{archive.name}.tar"),
+                     "Content-Length": str(archive.total)})
+
     @app.delete("/storage/folder")
     async def delete_storage_folder(filesystem: str, folder: str, files: int):
         """Delete a folder and all that is in it. `files` is how many files it

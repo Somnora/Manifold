@@ -108,6 +108,9 @@ try {
   await folder.setInputFiles(path.join(mine, "talks"));
   await said("Uploaded talks/ to models/talks/.");
   ok(/2\.0 B in 2 files/.test(await row("talks/").innerText()), "a folder says how much is in it");
+  const packed = await comes("talks/");
+  ok(packed.name === "talks.tar" && packed.text.includes("talks/day 1/x.txt") && packed.text.length % 512 === 0,
+     "and comes as one file", packed.name);
   await open("talks/");
   await row("y.txt").waitFor();
   ok(await row("day 1/").count() === 1 && await row(".env").count() === 0

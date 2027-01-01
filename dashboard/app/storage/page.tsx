@@ -255,10 +255,11 @@ function Filesystems() {
     }
   }
 
-  async function downloadFile(key: string) {
+  // A file, or a folder as one .tar file.
+  async function download(path: string) {
     setError("");
     try {
-      await api.startDownload(`${API_BASE}${api.storageFilePath(selected, key)}`);
+      await api.startDownload(`${API_BASE}${path}`);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     }
@@ -460,14 +461,25 @@ function Filesystems() {
                   </td>
                   <td className="px-4 py-2 text-right">
                     {f.files !== null && f.size_bytes !== null && (
-                      <button
-                        onClick={() => deleteFolder(name, f.files ?? 0, f.size_bytes ?? 0)}
-                        disabled={removing !== ""}
-                        title={`Delete ${name} and all that is in it`}
-                        className="rounded border border-red-200 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50 disabled:opacity-40"
-                      >
-                        {removing === name ? "Deleting..." : "Delete"}
-                      </button>
+                      <span className="inline-flex gap-2">
+                        {f.files > 0 && (
+                          <button
+                            onClick={() => download(api.storageFolderPath(selected, name))}
+                            title={`Download ${name} as one file, ${f.name}.tar`}
+                            className="rounded border border-zinc-300 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100"
+                          >
+                            Download
+                          </button>
+                        )}
+                        <button
+                          onClick={() => deleteFolder(name, f.files ?? 0, f.size_bytes ?? 0)}
+                          disabled={removing !== ""}
+                          title={`Delete ${name} and all that is in it`}
+                          className="rounded border border-red-200 px-2 py-0.5 text-xs text-red-700 hover:bg-red-50 disabled:opacity-40"
+                        >
+                          {removing === name ? "Deleting..." : "Delete"}
+                        </button>
+                      </span>
                     )}
                   </td>
                 </tr>
@@ -514,7 +526,7 @@ function Filesystems() {
                   ) : (
                     <span className="inline-flex gap-2">
                       <button
-                        onClick={() => downloadFile(f.key)}
+                        onClick={() => download(api.storageFilePath(selected, f.key))}
                         className="rounded border border-zinc-300 px-2 py-0.5 text-xs text-zinc-700 hover:bg-zinc-100"
                       >
                         Download

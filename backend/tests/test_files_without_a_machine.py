@@ -257,6 +257,9 @@ def test_a_viewer_may_list_and_nothing_else():
     assert ROUTE_ROLES["GET", "/storage/files/{key:path}"] == "operator"
     assert ROUTE_ROLES["PUT", "/storage/files/{key:path}"] == "operator"
     assert is_nonce_path("GET", "/storage/files/a/b.bin")
+    assert is_nonce_path("GET", "/storage/folder/archive")
+    assert not is_nonce_path("GET", "/storage/folder")
+    assert not is_nonce_path("DELETE", "/storage/folder")
     assert not is_nonce_path("GET", "/storage/files")
     assert not is_nonce_path("GET", "/storage/files/")
     assert not is_nonce_path("PUT", "/storage/files/a/b.bin")

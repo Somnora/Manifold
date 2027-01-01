@@ -27852,3 +27852,20 @@ running machine to delete it: a machine that costs money, to save money.
 deletes many files at once: whether Lambda's storage has it is not in the facts we have, so it is one request for each file, eight at a time.
 
 **Not measured:** Lambda's real storage. Whether an empty folder stays behind on the disk, seen from a machine, is not known either.
+
+## 2027-01-01 - Phase 648: a folder of a filesystem comes as one file
+
+An adapter or a model is a folder of several files, and on the Storage page each was a download of its own. As one file a folder came only from a running machine.
+
+**Decided**
+- A folder on the Storage page has Download too: `GET /storage/folder/archive` reads its files from Lambda's storage one after the other and sends them on as one `.tar` file. Nothing is kept on this computer
+  but the file that the browser writes, and a line to Lambda that breaks is taken up again as with a single file (`storage_transfer.Download`).
+- It is not packed smaller, unlike the `.tar.gz` from a machine. Models do not get smaller, and a file whose size is known before it begins has a progress bar in the browser, which also notices when it
+  ended too early.
+- Before it begins the first file is opened, so a refusal is said on the page. A file that another one has replaced meanwhile ends the download in the middle, because its size was already promised.
+- Up to 5,000 files, like the list. With more it says to take the folders in it one after the other.
+
+**Alternatives:** a `.zip`: it needs a checksum of each file beside it, which is known only at its end, and not every program opens one above 4 GB. Several downloads at once: a browser asks for each, and
+the folders in the folder are lost.
+
+**Measured:** against a stand-in for S3 that the real boto3 talks to, with long names, an empty file and a line that breaks. Not with Lambda's real storage.

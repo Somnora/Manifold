@@ -1,5 +1,7 @@
 """Phase 647: the Storage page shows folders with their sizes, and deletes a whole one."""
 
+import io
+import tarfile
 import threading
 
 import pytest
@@ -147,3 +149,90 @@ def test_over_http(client, mock_storage):
     assert db.saved_copies()
     client.delete("/storage/folder", params={**where, "folder": "ephemeral-backup/", "files": 1})
     assert not db.saved_copies()
+
+
+LONG = "models/support/" + "a very long folder name/" * 8 + "ünï.bin"
+
+
+@pytest.fixture
+def real(box):
+    for key, data in {"models/support/config.json": b"{}", "models/support/model.bin": b"ab" * 900_000,
+                      "models/support/whole.bin": b"x" * 1024, "models/support/nothing": b"", LONG: b"far down",
+                      "models/support/empty/": b"", "models/other.bin": b"no"}.items():
+        box.put(key, data)
+    return box
+
+
+async def taken(archive) -> bytes:
+    return b"".join([piece async for piece in archive.pieces()])
+
+
+async def test_a_folder_comes_as_one_file(real):
+    archive = storage_folders.Archive(real.storage(), "models/support/")
+    data = await taken(archive)
+    assert archive.name == "support" and len(data) == archive.total
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        there = {m.name: tar.extractfile(m).read() for m in tar}
+        assert min(m.mtime for m in tar) > 1_700_000_000
+    assert there == {"support/" + key.removeprefix("models/support/"): data
+                     for key, data in real.files.items()
+                     if key.startswith("models/support/") and not key.endswith("/")}
+
+
+async def test_a_line_that_breaks_goes_on(real, monkeypatch):
+    monkeypatch.setattr("app.storage_transfer.PAUSE_SECONDS", 0.01)
+    archive = storage_folders.Archive(real.storage(), "models/support/")
+    real.cut_at = 500_000
+    data = await taken(archive)
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        assert tar.extractfile("support/model.bin").read() == b"ab" * 900_000
+
+
+async def test_a_file_that_changes_meanwhile_ends_it(real):
+    archive = storage_folders.Archive(real.storage(), "models/support/")
+    real.put("models/support/model.bin", b"longer" * 900_000)
+    with pytest.raises(StorageError, match="model.bin was changed"):
+        await taken(archive)
+
+
+@pytest.mark.parametrize("folder, why", [
+    ("models", "is no folder"), ("", "is no folder"), ("none/", "no files in none/"), ("models/support/empty/", "no files")])
+def test_what_does_not_come_as_one_file(real, folder, why):
+    with pytest.raises(storage_folders.NotAsOne, match=why):
+        storage_folders.Archive(real.storage(), folder)
+
+
+def test_a_file_larger_than_a_plain_tar_can_say():
+    """The old form of a tar file ends at 8 GB, and a model's file can be larger."""
+    storage = MockStorage({"m/big.safetensors": 15 * 2**30})
+    storage.contents["m/big.safetensors"] = b""
+    archive = storage_folders.Archive(storage, "m/")
+    [(_, head)] = archive._heads
+    with tarfile.open(fileobj=io.BytesIO(head)) as tar:
+        big = tar.next()
+    assert (big.name, big.size) == ("m/big.safetensors", 15 * 2**30)
+    assert archive.total == len(head) + 15 * 2**30 + 1024
+
+
+def test_one_with_too_many_files(crowded):
+    crowded.files["img/one more.png"] = 1
+    with pytest.raises(storage_folders.NotAsOne, match="more than 5,000 files"):
+        storage_folders.Archive(crowded, "img/")
+
+
+def test_the_download_over_http(client, mock_storage):
+    mock_storage.put("adapters/mine/a.json", b"{}")
+    mock_storage.put("adapters/mine/b.bin", b"weights")
+    where = {"filesystem": "manifold-data", "folder": "adapters/mine/"}
+    asked = client.get("/storage/folder/archive", params={**where, "check": "true"}).json()
+    answer = client.get("/storage/folder/archive", params=where)
+    assert asked == {"folder": "adapters/mine/", "size_bytes": len(answer.content)}
+    assert answer.headers["content-length"] == str(len(answer.content))
+    assert "mine.tar" in answer.headers["content-disposition"]
+    with tarfile.open(fileobj=io.BytesIO(answer.content)) as tar:
+        assert tar.getnames() == ["mine/a.json", "mine/b.bin"]
+    newest = client.get("/audit").json()["entries"][0]
+    assert (newest["action"], newest["detail"]) == ("file_download", "manifold-data:adapters/mine/")
+    # Of what the demo invented nothing can be had, and it says so before it begins.
+    invented = client.get("/storage/folder/archive", params={**where, "folder": "models/", "check": "true"})
+    assert invented.status_code == 502 and "This is the demo" in invented.json()["detail"]

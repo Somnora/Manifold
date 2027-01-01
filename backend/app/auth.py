@@ -206,6 +206,7 @@ ROUTE_ROLES: dict[tuple[str, str], str] = {
     ("GET", "/volumes"): "viewer",
     ("GET", "/storage/files"): "viewer",
     ("GET", "/storage/folder"): "viewer",
+    ("GET", "/storage/folder/archive"): "operator",
     ("GET", "/storage/files/{key:path}"): "operator",
     ("PUT", "/storage/files/{key:path}"): "operator",
     ("GET", "/principals"): "viewer",
@@ -629,7 +630,7 @@ def is_exempt_path(path: str) -> bool:
 # with a single-use ?nonce= instead (minted by POST /downloads/token,
 # which requires the normal auth). GET only, these paths only: the
 # nonce is a download credential, not a general query-token scheme.
-_DOWNLOAD_PATH = re.compile(r"^/(instances/[^/]+/files/(download|archive)|storage/files/.+)$")
+_DOWNLOAD_PATH = re.compile(r"^/(instances/[^/]+/files/(download|archive)|storage/(files/.+|folder/archive))$")
 
 
 def is_nonce_path(method: str, path: str) -> bool:
