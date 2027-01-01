@@ -115,7 +115,7 @@ from . import folder_download
 from . import google_login
 from .asked_again import AskedAgain, advice, wait_for_detached
 from . import localmodels
-from .job_files import JobFiles, NotComplete, folder_place, place
+from .job_files import JobFiles, NotComplete, earlier_name, folder_place, place
 from . import model_keys
 from . import model_servers
 from . import uploads
@@ -2198,14 +2198,15 @@ def create_app(
     @app.post("/this-computer/show")
     async def show_a_folder(req: ShowFolderRequest, request: Request):
         """Show a folder that Manifold copied files to, in Finder or whatever
-        this computer has: a job's results, or what was saved before a machine
-        was ended."""
+        this computer has: a job's results, what was saved before a machine
+        was ended, or a training file made of run records."""
         if not from_this_machine(request.scope):
             raise HTTPException(
                 403, "The folder is on the computer Manifold runs on, and opens there only.")
         try:
             await show_folder.show(show_folder.ours(req.path, [
-                settings.tasks.results_dir, orchestrator._data_safety().local_dir]))
+                settings.tasks.results_dir, orchestrator._data_safety().local_dir,
+                str(Path(app.state.datasets_root) / "datasets")]))
         except (show_folder.NotShown, OSError) as exc:
             raise HTTPException(409, str(exc))
         return {"shown": req.path}
@@ -7611,10 +7612,13 @@ def create_app(
             )
         except distill_export.DistillExportError as exc:
             raise HTTPException(exc.status, exc.message)
+        if not rows:
+            raise HTTPException(422, distill_export.nothing_exported(
+                stats, req.format, req.only_verified_passing))
 
         if req.destination == "local":
             try:
-                path, size_bytes = distill_export.write_local_dataset(
+                path, size_bytes, earlier = distill_export.write_local_dataset(
                     app.state.datasets_root, dataset_name, rows
                 )
             except distill_export.DistillExportError as exc:
@@ -7643,8 +7647,10 @@ def create_app(
                 done = await uploads.receive(
                     conn, remote, chunks(),
                     sha256=hashlib.sha256(payload).hexdigest(),
+                    earlier=earlier_name(remote),
                     on_made_ours=_made_ours(req.instance_id))
             dest_path, size_bytes = done["path"], done["bytes"]
+            earlier = posixpath.basename(done.get("earlier", "")) or None
 
         recipe = distill_export.build_distillation_recipe(
             dataset_name=dataset_name,
@@ -7667,6 +7673,8 @@ def create_app(
             "destination": req.destination,
             "path": dest_path,
             "bytes": size_bytes,
+            # What a file that had the name already is called now.
+            **({"earlier": earlier} if earlier else {}),
             "format": req.format,
             "redactions": redactions,
             "stats": stats,

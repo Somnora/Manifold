@@ -16,13 +16,16 @@ import { usePolling } from "@/lib/usePolling";
 import { LocalFolderField } from "@/components/LocalFolders";
 import { MachineSelect, useMachine } from "@/components/MachineSelect";
 import { AgentSteps } from "@/components/AgentSteps";
+import { CopyButton } from "@/components/CopyButton";
 import { ModalPortal } from "@/components/ModalPortal";
 import { statusWords } from "@/lib/sessionStatus";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
+import { ShowFolder } from "@/components/ShowFolder";
 import { ShowOlder } from "@/components/ShowOlder";
 import { useSessionModels } from "@/lib/sessionModels";
 import { useProposal } from "@/lib/useProposal";
 import { formatDate, formatMoney } from "@/lib/format";
+import { fieldTitle, jobTitle } from "@/lib/jobGoals";
 import { modelName, modelWords, nameFromLink } from "@/lib/modelName";
 
 function fmtPct(v: number | null | undefined): string {
@@ -41,6 +44,8 @@ function fmtCost(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return "—";
   return v > 0 && v < 1 ? `$${v.toFixed(4)}` : formatMoney(v);
 }
+
+const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 function CheckVerdict({ run, checked }: { run: EvalRunRow; checked: boolean }) {
   if (run.verification_passed === false) {
@@ -913,7 +918,7 @@ function ExportDatasetModal({
       <div className="relative z-10 max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl">
         <div className="flex items-center justify-between">
           <h3 id="export-dataset-title" className="text-sm font-semibold">
-            Make a training file from {capsuleIds.length} run record(s)
+            Make a training file from {counted(capsuleIds.length, "run record")}
           </h3>
           <button
             type="button"
@@ -1061,23 +1066,74 @@ function ExportDatasetModal({
           <div className="mt-4 space-y-3 text-xs">
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
               <p className="font-semibold">
-                {result.stats.exported_rows} row(s) written ({result.bytes}{" "}
-                bytes), {result.redactions} secret(s) taken out
+                {counted(result.stats.exported_rows, "row")} written (
+                {counted(result.bytes, "byte")}),{" "}
+                {counted(result.redactions, "secret")} taken out
               </p>
               <p className="mt-1 font-mono text-[11px]">{result.path}</p>
+              {result.destination === "local" && (
+                <ShowFolder
+                  path={result.path.replace(/[\\/][^\\/]*$/, "")}
+                  className="mt-1 underline"
+                />
+              )}
+              {result.earlier && (
+                <p className="mt-1">
+                  The file that had this name is kept as {result.earlier}.
+                </p>
+              )}
             </div>
+            {result.stats.left_out.length > 0 && (
+              <p className="text-amber-800">
+                Left out:{" "}
+                {result.stats.left_out
+                  .map((one) => `${counted(one.runs, "run record")} because ${one.why}`)
+                  .join(", ")}
+                .
+              </p>
+            )}
             <div>
               {result.recipe.stages.length > 0 && (
                 <p className="font-semibold text-zinc-700">
-                  How to train with it: {result.recipe.stages.length} jobs, for you to
-                  look at first
+                  How to train with it
                 </p>
               )}
               <p className="mt-1 text-zinc-600">{result.recipe.note}</p>
               {result.recipe.stages[0]?.axolotl_config_yaml && (
-                <pre className="mt-1.5 max-h-52 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
-                  {result.recipe.stages[0].axolotl_config_yaml}
-                </pre>
+                <>
+                  <div className="mt-2 flex items-center justify-between gap-3">
+                    <span className="min-w-0 font-mono text-[11px]">
+                      {result.recipe.stages[0].suggested_config_path}
+                    </span>
+                    <CopyButton
+                      text={result.recipe.stages[0].axolotl_config_yaml}
+                      className="shrink-0 rounded border border-zinc-300 px-2 py-0.5"
+                    />
+                  </div>
+                  <pre className="mt-1.5 max-h-52 overflow-auto rounded border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-800">
+                    {result.recipe.stages[0].axolotl_config_yaml}
+                  </pre>
+                </>
+              )}
+              {result.recipe.stages.length > 0 && (
+                <>
+                  <p className="mt-3 text-zinc-600">
+                    The jobs for it on the Jobs page, and what to fill in:
+                  </p>
+                  <ol className="mt-1 list-decimal space-y-1 pl-5">
+                    {result.recipe.stages.map((stage) => (
+                      <li key={stage.stage}>
+                        <span className="font-medium">{jobTitle(stage.template)}</span>
+                        {Object.entries(stage.parameters).map(([name, value]) => (
+                          <span key={name} className="block text-zinc-500">
+                            {fieldTitle(name)}:{" "}
+                            <span className="font-mono text-[11px]">{String(value)}</span>
+                          </span>
+                        ))}
+                      </li>
+                    ))}
+                  </ol>
+                </>
               )}
             </div>
             <div className="flex justify-end">

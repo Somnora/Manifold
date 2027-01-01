@@ -3546,12 +3546,15 @@ export type DatasetExportResponse = {
   destination: "local" | "remote";
   path: string;
   bytes: number;
+  // What a file that had the name already is called now.
+  earlier?: string;
   format: string;
   redactions: number;
   stats: {
     input_capsules: number;
     exported_rows: number;
     skipped_capsules: number;
+    left_out: { why: string; runs: number }[];
     redactions: number;
   };
   recipe: {

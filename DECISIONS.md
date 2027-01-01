@@ -28041,3 +28041,20 @@ it loads adapters, how long it takes. Since Phase 657 a copy is one click away, 
 stranger without a word. Knowing the engine from the image: `vllm/vllm-openai` also runs other things, and a job's fields say more.
 
 **Not done:** a copy keeps the start script that it was made with. That the original has changed since is not said.
+
+## 2027-01-01 - Phase 659: a training file says what is in it
+
+"Make a training file" on the run records page was pressed for the first time in a browser, with a run whose check had not run. The answer was green: "0 row(s) written (0 bytes)", and below it a recipe for four jobs that train on it. The
+empty file had the name that the form suggests each time, so it also took the place of the file that was made before. The recipe said to save its config "under the path given with it", and the page did not show that path.
+
+**Decided**
+- An export without a row is refused, and nothing is written. The refusal says how many runs were left out and why (no check ran, the check failed, the check had passed before the work too, no answer), and what would give rows.
+- An export with rows says the same about the runs that are not in it (`stats.left_out`). For pairs, a run without its counterpart counts as left out; it was not counted at all.
+- A file that has the name already is kept as `<name>-before-<time>`, on this computer and on a machine, as a job's results are (Phase 281). The same rows again keep no second copy.
+- The page shows where the config goes, with a button that copies it, and each job with its values. The folder can be shown in Finder.
+
+**Alternatives:** choosing "Only runs whose check passed" off by itself when no run passed: a student would be taught the mistakes of runs that nobody checked, without a word. A new name for each export: the recipe and the config name the file,
+and whoever corrects one expects it to stay the same.
+
+**Also:** the other buttons of these pages that no browser check presses were pressed once on the demo, and did what they say. Not pressed: putting a model into Ollama (none on this Mac), taking back a command that a session may run, and
+VS Code on a real machine.

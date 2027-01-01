@@ -211,6 +211,37 @@ await check({
   await shot("8-capsule");
   await capsule.getByRole("button", { name: "Close" }).click();
   await capsule.waitFor({ state: "detached" });
+
+  // 7b. A training file of run records. With none that counts it was an empty
+  // file under the name of the one before, and called written (Phase 659).
+  const dead = page.locator("tr", { hasText: "Correct the sum in calc.py" })
+    .filter({ hasText: `${DEAD} on e2e` });
+  const maker = page.getByRole("dialog");
+  const write = async (name) => {
+    await page.getByRole("button", { name: /^Make a training file/ }).click();
+    await maker.getByLabel("Name of the file").fill(name);
+    await maker.getByRole("button", { name: "Write the file" }).click();
+  };
+  await dead.getByRole("checkbox").check();
+  await write("sums");
+  const refused = maker.getByText("Nothing was exported, and no file was written.");
+  await refused.waitFor();
+  ok(/Left out: 1 because /.test(await refused.innerText()), "a training file without a row is not written, and the page says why",
+     await refused.innerText());
+  await maker.getByRole("button", { name: "Cancel" }).click();
+  await solved.getByRole("checkbox").check();
+  await write("sums");
+  await maker.getByText("1 row written").waitFor();
+  const made = squash(await maker.innerText());
+  const rows = fs.readFileSync(made.match(/\S+sums\.jsonl/)[0], "utf8").trim().split("\n").map(JSON.parse);
+  ok(rows.length === 1 && rows[0].messages.at(-1).role === "assistant"
+     && / Left out: 1 run record because /.test(made), "it has the run that passed, and the page says what it has not", made);
+  ok(made.includes("configs/distill-sums.yaml")
+     && await maker.getByRole("button", { name: "Copy", exact: true }).count() === 1
+     && await maker.getByRole("listitem").count() === 4,
+     "the recipe says where its config goes, and names its jobs", made);
+  await shot("8b-training-file");
+  await maker.getByRole("button", { name: "Done" }).click();
   await page.getByRole("button", { name: /^Comparisons \(/ }).click();
 
   // 8. A check that passes before any work proves nothing.

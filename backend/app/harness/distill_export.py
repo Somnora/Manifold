@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -31,6 +32,7 @@ from app.agent_capsules import (
 )
 from app.harness.context_engine import estimate_tokens_text
 from app.harness.prompts import without_tool_protocol
+from app.job_files import earlier_name
 from app.redact import live_env_secrets, redact_secrets, redact_value
 
 SUPPORTED_FORMATS = ("sharegpt_tools", "openai_messages", "dpo_pairs")
@@ -188,6 +190,27 @@ def _to_sharegpt(turns: list[dict[str, Any]]) -> list[dict[str, str]]:
     return conv
 
 
+def _why_not_verified(capsule: Mapping[str, Any]) -> str:
+    passed = capsule.get("verification_passed")
+    return ("no check ran" if passed is None else
+            "the check had passed before the work too" if passed else "the check failed")
+
+
+def nothing_exported(stats: Mapping[str, Any], fmt: str, only_verified_passing: bool) -> str:
+    """Why there is not one row, and what would give some. An empty file looked like
+    one that can be trained on, and took the place of an earlier one (Phase 659)."""
+    why = ", ".join(f"{one['runs']} because {one['why']}" for one in stats["left_out"])
+    said = f"Nothing was exported, and no file was written. Left out: {why}."
+    if fmt == "dpo_pairs":
+        return said + (" A pair needs two runs with the same goal: one whose check passed "
+                       "and one whose check failed.")
+    if only_verified_passing:
+        return said + (' With "Only runs whose check passed" off (only_verified_passing: '
+                       'false) those count too. Look at what they did first: a student '
+                       'learns their mistakes as well.')
+    return said
+
+
 def build_dataset_rows(
     capsules: list[dict[str, Any]],
     *,
@@ -196,7 +219,7 @@ def build_dataset_rows(
     include_reasoning: bool = True,
     extra_secrets: Sequence[str] = (),
     sessions: Mapping[str, Mapping[str, Any]] | None = None,
-) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
+) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
     """Build redacted JSONL rows from sealed capsules.
 
     sessions: the rows of the sessions that the capsules were made of, by id.
@@ -221,7 +244,7 @@ def build_dataset_rows(
 
     all_secrets = (*live_env_secrets(), *extra_secrets)
     rows: list[dict[str, Any]] = []
-    skipped = 0
+    left_out: Counter[str] = Counter()
     total_redactions = 0
 
     def clean(value: Any) -> Any:
@@ -260,18 +283,22 @@ def build_dataset_rows(
             elif cap.get("verification_passed") is False:
                 side = "rejected"
             else:
-                skipped += 1
+                left_out[_why_not_verified(cap)] += 1
                 continue
             turns = turns_of(cap)
             # What a pair compares is how the two runs ended. One that ran out
             # of steps has no answer: its last turn is a tool's.
             if not turns or turns[-1]["role"] != "assistant" or turns[-1]["calls"]:
-                skipped += 1
+                left_out["it did not end with an answer"] += 1
                 continue
             prompt, tools = given_to(cap)
             bucket[side].append((cap, chat(turns, prompt), tools))
 
         for (_grp_id, goal), bucket in groups.items():
+            for side, other, lacks in (("chosen", "rejected", "failed"),
+                                       ("rejected", "chosen", "passed")):
+                if bucket[side] and not bucket[other]:
+                    left_out[f"no run with the same goal {lacks} its check"] += len(bucket[side])
             for chosen_cap, chosen, tools in bucket["chosen"]:
                 for rej_cap, rejected, _ in bucket["rejected"]:
                     rows.append({
@@ -290,11 +317,11 @@ def build_dataset_rows(
     else:
         for cap in capsules:
             if only_verified_passing and not counts_as_verified(cap):
-                skipped += 1
+                left_out[_why_not_verified(cap)] += 1
                 continue
             turns = turns_of(cap)
             if not any(t["role"] == "assistant" for t in turns):
-                skipped += 1            # nothing in it to learn from
+                left_out["the model gave no answer"] += 1       # nothing to learn from
                 continue
             prompt, tools = given_to(cap)
             row: dict[str, Any] = (
@@ -314,7 +341,8 @@ def build_dataset_rows(
     stats = {
         "input_capsules": len(capsules),
         "exported_rows": len(rows),
-        "skipped_capsules": skipped,
+        "skipped_capsules": left_out.total(),
+        "left_out": [{"why": why, "runs": n} for why, n in left_out.items()],
         "redactions": total_redactions,
     }
     return rows, total_redactions, stats
@@ -359,10 +387,10 @@ def build_distillation_recipe(
     is_dpo = fmt == "dpo_pairs"
     ds_type = "chat_template.argilla_chat" if is_dpo else "chat_template"
     note = (
-        "Advisory recipe only: review it before you enqueue any GPU job. Save the "
-        "config of stage 1 on the instance's filesystem, under the path given with "
-        f"it. The job reads the dataset from <filesystem>/datasets/{dataset_name}; "
-        "a file that was exported to this computer has to be uploaded there first."
+        "A recipe for you to look through: nothing is trained by itself. Save the config "
+        f"of the first job on the machine's filesystem, as configs/distill-{slug}.yaml. "
+        f"The job reads the training file from <filesystem>/datasets/{dataset_name}; "
+        "one that was exported to this computer has to be uploaded there first."
         + given
     )
     # Axolotl leaves out a row that is longer than this and says so in its log
@@ -463,8 +491,9 @@ def dataset_bytes(rows: list[dict[str, Any]]) -> bytes:
 
 def write_local_dataset(
     data_root: Path, dataset_name: str, rows: list[dict[str, Any]]
-) -> tuple[Path, int]:
-    """Atomically write JSONL rows strictly inside `DATA_ROOT/datasets/`."""
+) -> tuple[Path, int, str | None]:
+    """Atomically write JSONL rows strictly inside `DATA_ROOT/datasets/`. Another file
+    of that name is kept: the third value is what it is called now."""
     valid = validate_export_filename(dataset_name)
     datasets_dir = (Path(data_root) / "datasets").resolve()
     datasets_dir.mkdir(parents=True, exist_ok=True)
@@ -474,5 +503,9 @@ def write_local_dataset(
     payload = dataset_bytes(rows)
     tmp = datasets_dir / f".{valid}.tmp"
     tmp.write_bytes(payload)
+    earlier = None
+    if target.exists() and target.read_bytes() != payload:
+        earlier = earlier_name(valid)
+        target.rename(datasets_dir / earlier)
     tmp.replace(target)
-    return target, len(payload)
+    return target, len(payload), earlier
