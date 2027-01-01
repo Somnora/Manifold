@@ -149,7 +149,7 @@ for (let i = 0; i < 40 && !gone; i++) {
 ok(gone, "terminate anyway ends it");
 const said = page.getByTestId("just-ended");
 await said.waitFor({ timeout: 10000 }).catch(() => {});
-ok((await said.allInnerTexts()).join().includes("has ended. Nothing was saved from its disk."),
+ok(/has ended( and cost \$\d+\.\d\d)?\. Nothing was saved from its disk\./.test((await said.allInnerTexts()).join()),
    "and the page says what became of its files");
 await call("PUT", "/preferences", { data_safety: policy });
 

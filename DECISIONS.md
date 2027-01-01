@@ -28058,3 +28058,19 @@ and whoever corrects one expects it to stay the same.
 
 **Also:** the other buttons of these pages that no browser check presses were pressed once on the demo, and did what they say. Not pressed: putting a model into Ollama (none on this Mac), taking back a command that a session may run, and
 VS Code on a real machine.
+
+## 2027-01-01 - Phase 660: what each machine cost
+
+Pictures of every page of the demo showed it: the Activity page lists each machine with its price per hour and its time, and whoever wanted to know what one of them cost had to multiply. The totals above the list could not be compared with
+it. The card of a running machine did not say it either, nor did the note after a machine was ended.
+
+**Decided**
+- `GET /launches` and `GET /launches/{id}` give each launch its `cost`: the state and the dollars of `spend.launch_cost`, from the same evidence as the totals. So the rows add up to them. A cost that is a range stays a range, and an unknown
+  one is null.
+- The table has a column "Cost" in place of "Reached by", which said "public address" in every row and is in the opened row now. What a machine was launched for stands below its name. The table begins with the newest 20.
+- A running machine's card says "at $1.29/hr, $4.20 so far", and the note after its end "has ended and cost $4.20".
+
+**Alternatives:** working it out in the page from the rate and the two times: the rules for a machine that nobody saw stop, for one that still runs though its launch failed and for the started minute would stand in two places.
+
+**Also:** the demo began with two red cards, "Failed launches", on its first page. They are part of its invented month and failed days ago, but the time of a failure was always the moment when it was written. And it showed `gpu_8x_h100_sxm5`
+instead of "8x H100 (80 GB SXM5)" until a form had asked for the machines once; now it knows the names from the start.

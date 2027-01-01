@@ -604,8 +604,19 @@ export type AuditEntry = {
   machines: string[];
 };
 
+/** What a launch has cost; the totals of the spend page are their sum. */
+export type LaunchCost = {
+  state: "never_started" | "billed" | "billing" | "orphaned" | "unresolved" | "rate_unknown";
+  // Null when it is not known. Then there are two bounds, or no price at all.
+  usd: number | null;
+  usd_low: number | null;
+  usd_high: number | null;
+};
+
 export type Launch = {
   id: string;
+  cost: LaunchCost;
+  purpose?: string | null; // what whoever launched it wrote there
   provider?: string;
   // Only on the response to the POST that created the launch, and only
   // when the spend guard could not list another cloud and counted it from

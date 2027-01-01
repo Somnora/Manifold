@@ -166,6 +166,7 @@ class _Row:
     with_instance: bool             # did a cloud instance id ever exist
     jobs: tuple[_Job, ...] = ()
     purpose: str | None = None
+    failed_at: datetime | None = None
 
 
 # -- writing --------------------------------------------------------------
@@ -232,6 +233,9 @@ def seed_mock_history(db, *, days: int, now_iso: str, mock: bool,
 
     rows = sorted(_plan(days, now, Random(_RNG_SEED)),
                   key=lambda r: r.created_at)
+    # The pages say "1x A10 (24 GB PCIe)" from the start, not once a form has asked.
+    db.note_machine_types(
+        "lambda", {t.name: t.description for t in DEFAULT_MOCK_TYPES.values()})
     ids: list[str] = []
     model_from = None
     for number, row in enumerate(rows, start=1):
@@ -285,6 +289,9 @@ def _write(db, launch_id: str, row: _Row) -> None:
         fields["terminated_at"] = _iso(row.terminated_at)
     if row.error is not None:
         fields["error"] = row.error
+    if row.failed_at is not None:
+        # Otherwise it failed just now, and the page with the machines says so.
+        fields["failed_at"] = _iso(row.failed_at)
     if row.with_instance:
         fields["lambda_instance_id"] = _instance_id(launch_id)
     if not row.rate_known:
@@ -578,14 +585,14 @@ def _plan(days: int, now: datetime, rng: Random) -> list[_Row]:
 
     # never_started: capacity ran out, no instance ever existed, so the cost
     # is a known zero rather than an unknown.
-    failed_at = ago(40.0)
+    asked = ago(40.0)
     rows.append(_Row(
         state="never_started",
         requested_type="gpu_8x_h100_sxm5", launched_type=None,
         region="us-south-1", rate_cents=3192, rate_known=True,
         status="failed", attempts=5,
-        created_at=failed_at, launched_at=None, active_at=None,
-        terminated_at=None,
+        created_at=asked, launched_at=None, active_at=None,
+        terminated_at=None, failed_at=asked + timedelta(minutes=4),
         error="no capacity for gpu_8x_h100_sxm5 in us-south-1 after 5 "
               "attempts",
         with_instance=False,
@@ -603,6 +610,7 @@ def _plan(days: int, now: datetime, rng: Random) -> list[_Row]:
         status="failed", attempts=1,
         created_at=launched - timedelta(seconds=25),
         launched_at=launched, active_at=None, terminated_at=None,
+        failed_at=launched + timedelta(minutes=40),
         error="the machine did not become active within 40 min; it may still be "
               "running and cost money: terminate it if you do not want it.",
         with_instance=True,

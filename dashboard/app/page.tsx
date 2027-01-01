@@ -85,6 +85,7 @@ export default function InstancesPage() {
   // Launches still working their way toward an instance card. One whose machine
   // is on the page already shows there how far it is, and not a second time.
   const underWay = launches.filter((l) => IN_FLIGHT.includes(l.status));
+  const costOf = (id: string) => launches.find((l) => l.lambda_instance_id === id)?.cost;
   const startOf = (id: string) => underWay.find((l) => l.lambda_instance_id === id);
   const inFlight = underWay.filter(
     (l) => !instances.some((i) => i.id === l.lambda_instance_id),
@@ -209,6 +210,7 @@ export default function InstancesPage() {
         {data && <TurnedOff fleet={data} onChanged={refresh} />}
         <JustEnded
           ended={ended}
+          costOf={costOf}
           onDismiss={(id) => setEnded((all) => all.filter((x) => x.id !== id))}
         />
         {instances.length === 0 ? (
@@ -235,6 +237,7 @@ export default function InstancesPage() {
                 key={i.id}
                 instance={i}
                 starting={startOf(i.id)}
+                cost={costOf(i.id)}
                 pointed={pointed}
                 onChanged={refresh}
                 onEnded={(rescue) =>

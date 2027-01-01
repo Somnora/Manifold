@@ -104,8 +104,8 @@ ok(asked.length === 3 && asked.every((p) => p.get("force") === "false"),
    "a yes ends it, and its scratch disk is still saved first");
 const where = page.getByTestId("just-ended");
 await where.waitFor({ timeout: 10000 }).catch(() => {});
-ok(/has ended\. The files of its scratch disk are in \/lambda\/nfs\/manifold-data\/ephemeral-backup\/\S+\./
-  .test((await where.allInnerTexts()).join()), "and the page says where they are");
+ok(await until("what it cost", async () => /has ended and cost \$\d+\.\d\d\. The files of its scratch disk are in \/lambda\/nfs\/manifold-data\/ephemeral-backup\/\S+\./
+  .test((await where.allInnerTexts()).join())).then(() => true, () => false), "and the page says what it cost and where they are");
 const there = await where.getByRole("link").getAttribute("href");
 await page.getByRole("button", { name: "Dismiss" }).click();
 ok((await where.count()) === 0, "until somebody has read it");

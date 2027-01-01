@@ -8,6 +8,7 @@ import {
   type DetachedCommandStatus,
   type Instance,
   type Launch,
+  type LaunchCost,
   type RescueReport,
   type HomeFiles,
   type UnpersistedFile,
@@ -32,6 +33,7 @@ import { MachineJobs, whatStops } from "@/components/MachineJobs";
 import { endAnyway } from "@/lib/endAnyway";
 import {
   cloudName,
+  costWords,
   formatBytes,
   formatDate,
   formatDuration,
@@ -55,6 +57,7 @@ const SAVE: Record<Limit, (id: string, seconds: number | null) => Promise<unknow
 export function InstanceCard({
   instance,
   starting,
+  cost,
   pointed,
   onChanged,
   onEnded,
@@ -64,6 +67,8 @@ export function InstanceCard({
   pointed?: Pointed;
   // Its launch, while it is not ready to use yet.
   starting?: Launch;
+  // Absent for a machine that Manifold did not launch.
+  cost?: LaunchCost;
   onChanged: () => void;
   onEnded: (rescue: RescueReport | null) => void;
 }) {
@@ -336,6 +341,7 @@ export function InstanceCard({
           <p className="mt-1 text-sm text-zinc-500">
             {instance.gpu_description || instance.instance_type} in{" "}
             {where(instance.region)} at {formatMoney(instance.hourly_rate_usd)}/hr
+            {cost && cost.usd !== null && <>, {costWords(cost)}</>}
           </p>
           <ActivityLine instance={instance} starting={!!starting} />
           {instance.jobs && <MachineJobs jobs={instance.jobs} />}

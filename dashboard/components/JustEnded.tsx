@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { ShowFolder } from "@/components/ShowFolder";
-import type { RescueReport } from "@/lib/api";
+import type { LaunchCost, RescueReport } from "@/lib/api";
+import { costWords } from "@/lib/format";
 import { inStorage, wroteTo } from "@/lib/jobGoals";
 
 export type Ended = {
@@ -16,9 +17,11 @@ export type Ended = {
 // is gone with it, and "where are my results?" had its answer in the bell only.
 export function JustEnded({
   ended,
+  costOf,
   onDismiss,
 }: {
   ended: Ended[];
+  costOf: (id: string) => LaunchCost | undefined;
   onDismiss: (id: string) => void;
 }) {
   return ended.map(({ id, name, rescue }) => (
@@ -28,7 +31,8 @@ export function JustEnded({
       className="flex items-start justify-between gap-3 rounded border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-700"
     >
       <span className="min-w-0 break-words">
-        <span className="font-medium text-zinc-900">{name}</span> has ended.{" "}
+        <span className="font-medium text-zinc-900">{name}</span> has ended
+        <WhatItCost cost={costOf(id)} />.{" "}
         {whereTheFilesAre(rescue)}
       </span>
       <button
@@ -39,6 +43,11 @@ export function JustEnded({
       </button>
     </p>
   ));
+}
+
+// Nothing while its end is not written down yet, which takes a moment.
+function WhatItCost({ cost }: { cost?: LaunchCost }) {
+  return cost?.state === "billed" ? <> and cost {costWords(cost)}</> : null;
 }
 
 // "/lambda/nfs/data/ephemeral-backup/2027-01-01-ab12/", where it can be looked at.

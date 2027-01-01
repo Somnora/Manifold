@@ -8196,6 +8196,13 @@ def create_app(
 
     def _launch_record(launch: dict, script: dict | None, now: str,
                        names: dict[str, str]) -> dict:
+        # Its part of the totals under /spend, by the same rules (Phase 660).
+        live_ids, listed = orchestrator.last_cloud_snapshot()
+        cost = spend.launch_cost(
+            launch, now_iso=now, live_ids=live_ids,
+            provider_listed=listed is None or (launch["provider"] or "lambda") in listed,
+            boot_timeout_seconds=settings.launch.boot_timeout_seconds)
+        launch = {**launch, "cost": {k: cost[k] for k in ("state", "usd", "usd_low", "usd_high")}}
         # What its card and the bell call the machine (Phase 541).
         if name := names.get(launch["lambda_instance_id"]):
             launch = {**launch, "name": name}

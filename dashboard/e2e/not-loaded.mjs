@@ -512,15 +512,29 @@ async function rulesAndDefaultCloud() {
 // failed stood only in the tooltip of its row.
 async function oneLaunch() {
   const page = await newPage();
+  const cost = (state, usd, usd_low = usd, usd_high = usd) => ({ state, usd, usd_low, usd_high });
   const row = (id, more) => ({ id, created_at: "2026-12-29T10:00:00+00:00", requested_type: id, region: "r1",
-    connection_mode: "direct-ssh", attempts: 1, hourly_rate_cents: 100, launched_at: null, terminated_at: null, ...more });
+    connection_mode: "direct-ssh", attempts: 1, hourly_rate_cents: 100, launched_at: null, terminated_at: null,
+    cost: cost("never_started", 0), ...more });
   await page.route((url) => url.pathname === "/launches", (route) => route.fulfill({ json: { launches: [
     row("ran", { status: "terminated", launched_type: "ran", launched_at: "2026-12-29T10:00:00+00:00",
-                 terminated_at: "2026-12-29T11:00:00+00:00" }),
-    row("not", { status: "failed", error: "No capacity in any region." })] } }));
+                 terminated_at: "2026-12-29T11:00:00+00:00", cost: cost("billed", 1), purpose: "night batch" }),
+    row("not", { status: "failed", error: "No capacity in any region." }),
+    row("runs", { status: "active", launched_at: "2026-12-29T10:00:00+00:00", cost: cost("billing", 4.2) }),
+    row("lost", { status: "failed", launched_at: "2026-12-29T10:00:00+00:00", cost: cost("unresolved", null, 0, 1.33) }),
+    row("dear", { status: "terminated", launched_at: "2026-12-29T10:00:00+00:00", hourly_rate_cents: null,
+                  terminated_at: "2026-12-29T11:00:00+00:00", cost: cost("rate_unknown", null) }),
+    ...Array.from({ length: 17 }, (_, i) => row(`old-${i}`, { status: "failed" }))] } }));
   const measured = await refuse(page, "/launches/ran/utilization");
   await visit(page, `${BASE}/history`, "/launches");
   const more = page.getByRole("button", { name: "More about this launch" });
+  await more.first().waitFor();
+  const last = await page.locator("tr:has(button[aria-label^=More]) td:last-child").allInnerTexts();
+  ok(last.slice(0, 5).join("|") === "$1.00|-|$4.20 so far|$0.00 to $1.33|not known", `each machine says what it cost (${last.slice(0, 5).join("|")})`);
+  ok(await says(page, "for: night batch"), "and what it was for");
+  ok(last.length === 20 && await says(page, "These are the newest 20 of 22 launches."), "the table begins with the newest ones");
+  await page.getByRole("button", { name: "Show older" }).click();
+  ok(await until(async () => (await more.count()) === 22), "and the others are a click away");
   await more.nth(1).press("Enter");
   ok(await says(page, "No capacity in any region."), "why a launch failed is there to read, by the keyboard too");
   await more.first().click();

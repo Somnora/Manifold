@@ -202,8 +202,8 @@ export function SpendSummaryPanel() {
                       {data.rate_unknown_count === 1 ? "" : "es"} ran at a
                       price Manifold never recorded.
                     </span>{" "}
-                    Their runtime is known, their cost is not, and it is not
-                    counted as zero.
+                    What {data.rate_unknown_count === 1 ? "it" : "they"} cost
+                    is missing in these totals.
                   </p>
                 )}
               </div>

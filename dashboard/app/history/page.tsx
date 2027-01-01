@@ -13,7 +13,7 @@ import { PageTitle } from "@/components/PageTitle";
 import { PollErrorBanner } from "@/components/PollErrorBanner";
 import { ShowOlder } from "@/components/ShowOlder";
 import { SpendSummaryPanel } from "@/components/SpendSummary";
-import { formatDate, formatDuration, formatMoney, reachedBy } from "@/lib/format";
+import { costWords, formatDate, formatDuration, formatMoney, reachedBy } from "@/lib/format";
 
 // Activity: everything that happened, in three ledgers. "Spend" is the
 // backend's spend summary over the launch history; "Audit" is the full
@@ -130,17 +130,19 @@ function WorklogLedger() {
   );
 }
 
-// Money on top, launch records underneath. The panel is the ONLY thing here
-// that talks in dollars, and it gets its dollars from the backend. The table
-// stays factual: what was asked for, what it ran at, and how long it ran
-// between two timestamps the record actually holds. A row whose end was
-// never observed says so instead of inventing one, and the panel above
-// carries those launches as a bounded range.
+// How many machines the table begins with, and how many more a click shows.
+const FEW = 20;
+const MORE = 50;
+
+// Money on top, launch records underneath. All dollars come from the backend, and
+// what the rows say adds up to the totals above them. A row whose end was never
+// observed says so instead of inventing one: its cost is a range.
 function SpendLedger() {
   const { data: launches, error } = usePolling(() => api.launches(), 5000);
   const gpu = useGpuWords();
 
-  const rows = launches ?? [];
+  const [shown, setShown] = useState(FEW);
+  const rows = (launches ?? []).slice(0, shown);
 
   return (
     <div className="space-y-4">
@@ -159,7 +161,6 @@ function SpendLedger() {
               <th className="px-4 py-2 font-medium">Created</th>
               <th className="px-4 py-2 font-medium">Machine</th>
               <th className="px-4 py-2 font-medium">Region</th>
-              <th className="px-4 py-2 font-medium">Reached by</th>
               <th className="px-4 py-2 font-medium">Status</th>
               <th
                 className="px-4 py-2 font-medium text-right"
@@ -169,6 +170,7 @@ function SpendLedger() {
               </th>
               <th className="px-4 py-2 font-medium text-right">Rate</th>
               <th className="px-4 py-2 font-medium text-right">Ran for</th>
+              <th className="px-4 py-2 font-medium text-right">Cost</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100">
@@ -192,6 +194,12 @@ function SpendLedger() {
           </tbody>
         </table>
       </div>
+      <ShowOlder
+        shown={rows.length}
+        of={launches?.length ?? 0}
+        what="launches"
+        onMore={() => setShown((n) => n + MORE)}
+      />
     </div>
   );
 }
@@ -228,7 +236,7 @@ function LaunchRow({
     <>
       <tr
         onClick={() => setOpen(!open)}
-        title={l.error ?? "How busy its GPU was"}
+        title={l.error ?? "How it was reached, and how busy its GPU was"}
         className="cursor-pointer hover:bg-zinc-50"
       >
         <td className="px-4 py-2 whitespace-nowrap text-zinc-600">
@@ -260,9 +268,13 @@ function LaunchRow({
               by {l.created_by}
             </span>
           )}
+          {l.purpose && (
+            <span className="line-clamp-1 text-xs text-zinc-500" title={l.purpose}>
+              for: {l.purpose}
+            </span>
+          )}
         </td>
         <td className="px-4 py-2 text-zinc-600">{where(l.region)}</td>
-        <td className="px-4 py-2 text-zinc-600">{reachedBy(l.connection_mode)}</td>
         <td className="px-4 py-2">
           <StatusBadge status={l.status} />
           {script && (
@@ -285,8 +297,8 @@ function LaunchRow({
               className="text-amber-700"
               title={
                 l.status === "active"
-                  ? "Still running. Its cost so far is in the summary above."
-                  : "This machine existed but Manifold never observed it stop, so its runtime is a range, not a number. See the summary above."
+                  ? "Still running."
+                  : "This machine existed, but Manifold never saw it stop. So its cost is a range, and not in the totals above."
               }
             >
               {l.status === "active" ? "running" : "unknown"}
@@ -294,6 +306,16 @@ function LaunchRow({
           ) : (
             "-"
           )}
+        </td>
+        <td
+          className="px-4 py-2 text-right tabular-nums text-zinc-900"
+          title={
+            l.cost.state === "rate_unknown"
+              ? "Manifold never recorded what it costs per hour."
+              : undefined
+          }
+        >
+          {costWords(l.cost)}
         </td>
       </tr>
       {open && (
@@ -308,6 +330,12 @@ function LaunchRow({
             {l.error && (
               <p className="mb-1.5 break-words text-xs text-red-700">
                 <WithLinks text={l.error} />
+              </p>
+            )}
+            {l.launched_at && (
+              <p className="mb-1.5 text-xs text-zinc-500">
+                Reached by: {reachedBy(l.connection_mode)}
+                {l.filesystem && ` · Filesystem: ${l.filesystem}`}
               </p>
             )}
             {l.launched_at && <UtilizationDetail launch={l} />}

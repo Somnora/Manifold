@@ -1,3 +1,5 @@
+import type { LaunchCost } from "@/lib/api";
+
 export function formatBytes(n: number): string {
   if (n === 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -8,6 +10,15 @@ export function formatBytes(n: number): string {
 
 export function formatMoney(usd: number): string {
   return `$${usd.toFixed(2)}`;
+}
+
+/** "$4.20", "$4.20 so far", "$0.00 to $1.33", "not known", or "-" without a machine. */
+export function costWords({ state, usd, usd_low, usd_high }: LaunchCost): string {
+  if (state === "never_started") return "-";
+  if (usd !== null) return formatMoney(usd) + (state === "billed" ? "" : " so far");
+  return usd_low !== null && usd_high !== null
+    ? `${formatMoney(usd_low)} to ${formatMoney(usd_high)}`
+    : "not known";
 }
 
 /** With the year where it is another one: in January most of a list is from last year. */

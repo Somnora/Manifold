@@ -1647,14 +1647,14 @@ class Database:
             "idle_timeout_seconds", "last_seen_at", "resolved_at",
             "max_lifetime_seconds", "max_active_seconds",
             "create_unconfirmed_at", "create_unconfirmed_name",
-            "ssh_unanswered_at",
+            "ssh_unanswered_at", "failed_at",
         }
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"unknown launch fields: {unknown}")
         cols = ", ".join(f"{k} = ?" for k in fields)
         values = list(fields.values())
-        if fields.get("status") == "failed":
+        if fields.get("status") == "failed" and "failed_at" not in fields:
             # When it failed, not when its reason was worded again.
             cols += ", failed_at = CASE status WHEN 'failed' THEN failed_at ELSE ? END"
             values.append(utcnow())
