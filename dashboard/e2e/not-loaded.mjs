@@ -579,6 +579,16 @@ async function bell() {
   await page.clock.fastForward(5000);
   ok(await until(async () => !(await page.getByText("The newest could not be loaded").count())),
      "and are asked for again");
+  await page.route((url) => url.pathname === "/notifications", (route) => {
+    const limit = Number(new URL(route.request().url()).searchParams.get("limit"));
+    return route.fulfill({ json: { total: 36, unread: 0, notifications: Array.from({ length: Math.min(limit, 36) }, (_, i) => (
+      { id: `n${i}`, at: "2026-12-31T00:00:00+00:00", kind: "job_failed", title: `Notice ${i}.`, body: "", ref: null, read: true })) } });
+  });
+  await page.clock.fastForward(5000);
+  ok(await says(page, "These are the newest 30 of 36 notifications.") && await page.getByText("Notice 35.").count() === 0,
+     "the bell says that there are older ones");
+  await page.getByRole("button", { name: "Show older" }).click();
+  ok(await says(page, "Notice 35."), "and shows them");
   await page.close();
 }
 
@@ -705,6 +715,8 @@ async function cutLists() {
   await cut("/harness/sessions", "sessions", 130, (i) => ({ id: `s${i}`, title: `Session ${i}.`, status: "paused",
     model_ref: "local:test", workspace_kind: "none", workspace_root: null, parent_session_id: null,
     forked_from_step: null, running: false }));
+  await page.route((url) => url.pathname === "/autopilot/runs/r0", (route) => route.fulfill({ json: { id: "r0", status: "succeeded",
+    steps: [{ seq: 1, at: "2026-12-31T00:00:00+00:00", thought: "", action: "run_command", args: {}, result: { output: `${"x".repeat(900)}the end` } }] } }));
   const older = page.getByRole("button", { name: "Show older" });
   const all = async (words, last) => {
     const first = await says(page, words) && await page.getByText(last, { exact: true }).count() === 0;
@@ -713,6 +725,12 @@ async function cutLists() {
   };
   await visit(page, `${BASE}/autopilot`, "/autopilot/runs");
   ok(await all("These are the newest 50 of 60 runs.", "Goal 59."), "the list of runs says what is missing, and gets it");
+  await page.getByText("Goal 0.", { exact: true }).locator("xpath=ancestor::div[contains(@class,'p-4')][1]")
+    .getByRole("button", { name: /steps/i }).click();
+  const rest = page.getByRole("button", { name: /^Show the other \d+ characters$/ });
+  const short = await until(() => rest.count()) && await page.getByText(/the end/).count() === 0;
+  await rest.click();
+  ok(short && await says(page, /the end/), "a long result of a step says that it is cut, and is shown whole");
   await visit(page, `${BASE}/history?tab=worklog`, "/worklog");
   ok(await all("These are the newest 40 of 45 entries.", "## Entry 44."), "so does the worklog");
   await visit(page, `${BASE}/workbench`, "/harness/sessions");
@@ -1030,7 +1048,12 @@ async function whatIsFree() {
 const checks = [whatIsFree, auditTrail, whichYear, askedAgain, volumes, noFilesystem, sshKey, approvals, nextGoal, resumed, brief, cluster, workspaces, pendingLaunch, trainingConfig, spendHistory, estimate, deployment, storage, lastFilesystem, rulesAndDefaultCloud, oneLaunch, notSaved, bell, graph, inTheWay, longHistory, cutLists];
 const run = (check) =>
   check().catch((e) => ok(false, `${check.name}: ${e.message.split("\n")[0]}`));
-await Promise.all(checks.map(run));
+// Ten at a time: each has a page of its own, and with 28 of them the pages took more than
+// ten seconds to start when something else was at work (Phase 640).
+const waiting = [...checks];
+await Promise.all(Array.from({ length: 10 }, async () => {
+  while (waiting.length) await run(waiting.shift());
+}));
 // By itself: it changes settings that the others read.
 await run(twoChoices);
 await browser.close();

@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { ShowOlder } from "@/components/ShowOlder";
 import { WithLinks } from "@/components/WithLinks";
 import { api, type Notification, type NotificationKind } from "@/lib/api";
-import { usePolling } from "@/lib/usePolling";
+import { useNewest } from "@/lib/useNewest";
 import { formatDate } from "@/lib/format";
 
 // The OS-level ping is raised by the BACKEND (macOS Notification Center,
@@ -67,7 +68,11 @@ const LABEL: Record<NotificationKind, string> = {
 export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
-  const { data, error, refresh } = usePolling(() => api.notifications(), 4000);
+  const { data, error, refresh, more } = useNewest(api.notifications, 4000, {
+    first: 30,
+    step: 50,
+    most: 1000,
+  });
   const [refused, setRefused] = useState("");
   const items: Notification[] = data?.notifications ?? [];
   const unread = data?.unread ?? 0;
@@ -199,6 +204,11 @@ export function NotificationBell() {
                   ? "Nothing yet. Approvals, finished jobs and saved files are listed here."
                   : "Loading..."}
               </p>
+            )}
+            {data && (
+              <div className="px-3 pb-3">
+                <ShowOlder shown={items.length} of={data.total} what="notifications" onMore={more} />
+              </div>
             )}
           </div>
 

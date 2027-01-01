@@ -59,6 +59,20 @@ def test_the_total_goes_by_what_was_asked_for(app):
     assert cut(app, "/agent-capsules", "capsules", session_id="hs_0") == (1, 1)
 
 
+def test_the_bell_counts_what_is_in_it(app):
+    """It showed the newest 30, and nobody could get at the others (Phase 640)."""
+    db = app.app.state.harness.db
+    ids = [db.create_notification(kind="job_failed", title=f"Job {n}", ref=f"t-{n}") for n in range(3)]
+    assert cut(app, "/notifications", "notifications") == (2, 3)
+    db.mark_notifications_read(ids[:1])
+    assert cut(app, "/notifications", "notifications", unread_only=True) == (2, 2)
+    # All three came within one second: the newest is still the first.
+    titles = [n["title"] for n in app.get("/notifications").json()["notifications"]]
+    assert titles == ["Job 2", "Job 1", "Job 0"]
+    app.delete("/notifications")
+    assert cut(app, "/notifications", "notifications") == (0, 0)
+
+
 def test_a_total_does_not_tell_of_local_sessions(app):
     """Who may not see a local session must not learn from a number that there is one."""
     harness = app.app.state.harness

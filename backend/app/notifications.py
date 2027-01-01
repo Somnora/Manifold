@@ -161,6 +161,10 @@ class NotificationCenter:
     def list(self, *, unread_only: bool = False, limit: int = 50) -> list[dict]:
         return self._db.list_notifications(unread_only=unread_only, limit=limit)
 
+    def count(self, *, unread_only: bool = False) -> int:
+        """How many list() would have without a limit."""
+        return self._db.count_notifications(unread_only=unread_only)
+
     def unread_count(self) -> int:
         return self._db.unread_notification_count()
 

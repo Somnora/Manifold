@@ -27731,3 +27731,21 @@ question to the database and still does not say how much is missing.
 
 **Also:** `test_a_task_can_start_from_a_commit` gave each model one answer for two tasks. The second task waited 35 seconds for a model that says nothing, twice. With an answer for each task the
 file needs 30 seconds and no longer 101.
+
+## 2027-01-01 - Phase 640: the bell has its older entries, and a cut result says so
+
+Two places were left after 639. The bell showed the newest 30 notifications and nothing said that there were more; the database of an app in daily use has 36. Its red number counts all that are
+unread, so it could count some that nobody could open. And Autopilot showed the first 600 characters of what a step gave back, which looks like the whole answer when it is JSON.
+
+**Decided**
+- `GET /notifications` has a `total` (of the unread ones, when only those are asked for), and the bell ends with `ShowOlder` like the other lists.
+- Two notifications of the same second are in the order in which they came. The order was by their random id.
+- A result of a step ends with "…" and a button that names how many characters are left, and shows them.
+
+**Alternatives:** all notifications at once, but the bell asks every four seconds on every page; the whole result of each step from the start, which can be a log of a hundred kilobytes in a list
+that is drawn again every second and a half.
+
+**Looked at and left alone:** the files that came with a job, the spend rows and the machines of the deploy form say how many are missing already. The table of launches shows all of them.
+
+**Also:** `not-loaded.mjs` opened all its pages at the same moment. It was written for ten and had 28. Beside a run of backend tests ten of its parts waited more than ten seconds for their page to start
+and failed; alone they passed. It now has ten pages open at a time.

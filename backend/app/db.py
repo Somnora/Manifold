@@ -3512,10 +3512,15 @@ class Database:
         where = "AND read = 0 " if unread_only else ""
         rows = self._execute(
             f"""SELECT id, at, kind, title, body, ref, read FROM notifications
-                WHERE cleared = 0 {where}ORDER BY at DESC, id LIMIT ?""",
+                WHERE cleared = 0 {where}ORDER BY at DESC, rowid DESC LIMIT ?""",
             (limit,),
         ).fetchall()
         return [{**dict(r), "read": bool(r["read"])} for r in rows]
+
+    def count_notifications(self, *, unread_only: bool = False) -> int:
+        return self._execute(
+            "SELECT COUNT(*) FROM notifications WHERE cleared = 0"
+            + (" AND read = 0" if unread_only else "")).fetchone()[0]
 
     def notification_exists(self, kind: str, ref: str) -> bool:
         """Has this exact (kind, ref) already been recorded?

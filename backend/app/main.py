@@ -2862,6 +2862,7 @@ def create_app(
     async def list_notifications(unread_only: bool = False, limit: RowCount = 50):
         return {
             "notifications": notifier.list(unread_only=unread_only, limit=limit),
+            "total": notifier.count(unread_only=unread_only),
             "unread": notifier.unread_count(),
         }
 

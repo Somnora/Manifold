@@ -2072,7 +2072,7 @@ export const api = {
 
   updates: () => request<UpdateState>("/updates"),
   notifications: (limit = 30) =>
-    request<{ notifications: Notification[]; unread: number }>(
+    request<{ notifications: Notification[]; total: number; unread: number }>(
       `/notifications?limit=${limit}`,
     ),
 

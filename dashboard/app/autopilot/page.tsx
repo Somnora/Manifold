@@ -607,6 +607,29 @@ function RunCard({
   );
 }
 
+const RESULT_SHOWN = 600; // characters
+
+function StepResult({ text }: { text: string }) {
+  const [whole, setWhole] = useState(false);
+  const left = whole ? 0 : text.length - RESULT_SHOWN;
+  return (
+    <div className="mt-1 text-zinc-500">
+      <p className="max-h-24 overflow-y-auto break-all font-mono">
+        → {left > 0 ? `${text.slice(0, RESULT_SHOWN)}…` : text}
+      </p>
+      {left > 0 && (
+        <button
+          type="button"
+          onClick={() => setWhole(true)}
+          className="mt-1 text-zinc-500 underline hover:text-zinc-800"
+        >
+          Show the other {left} characters
+        </button>
+      )}
+    </div>
+  );
+}
+
 // The step list, mounted only while expanded. Replaces a raw
 // setInterval(load, 1500) with no in-flight guard and no document.hidden
 // check - and /autopilot/runs/{id} returns the ENTIRE untruncated step
@@ -653,9 +676,7 @@ function RunSteps({ runId, live }: { runId: string; live: boolean }) {
               {JSON.stringify(s.args)}
             </p>
           )}
-          <p className="mt-1 max-h-24 overflow-y-auto break-all font-mono text-zinc-500">
-            → {JSON.stringify(s.result).slice(0, 600)}
-          </p>
+          <StepResult text={JSON.stringify(s.result)} />
         </li>
       ))}
       {steps.length === 0 && (
