@@ -436,7 +436,8 @@ async function storage() {
      "a folder that was not counted says so, and is not deleted as a whole");
   await row("logs/").getByRole("button", { name: "Delete" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Delete the folder" }).click();
-  ok(await says(page, "Nothing was deleted: logs/ has 3 files now.") && /folder=logs%2F&files=2$/.test(deleted.shift()),
+  const why = "Nothing was deleted: logs/ has 3 files now.";    // it stays when the list is read again
+  ok(await says(page, why) && !(await sleep(700)) && await says(page, why) && /folder=logs%2F&files=2$/.test(deleted.shift()),
      "nor is one that has changed since");
   await page.getByRole("button", { name: "runs/", exact: true }).click();
   ok(await says(page, /These are only the first 5,000: there are more/), "a list that was cut says so");

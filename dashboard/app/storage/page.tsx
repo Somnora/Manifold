@@ -83,12 +83,18 @@ function Filesystems() {
     const later = setTimeout(() => setText(wanted), 300);
     return () => clearTimeout(later);
   }, [typed, text]);
-  const open = (name: string) => {
+  const show = (name: string) => {
     setFolder(name);
     setTyped("");
     setText("");
     setConfirming(null);
     setFreed("");
+    setError("");
+  };
+  // On the filesystem that is shown, also when a link named one that is not here.
+  const open = (name: string) => {
+    setSelected(selected);
+    show(name);
   };
   // Without Lambda's storage keys no file is asked for. Not known yet: neither.
   const { data: status, refresh: lookAgain } = usePolling(
@@ -100,7 +106,10 @@ function Filesystems() {
   // chosen filesystem's own are shown: the rows have Delete buttons, and the
   // same file name can exist on two filesystems.
   const [listing, setListing] = useState<(StoredFolder & { of: string }) | null>(null);
+  // Why the last thing that somebody asked for was not done. It stays until the next:
+  // the list is read again right after it, and that took the reason away (Phase 649).
   const [error, setError] = useState("");
+  const [fsFailure, setFsFailure] = useState("");
   // Unreachable is UNKNOWN, not empty: only trust the file list (and the
   // "no files" / count copy) when the last read of it succeeded.
   const [readFailure, setReadFailure] = useState<{
@@ -136,11 +145,10 @@ function Filesystems() {
       .then((fs) => {
         setFilesystems(fs);
         setFsLoaded("ok");
-        setError("");
       })
       .catch((e) => {
         setFsLoaded("error");
-        setError(e.message);
+        setFsFailure(e.message);
       });
   }, [attempt]);
 
@@ -193,7 +201,6 @@ function Filesystems() {
       .then((r) => {
         if (!cancelled) {
           setListing({ ...r, of: place });
-          setError("");
           setReadFailure(null);
         }
       })
@@ -288,9 +295,9 @@ function Filesystems() {
         answers={{
           filesystem: (name) => {
             setSelected(name);
-            open("");
+            show("");
           },
-          folder: (name) => open(`${name.replace(/\/+$/, "")}/`),
+          folder: (name) => show(`${name.replace(/\/+$/, "")}/`),
         }}
       />
       {fsLoaded === "ok" && picked && !isHere && (
@@ -308,7 +315,7 @@ function Filesystems() {
               value={selected}
               onChange={(e) => {
                 setSelected(e.target.value);
-                open("");
+                show("");
               }}
             >
               {filesystems.map((f) => (
@@ -368,9 +375,9 @@ function Filesystems() {
         </p>
       )}
 
-      {(error || failure) && (
+      {(error || (fsLoaded === "error" && fsFailure) || failure) && (
         <p className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-          {error || failure}
+          {error || (fsLoaded === "error" && fsFailure) || failure}
           {(fsLoaded === "error" || failure) && (
             <button
               type="button"

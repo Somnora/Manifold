@@ -27886,3 +27886,6 @@ so nobody knew whose files they were about to delete.
 
 **Alternatives:** a link right to what a job wrote, `outputs/my-lora/`: known for the bundled jobs of the training chain and for no other; the folder above shows it with its size and date. The machine's name in
 the folder's name: two machines can have the same.
+
+**Also** (found by the page checks): why a folder was not deleted stood there for a moment only, because the list is read again right after it and a list that could be read took every message away. The reason stays now
+until somebody does the next thing. And after a link to a filesystem that is not there, no folder of the one shown instead could be opened.
