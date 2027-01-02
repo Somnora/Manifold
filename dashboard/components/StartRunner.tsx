@@ -199,8 +199,7 @@ export function StartRunner({
               Answer at once, without thinking first
             </span>
             <span className="block text-zinc-500">
-              The answer comes much sooner, and is worse where a question needs
-              several steps.
+              The answer comes much sooner, and is wrong more often.
             </span>
           </span>
         </label>

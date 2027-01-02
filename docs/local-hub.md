@@ -50,7 +50,15 @@ Manifold's library.
 
 Many small models think first, which on a laptop can take minutes for a simple question.
 **Answer at once, without thinking first**, in the window that starts a model, turns
-that off. The answers come much sooner and are worse where a question needs several steps.
+that off. The answers come much sooner and are wrong more often. On a Mac with 8 GB, for
+six small questions asked twice:
+
+| Model | Thinks first | At once |
+|---|---|---|
+| MiniCPM5 2B | 6 s an answer, 12 of 12 right | 2 s, 12 of 12 right |
+| Qwen3.5 4B | 86 s an answer, 12 of 12 right | 6 s, 10 of 12 right |
+
+The two wrong ones named Sydney as the capital of Australia.
 It works for models whose chat template has a switch for it, such as Qwen3.5, MiniCPM5
 and Gemma 4. Manifold looks, and says so when a model has none. A program that asks for a
 thought in its request still gets one. Agents say it with `no_thinking`.
