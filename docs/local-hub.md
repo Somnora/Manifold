@@ -47,8 +47,8 @@ Connect Any Agent on the Models page says so beforehand, once the model is loade
 `llama-server`, started from there, gets 32,768.
 
 A runner started with the name of a repository instead of a file downloads the
-model itself, without showing how far it is, and keeps it in `~/.cache`, not in
-Manifold's library.
+model itself and keeps it in `~/.cache`, not in Manifold's library. The Models page
+and its chat say how much of it has arrived, when Hugging Face says how large it is.
 
 ### A model that thinks before it answers
 

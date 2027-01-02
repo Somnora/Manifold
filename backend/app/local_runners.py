@@ -40,6 +40,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -335,19 +336,52 @@ def downloads_folder(engine: str, env: dict[str, str]) -> Path:
     return Path(cache) / "huggingface" / "hub"
 
 
-def already_here(folder: Path, repo: str, names: Iterable[str] | None) -> int:
+def already_here(folder: Path, repo: str, names: Iterable[str] | None,
+                 since: float | None = None) -> int:
     """How many bytes of these files of a repo are in that folder; without names,
-    of its weights. What is there in part counts: the download goes on with it."""
+    of its weights. What is there in part counts when the download goes on with it.
+    huggingface_hub 2 does not: it begins anew, in a file "<blob>.<8 letters>.incomplete".
+    Such a file counts only for the download that began at `since`."""
     ours = folder / f"models--{repo.replace('/', '--')}"
     sizes: dict[str, int] = {}
+    linked = set()
     for path in ours.glob("snapshots/*/**/*"):
         name = "/".join(path.relative_to(ours).parts[2:])
+        if path.is_symlink():
+            linked.add(Path(os.readlink(path)).name)
         wanted = name.endswith(".safetensors") if names is None else name in names
         if wanted and path.is_file():
             sizes[name] = path.stat().st_size
-    return sum(sizes.values()) + sum(
-        path.stat().st_size for path in ours.glob("blobs/*")
-        if path.suffix in (".incomplete", ".downloadInProgress"))
+    total = sum(sizes.values())
+    for path in ours.glob("blobs/*"):
+        if path.suffix in (".incomplete", ".downloadInProgress"):
+            now = path.stat()
+            if "." not in path.stem or (since is not None and now.st_mtime >= since):
+                total += now.st_size
+        elif names is not None and path.name not in linked and path.is_file():
+            total += path.stat().st_size    # llama-server links its files at the end
+    return total
+
+
+@dataclass
+class Download:
+    """What a program brings of a model from Hugging Face before it loads it. The
+    program says nothing of how far it is, but what has arrived is on the disk."""
+    folder: Path
+    repo: str
+    names: set[str] | None          # None: all of its weights
+    size: int
+    began: float | None = None      # when the program was started
+    here: int = 0                   # as of the last look
+
+    def look(self) -> int:
+        """How many bytes are still to come."""
+        if self.here < self.size:
+            self.here = min(already_here(self.folder, self.repo, self.names, self.began),
+                            self.size)
+            if self.size - self.here < max(self.size / 100, 1e7):
+                self.here = self.size           # the sizes are rounded to 10 MB
+        return self.size - self.here
 
 
 def stable_id(engine: str, served_model: str) -> str:
@@ -422,6 +456,7 @@ class ManagedRunner:
     logs: deque[str] = field(default_factory=lambda: deque(maxlen=LOG_TAIL_LINES), repr=False)
     dead: str | None = None         # the line that says it will never answer again
     no_thinking: bool = False       # told to answer without thinking first
+    download: Download | None = None        # None: nobody knows what it brings
     _reader_task: asyncio.Task | None = field(default=None, repr=False)
 
     @property
@@ -450,6 +485,10 @@ class ManagedRunner:
             "brain_ref": self.brain_ref,
             "context_length": self.context_length,
             "no_thinking": self.no_thinking,
+            # Both the same: all of it is here. None: a file of our own library,
+            # or nobody can tell.
+            "download": {"bytes_done": self.download.here,
+                         "total_bytes": self.download.size} if self.download else None,
             "status": self.status,
             "pid": pid,
             "exit_code": self.exit_code,
@@ -548,19 +587,20 @@ class LocalRunnerManager:
             stderr=asyncio.subprocess.STDOUT,
         )
 
-    async def _refuse_what_cannot_fit(self, engine: str, model: str,
-                                      on_gpu: bool) -> None:
+    async def _what_it_downloads(self, engine: str, model: str,
+                                 on_gpu: bool) -> Download | None:
         """The program downloads the model by itself, and looks at neither the disk
-        nor the memory first. So a name was enough to fill the disk (Phase 600)."""
+        nor the memory first. So a name was enough to fill the disk (Phase 600).
+        What cannot fit is refused here. None: nobody can tell what it brings."""
         if self._look_up is None or "/" not in model:
-            return
+            return None
         try:
             meta = await asyncio.wait_for(self._look_up(model), SIZE_SECONDS)
         except asyncio.TimeoutError:
-            return
+            return None
         size_gb = least_download_gb(meta, model)
         if size_gb is None or bool(meta.get("is_gguf")) != (engine == "llamacpp"):
-            return                      # the program says itself what is wrong
+            return None                 # the program says itself what is wrong
         repo, tag = split_model_ref(model)
         names = None
         if engine == "llamacpp":
@@ -569,10 +609,11 @@ class LocalRunnerManager:
                                         if entry.get("projector") else [])}
         folder = downloads_folder(engine, for_programs())
         size = int(size_gb * 1e9)
+        download = Download(folder, repo, names, size)
 
         def look() -> str | None:
-            coming = size - already_here(folder, repo, names)
-            if coming < max(size / 100, 1e7):       # the sizes are rounded to 10 MB
+            coming = download.look()
+            if not coming:
                 return None
             memory = localmodels.memory_gb()
             apple = is_apple_silicon() if self._apple_silicon is None else self._apple_silicon
@@ -591,9 +632,19 @@ class LocalRunnerManager:
             why = await asyncio.to_thread(look)
         except OSError as exc:
             logger.warning("could not look for %s in %s: %s", model, folder, exc)
-            return
+            return None
         if why:
             raise LocalRunnerError(409, f"{model} was not downloaded: {why}.")
+        return download
+
+    async def look_at_downloads(self) -> None:
+        """How far the models are that are on their way: for `list_runners`."""
+        for runner in list(self._runners.values()):
+            if runner.status == "running" and runner.download is not None:
+                try:
+                    await asyncio.to_thread(runner.download.look)
+                except OSError as exc:
+                    logger.warning("could not look how far %s is: %s", runner.model, exc)
 
     async def _refuse_without_a_switch(self, model: str) -> None:
         """Both programs pass over the wish without a word when the chat template of
@@ -698,7 +749,8 @@ class LocalRunnerManager:
 
         if self._ending is not None:    # it has the memory, and maybe the port
             await asyncio.wait({self._ending})
-        await self._refuse_what_cannot_fit(eng, (model or "").strip(), n_gpu_layers > 0)
+        download = await self._what_it_downloads(
+            eng, (model or "").strip(), n_gpu_layers > 0)
         used_ports = {
             r.port for r in self._runners.values() if r.status == "running"
         }
@@ -768,6 +820,8 @@ class LocalRunnerManager:
         if "--host" not in argv or argv[argv.index("--host") + 1] != "127.0.0.1":
             raise LocalRunnerError(500, "refusing to launch non-loopback local runner")
 
+        if download is not None:
+            download.began = time.time() - 1    # some disks keep whole seconds only
         try:
             proc = await self._spawn(argv)
         except OSError as exc:
@@ -786,6 +840,7 @@ class LocalRunnerManager:
             argv=argv,
             context_length=ctx_len,
             no_thinking=no_thinking,
+            download=download,
             started_at=_utcnow(),
             proc=proc,
         )

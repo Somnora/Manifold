@@ -3120,6 +3120,9 @@ export type ManagedLocalRunner = {
   brain_ref: string;
   context_length: number | null;
   no_thinking: boolean; // told to answer without thinking first
+  // What its program brings from Hugging Face. Both the same: all of it is here.
+  // null: a file of our own library, or nobody can tell.
+  download: { bytes_done: number; total_bytes: number } | null;
   status: "running" | "stopped" | "failed";
   pid: number | null;
   exit_code: number | null;

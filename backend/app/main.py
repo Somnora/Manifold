@@ -6847,6 +6847,7 @@ def create_app(
     async def list_local_runners():
         """Detect available local workstation engines (MLX, llama-server,
         Ollama) and list all managed loopback runners."""
+        await local_runners.look_at_downloads()
         return {
             "engines": local_runners.detect(),
             "runners": local_runners.list_runners(),

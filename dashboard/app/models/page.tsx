@@ -37,6 +37,7 @@ import { useTerminalDock } from "@/components/TerminalDock";
 import { cloudName, formatMoney } from "@/lib/format";
 import { modelName, nameFromLink } from "@/lib/modelName";
 import { requestName, servesRequests } from "@/lib/approvalCard";
+import { isComing, WhyItLoads } from "@/components/WhyItLoads";
 import { useWhere } from "@/lib/gpuWords";
 import { useUsualCloud } from "@/lib/useClouds";
 
@@ -519,7 +520,9 @@ export default function ModelsHubPage() {
                         ? "starting"
                         : brain.ready
                           ? "ready"
-                          : "loading";
+                          : isComing(r)
+                            ? "downloading"
+                            : "loading";
                   return (
                   <div
                     key={r.id}
@@ -583,14 +586,11 @@ export default function ModelsHubPage() {
                         </button>
                       </div>
                     )}
-                    {(state === "starting" || state === "loading") &&
-                      r.model.includes("/") && (
-                        <p className="w-full text-zinc-500">
-                          A model that is not on this computer yet is downloaded
-                          first. That can take minutes, and the server does not
-                          say how far it is.
-                        </p>
-                      )}
+                    {r.status === "running" && state !== "ready" && (
+                      <div className="w-full text-zinc-500">
+                        <WhyItLoads runner={r} />
+                      </div>
+                    )}
                     {r.status === "failed" && (
                       <div className="w-full space-y-1">
                         <p className="break-words text-red-700">

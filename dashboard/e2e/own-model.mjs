@@ -142,7 +142,7 @@ await form.getByLabel("Program that runs it").selectOption("llamacpp");
 await form.getByLabel(/^Model/).fill(FILE);
 const runner = { id: "lr_1", engine: "llamacpp", model: FILE, served_model: FILE,
   endpoint_name: "x", host: "127.0.0.1", port: 18100, base_url: "http://127.0.0.1:18100/v1",
-  brain_ref: "local:llamacpp-lr_1/m", context_length: 32768, no_thinking: true, status: "running", pid: 1,
+  brain_ref: "local:llamacpp-lr_1/m", context_length: 32768, no_thinking: true, download: null, status: "running", pid: 1,
   exit_code: null, reason: null, started_at: "", stopped_at: null, log_tail: [] };
 const brain = { ref: "local:llamacpp-lr_1/m", kind: "local", label: FILE, model: FILE, detail: "", ready: false };
 runners = [runner];
@@ -156,7 +156,27 @@ ok(sent.at(-1)[1] === "/local-runners/start" && sent.at(-1)[2].model === FILE,
    "the server is started with it");
 ok(sent.at(-1)[2].no_thinking === true && await says("answers without thinking first"),
    "and told to answer at once, which the page says");
-ok(await says("/v1 · loading"), "a server that does not answer yet is loading, not running");
+ok(await says("/v1 · loading") && await says("It is being loaded into memory."),
+   "a server that does not answer yet is loading, not running");
+// One that its program brings from Hugging Face. Nobody said how far it was (Phase 674).
+const arrived = (download) => { runners = [{ ...runner, model: "org/m-GGUF", download }]; };
+arrived(null);
+ok(await says("nobody can say how far it is"), "a download of unknown size is no percentage");
+arrived({ bytes_done: 1.5 * 2 ** 30, total_bytes: 6 * 2 ** 30 });
+ok(await says("/v1 · downloading") && await says("It is being downloaded: 1.5 GB of 6.0 GB."),
+   "a model that is on its way says how far it is", await main());
+const bar = page.getByRole("progressbar", { name: "Downloaded" });
+ok(await bar.evaluate((el) => el.value / el.max) === 0.25, "with a bar");
+await page.locator("td").getByRole("button", { name: "Chat", exact: true }).click();
+ok(await until(async () => (await page.getByText("It is being downloaded: 1.5 GB of 6.0 GB.")
+     .filter({ visible: true }).count()) === 2),
+   "its chat can be opened already, and says the same");
+if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/downloading.png` });
+await page.getByTitle("Close this panel").click();
+arrived({ bytes_done: 6 * 2 ** 30, total_bytes: 6 * 2 ** 30 });
+ok(await says("It is on this computer, and is being loaded into memory."),
+   "then it is only loaded", await main());
+runners = [runner];
 brains = [{ ...brain, ready: true }];
 ok(await says("/v1 · ready"), "and ready when it does");
 

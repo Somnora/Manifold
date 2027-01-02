@@ -28363,3 +28363,34 @@ model that one had just downloaded, one had to create an agent session first.
 person presses: started, asked (1.7 s with its thought), stopped, started again so that it answers at once,
 asked again in the same conversation (1.0 s, no thought). Not tried: MLX, Ollama, LM Studio, a picture, and a
 model that thinks for minutes.
+
+## 2027-01-01 - Phase 674: how far the download of a local model is
+
+Started by its name on Hugging Face, a model is downloaded by `llama-server` or MLX itself. Neither says how far it is where
+Manifold could read it, so the page said "the server does not say how far it is" for as long as it took. What is known since
+Phase 600 is how much it will be and in which folder it arrives.
+
+**Decided**
+
+- A runner has `download`: `bytes_done` and `total_bytes`, looked up on the disk when somebody asks for the list. Both the same
+  means that all of it is here and the model is being loaded. `null` means a file of our own library, or that nobody can tell:
+  Hugging Face gave no size, or no answer within 15 seconds.
+- The Models page shows it with a bar, and so does the chat of a model that is not ready yet. Agents get it from
+  `list_local_runners`.
+- It is shown only, and decides nothing.
+
+**Measured**, with the real programs and two small models:
+
+- `llama-server` 1.1.1 writes all the time. It links its files into the folder only when it has them all, so with a vision part the
+  number fell from 148 to 42 MB in the middle. A complete file that is not linked yet counts now.
+- MLX (mlx-lm 0.32.2 with huggingface_hub 2.9.0) had nothing of a 625 MB file on the disk for 47 seconds, and then all of it within
+  three. The page says so instead of showing 0 B.
+- huggingface_hub 2 does not go on with a download that was broken off. It begins anew in a file with eight letters of its own. The
+  check of Phase 600 took such a rest for a part that is here already, and could start a download that does not fit. It counts
+  only for the download that wrote it now.
+
+**Alternatives:** reading it from what each program prints: two forms, made for a person at a terminal, that can change with each
+release. Downloading the model ourselves and handing over a file: the library does that for GGUF files already, and for MLX it would
+be a second copy of a download that the program does by itself.
+
+**Not tried:** a model in several files, and a download on Windows.

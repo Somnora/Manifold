@@ -4466,7 +4466,8 @@ async def cancel_harness_subagent(
 @mcp.tool()
 async def list_local_runners(note: str = "") -> dict:
     """Detect available local workstation engines (Apple Silicon MLX,
-    llama-server, Ollama) and list all managed loopback runners."""
+    llama-server, Ollama) and list all managed loopback runners. `download`: how
+    far the model of one is, which loads when both numbers are the same."""
     return await _call("list_local_runners", "GET", "/local-runners", note=note)
 
 

@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { api, type Brain, type ModelStatus } from "@/lib/api";
+import { api, type Brain, type ManagedLocalRunner, type ModelStatus } from "@/lib/api";
 import { API_BASE } from "@/lib/backend";
 import { authHeaders } from "@/lib/token";
 import { usePolling } from "@/lib/usePolling";
 import { useFollow } from "@/lib/useFollow";
 import { RUNS_ON } from "@/lib/runsOn";
 import { RichMessageText } from "@/components/AgentSteps";
+import { WhyItLoads } from "@/components/WhyItLoads";
 
 // OpenAI content parts, so vision models can receive images.
 type ContentPart =
@@ -45,10 +46,16 @@ export function ChatPanel({ instanceId, port, brain }: {
   // another, a server that was still loading hid a ready model on the same
   // box, and only the first-listed model could ever be chatted with here.
   const [pickedPort, setPickedPort] = useState<number | null>(port ?? null);
-  const load = useCallback(async (): Promise<ModelStatus & { at?: Brain }> => {
+  const load = useCallback(async (): Promise<
+    ModelStatus & { at?: Brain; runner?: ManagedLocalRunner }
+  > => {
     if (!instanceId) {
       const at = (await api.brains()).find((b) => b.ref === brain);
-      return { serving: !!at, ready: !!at?.ready, model_id: at?.model, at };
+      const runner =
+        at && !at.ready
+          ? (await api.localRunners()).runners.find((r) => r.brain_ref === brain)
+          : undefined;
+      return { serving: !!at, ready: !!at?.ready, model_id: at?.model, at, runner };
     }
     const status = await api.modelStatus(instanceId, pickedPort ?? undefined);
     if (pickedPort == null || status.serving) return status;
@@ -295,7 +302,14 @@ export function ChatPanel({ instanceId, port, brain }: {
               <span className="font-medium">Logs</span> of its job on the Jobs page.
             </>
           ) : (
-            "If it is not here yet, it is downloaded first, which can take minutes. The chat opens here when it is ready."
+            <>
+              The chat opens here when it is ready.
+              {model.runner && (
+                <span className="mt-1 block">
+                  <WhyItLoads runner={model.runner} />
+                </span>
+              )}
+            </>
           )}
           {model.status_detail ? (
             <span className="mt-1 block text-xs text-amber-700">
