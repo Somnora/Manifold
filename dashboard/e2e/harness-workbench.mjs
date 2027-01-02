@@ -219,11 +219,32 @@ brains.unshift({ ref: "instance:i-1", kind: "instance", label: "Served", model: 
   detail: "on trainer, port 8080" });
 await page.getByRole("button", { name: "Refresh" }).first().click();
 await page.getByRole("row", { name: /org\/served/ }).waitFor();
-ok(String(await actions(/org\/served/)).startsWith("Workbench,Connect,Terminal") &&
+ok(String(await actions(/org\/served/)).startsWith("Chat,Workbench,Connect,Terminal") &&
    await page.getByText("No models serving yet").count() === 0, "a served model has them all");
 const servedRow = await page.getByRole("row", { name: /org\/served/ }).innerText();
 ok(servedRow.includes("on trainer, port 8080") && servedRow.includes("GPU machine") && !servedRow.includes("i-1"),
    `it names its machine, not the machine's id (${servedRow.replace(/\s+/g, " ")})`);
+// Its chat is the one of its machine, with tools. A second model there has its own (Phase 673).
+brains.unshift({ ...brains[0], ref: "instance:i-1:8081", model: "org/second" });
+const askedFor = [];
+await page.route(`${BASE}/instances/i-1/model*`, (route) => {
+  const port = new URL(route.request().url()).searchParams.get("port");
+  askedFor.push(port);
+  return route.fulfill({ json: { serving: true, ready: true, endpoints: [], port: Number(port ?? 8080),
+    model_id: port === "8081" ? "org/second" : "org/served" } });
+});
+await page.getByRole("button", { name: "Refresh" }).first().click();
+for (const [name, port] of [["org/served", null], ["org/second", "8081"]]) {
+  await page.getByRole("row", { name: new RegExp(name) })
+    .getByRole("button", { name: "Chat", exact: true }).click();
+  ok(await page.getByText(`Chatting with ${name} on this machine`).waitFor({ timeout: 8000 })
+       .then(() => true, () => false) && askedFor.at(-1) === port
+     && await page.getByRole("checkbox", { name: "Tools" }).filter({ visible: true }).count() === 1,
+     `the chat with ${name} is the one on its machine`);
+}
+for (let n = 0; n < 2; n++) await page.getByTitle("Close this panel").first().click();
+brains.shift();
+await page.unroute(`${BASE}/instances/i-1/model*`);
 ok(/your own login/.test(await page.getByRole("row", { name: /cli:codex/ }).innerText()) &&
    /a company's API/.test(await page.getByRole("row", { name: /api:test/ }).innerText()),
    "and the others say where they run in plain words");
