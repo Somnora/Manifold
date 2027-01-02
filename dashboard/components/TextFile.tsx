@@ -6,7 +6,7 @@ import { API_BASE } from "@/lib/backend";
 import { ask } from "@/components/Ask";
 import { ModalPortal } from "@/components/ModalPortal";
 import { WithLinks } from "@/components/WithLinks";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatDate } from "@/lib/format";
 
 /** Folders of a filesystem whose files a person writes. */
 export const WRITTEN_BY_HAND = ["scripts/", "configs/", "specs/"];
@@ -27,11 +27,17 @@ const said = (err: unknown) => (err instanceof ApiError ? err.message : String(e
 export function TextFile({
   filesystem,
   path,
+  below = "",
+  usedAt,
   onClose,
   onSaved,
 }: {
   filesystem: string;
   path: string;
+  // The folder that a job reads it from: it has to be saved there.
+  below?: string;
+  // When the job started that had this file.
+  usedAt?: string | null;
   onClose: () => void;
   // With the name that it has now.
   onSaved?: (key: string) => void;
@@ -76,6 +82,8 @@ export function TextFile({
   const whole = file?.mark !== undefined;
   const fresh = file?.mark === "";
   const key = name.trim();
+  const misplaced = !key.startsWith(below);
+  const since = usedAt && file?.last_modified && Date.parse(file.last_modified) > Date.parse(usedAt);
   const changed = !!file && whole && (text !== lines(file.text) || key !== file.key);
 
   const close = useCallback(async () => {
@@ -84,7 +92,7 @@ export function TextFile({
       asking.current = true;
       const yes = await ask({
         title: "Close it without saving?",
-        text: fresh ? "What you wrote is lost then." : `What you changed in ${path} is lost then.`,
+        text: fresh ? "What you wrote is lost then." : `What you changed in ${file?.key} is lost then.`,
         action: "Close it",
         no: "Go on",
       });
@@ -93,10 +101,11 @@ export function TextFile({
       if (!yes) return;
     }
     onClose();
-  }, [changed, fresh, path, onClose]);
+  }, [changed, fresh, file?.key, onClose]);
 
+  const ready = changed && !!key && !key.endsWith("/") && !misplaced && !busy;
   async function save() {
-    if (!file) return;
+    if (!file || !ready) return;
     setBusy(true);
     setProblem("");
     setSaved("");
@@ -110,7 +119,7 @@ export function TextFile({
         // Without one it is a new file.
         ...(key === file.key && !fresh && { mark: file.mark }),
       });
-      setFile({ ...file, key: now.key, text: all, mark: now.mark, size_bytes: now.size_bytes });
+      setFile({ key: now.key, text: all, mark: now.mark, size_bytes: now.size_bytes });
       setName(now.key);
       setSaved(`Saved as ${now.key} on ${filesystem}.`);
       setWrong(now.wrong ?? "");
@@ -134,7 +143,16 @@ export function TextFile({
   return (
     <ModalPortal onClose={close} labelledBy="text-file-title">
       <div className="fixed inset-0 bg-zinc-950/40" onClick={close} />
-      <div className="relative z-10 flex max-h-[calc(100vh-2rem)] w-full max-w-4xl flex-col gap-3 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl">
+      <div
+        // What everybody presses who has changed a text. A browser would save the page.
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+            e.preventDefault();
+            void save();
+          }
+        }}
+        className="relative z-10 flex max-h-[calc(100vh-2rem)] w-full max-w-4xl flex-col gap-3 rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl"
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 id="text-file-title" className="break-all font-mono text-sm font-semibold">
@@ -143,6 +161,7 @@ export function TextFile({
             <p className="text-xs text-zinc-500">
               on {filesystem}
               {file && !fresh && `, ${formatBytes(file.size_bytes)}`}
+              {file?.last_modified && `, changed ${formatDate(file.last_modified)}`}
             </p>
           </div>
           <button type="button" onClick={close} className={button}>
@@ -155,6 +174,11 @@ export function TextFile({
             {fresh && !path.endsWith("/") && path && (
               <p className="break-words text-xs text-zinc-600">
                 {path} is not there yet. What you write here becomes it.
+              </p>
+            )}
+            {since && (
+              <p className="text-xs text-amber-800">
+                The file was changed after this job started, so the job may have had another text.
               </p>
             )}
             {!whole && (
@@ -208,17 +232,25 @@ export function TextFile({
                   <input
                     value={name}
                     readOnly={busy}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void save();
+                    }}
                     onChange={(e) => {
                       setName(e.target.value);
                       setSaved("");
                     }}
                     className="mt-1 w-full min-w-0 rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm"
                   />
+                  {misplaced && (
+                    <span className="mt-1 block font-normal text-amber-800">
+                      The job looks for it in {below}, so its name has to begin with that.
+                    </span>
+                  )}
                 </label>
                 <button
                   type="button"
                   onClick={save}
-                  disabled={!changed || !key || key.endsWith("/") || busy}
+                  disabled={!ready}
                   className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
                 >
                   {busy ? "Saving..." : "Save"}

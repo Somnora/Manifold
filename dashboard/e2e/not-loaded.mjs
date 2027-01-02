@@ -868,7 +868,7 @@ async function filledAgain() {
       asked.push(new URL(request.url()).search);
       if (text === null) return route.fulfill({ status: 404, json: { detail: "file not found", missing: "x" } });
       return route.fulfill({ json: { filesystem: "manifold-data", key: new URL(request.url()).searchParams.get("path"),
-        text, size_bytes: text.length, mark: "m1" } });
+        text, size_bytes: text.length, mark: "m1", last_modified: "2026-12-30T12:00:00Z" } });
     }
     written.push(request.postDataJSON());
     return route.fulfill({ json: { filesystem: "manifold-data", key: written.at(-1).path, mark: "m2", size_bytes: 20 } });
@@ -877,12 +877,16 @@ async function filledAgain() {
   const inside = page.getByLabel("What is in the file");
   await inside.waitFor();
   ok(await inside.inputValue() === text && asked[0] === "?filesystem=manifold-data&path=configs%2Fmine.yaml",
-     "a job's card opens the config that the job had");
+     "a job's card opens the config that the job names");
+  ok(await says(page, "The file was changed after this job started, so the job may have had another text."), "and says when it was changed since");
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "Open it" }).click();
   await inside.fill("micro_batch_size: 2\n");
+  await page.getByLabel(/^Name\./).fill("smaller.yaml");
+  ok(await says(page, "The job looks for it in configs/, so its name has to begin with that.")
+     && !(await page.getByText("The file was changed after this job started").count()), "a file for a job has to be where the job looks");
   await page.getByLabel(/^Name\./).fill("configs/smaller.yaml");
-  await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
+  await inside.press("ControlOrMeta+s");
   ok(await says(page, "Saved as configs/smaller.yaml on manifold-data.") && written[0].mark === undefined
      && await holds("config_path", "smaller.yaml"), "and the form does, and has the name that it was saved under");
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();

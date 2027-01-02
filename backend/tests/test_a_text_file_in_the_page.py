@@ -33,6 +33,7 @@ def test_it_is_read_changed_and_read_again(storage):
     there = read(storage, CONFIG)
     assert there["text"] == "micro_batch_size: 4\n# Größe\n"
     assert there["size_bytes"] == 30 and "shown_bytes" not in there
+    assert there["last_modified"] == storage.look(CONFIG).last_modified
     saved = save(storage, CONFIG, "micro_batch_size: 2\n", there["mark"])
     assert saved == {"key": CONFIG, "mark": saved["mark"], "size_bytes": 20}
     assert text_of(storage) == "micro_batch_size: 2\n" and saved["mark"] != there["mark"]
@@ -116,7 +117,7 @@ def test_the_routes(client, mock_storage):
     mock_storage.put(CONFIG, b"a: 1\n")
     there = client.get("/storage/text", params=WHERE).json()
     assert there == {"filesystem": "manifold-data", "key": CONFIG, "text": "a: 1\n",
-                     "size_bytes": 5, "mark": there["mark"]}
+                     "size_bytes": 5, "mark": there["mark"], "last_modified": there["last_modified"]}
     saved = client.put("/storage/text", json={**WHERE, "text": "a: 2\n", "mark": there["mark"]})
     assert saved.status_code == 200 and mock_storage.contents[CONFIG] == b"a: 2\n"
     again = client.put("/storage/text", json={**WHERE, "text": "a: 3\n", "mark": there["mark"]})
@@ -149,8 +150,8 @@ def test_a_visitor_of_the_demo_opens_what_its_jobs_name(tmp_path):
     from app.training_config import wrong
     with TestClient(create_app(make_settings(tmp_path), mock=True, env_path=tmp_path / ".env",
                                mock_seed_days=30)) as demo:
-        trained = {t["parameters"]["config_path"] for t in demo.get("/tasks").json()["tasks"]
-                   if t["template"] == "axolotl-finetune"}
+        jobs = [t for t in demo.get("/tasks").json()["tasks"] if t["template"] == "axolotl-finetune"]
+        trained = {t["parameters"]["config_path"] for t in jobs}
         assert len(trained) == 2
         listed = {f["key"]: f["size_bytes"] for f in demo.get(
             "/storage/folder", params={"filesystem": "manifold-data", "folder": "configs/"}).json()["files"]}
@@ -159,5 +160,8 @@ def test_a_visitor_of_the_demo_opens_what_its_jobs_name(tmp_path):
             shown = demo.get("/storage/text", params={**WHERE, "path": f"configs/{name}"}).json()
             assert shown["size_bytes"] == listed[f"configs/{name}"] == len(shown["text"].encode())
             assert wrong(name, shown["text"], template) is None
+            # The page says it when a file was changed after the job had read it.
+            assert all(shown["last_modified"] < t["started_at"] for t in jobs
+                       if t["parameters"]["config_path"] == name)
         invented = demo.get("/storage/text", params={**WHERE, "path": "synthesized/support-8b.jsonl"})
         assert invented.status_code == 502 and "the file is invented" in invented.json()["detail"]

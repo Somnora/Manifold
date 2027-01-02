@@ -48,6 +48,9 @@ def _mark(data: bytes) -> str:
 def read(storage: StorageClient, key: str) -> dict:
     """Its text. `mark` is there when that is all of it: whoever changes the file says
     with it which one they read. KeyError when there is none of that name."""
+    seen = storage.look(key)
+    if seen is None:
+        raise KeyError(key)
     data, size = _bytes(storage, key)
     whole = len(data) <= SHOWN
     try:
@@ -60,7 +63,7 @@ def read(storage: StorageClient, key: str) -> dict:
                      f"to open it in a program that knows it.")
     if not whole and "\n" in text:
         text = text[:text.rindex("\n") + 1]
-    return {"key": key, "text": text, "size_bytes": size,
+    return {"key": key, "text": text, "size_bytes": size, "last_modified": seen.last_modified,
             **({"mark": _mark(data)} if whole else {"shown_bytes": len(text.encode())})}
 
 

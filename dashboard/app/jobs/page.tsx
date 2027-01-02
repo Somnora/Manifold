@@ -125,6 +125,8 @@ export default function JobsPage() {
   const [reading, setReading] = useState<{
     filesystem: string;
     path: string;
+    usedAt?: string | null;
+    below?: string;
     renamed?: (path: string) => void;
   } | null>(null);
   const draftRef = useRef<HTMLDivElement>(null);
@@ -355,7 +357,8 @@ export default function JobsPage() {
       machineIsThere: !!instances?.some((i) => i.id === t.instance_id),
       onCopy: copy,
       onAgain: fillAgain,
-      onRead: (filesystem: string, path: string) => setReading({ filesystem, path }),
+      onRead: (filesystem: string, path: string) =>
+        setReading({ filesystem, path, usedAt: t.started_at }),
       next: nextSteps(
         t,
         template,
@@ -665,6 +668,8 @@ export default function JobsPage() {
           key={`${reading.filesystem}:${reading.path}`}
           filesystem={reading.filesystem}
           path={reading.path}
+          below={reading.below}
+          usedAt={reading.usedAt}
           onClose={() => setReading(null)}
           onSaved={reading.renamed}
         />
@@ -807,8 +812,8 @@ export default function JobsPage() {
                 showsScript={showsScript}
                 onShowScript={setShowsScript}
                 onCopy={(values) => copy(template.name, values)}
-                onRead={itsDisk ? (path, renamed) =>
-                  setReading({ filesystem: itsDisk, path, renamed }) : undefined}
+                onRead={itsDisk ? (path, below, renamed) =>
+                  setReading({ filesystem: itsDisk, path, below, renamed }) : undefined}
                 whenEmpty={{
                   ...Object.fromEntries(Object.entries(writtenBefore(job)).map(([field, results]) => [
                     field,

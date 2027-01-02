@@ -79,7 +79,7 @@ export function ParameterForm({
   onCopy: (values: Record<string, unknown>) => void;
   // Opens a text file that a field names, where it is known on which filesystem it is.
   // `renamed` is for when it was saved under another name.
-  onRead?: (path: string, renamed: (path: string) => void) => void;
+  onRead?: (path: string, below: string, renamed: (path: string) => void) => void;
   // By a field's name: what helps somebody who has nothing to put into it yet.
   // `fill` puts a value into this field, and others into those that nobody filled in.
   whenEmpty?: Record<
@@ -335,9 +335,8 @@ export function ParameterForm({
               className="rounded border border-zinc-300 px-2 py-0.5 text-zinc-700 hover:bg-zinc-100"
               onClick={() => {
                 const { below } = p.names_file!;
-                onRead(`${below}${currentValue(p)}`, (path) => {
-                  if (path.startsWith(below)) change(p.name, path.slice(below.length));
-                });
+                onRead(`${below}${currentValue(p)}`, below, (path) =>
+                  change(p.name, path.slice(below.length)));
               }}
             >
               {currentValue(p) ? "Open it" : "Write it here"}

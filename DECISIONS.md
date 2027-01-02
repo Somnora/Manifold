@@ -28135,3 +28135,14 @@ on the filesystem, so it can also write what is not there.
 **Alternatives:** the button at every field that names a file: for recordings, rows of training data and files with keys it would be the wrong offer. An example script in the empty page: most people would have to delete it first.
 
 **Not tried:** how soon a machine sees a file that came through Lambda's storage adapter; Lambda says nothing about it. An uploaded file has the same question.
+
+## 2027-01-01 - Phase 666: what a job's card opens may not be what the job had
+
+A card names a file, and the file can have changed since. After 663 a click showed what is there now, without a word about it: somebody who compares two trainings would read the config of the second one on both cards.
+
+**Decided**
+- The answer has the time of the last change, the page shows it, and a file that was opened from a job's card and changed after the job started says so.
+- A file that is written for a job has to be in the folder in which the job looks for it. Before, one with another name was saved and the field stayed empty.
+- Command-S or Ctrl-S saves, and so does Enter in the name.
+
+**Alternatives:** keeping the text of each config with its job. Files that come along with a job have their hash in the job's record already, and a copy of every file that a job names would be a second storage.

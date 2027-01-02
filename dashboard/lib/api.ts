@@ -722,6 +722,7 @@ export type StoredText = {
   key: string;
   text: string;
   size_bytes: number;
+  last_modified?: string; // as it was read
   mark?: string;
   shown_bytes?: number;
 };
