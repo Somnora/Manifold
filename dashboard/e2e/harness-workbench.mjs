@@ -323,7 +323,12 @@ await page.getByPlaceholder(/^e\.g\. "Run the gpu-smoke job/).fill("Look at the 
 const startRun = page.getByRole("button", { name: "Start run" });
 const enabled = await startRun.isEnabled();
 const codex = brains.splice(brains.findIndex((b) => b.ref === "cli:codex"), 1);
+brains.push({ ref: "local:mlx-lr_1/small", kind: "local", label: "small (mlx, managed local)", model: "small", ready: false,
+  location: "local_machine", detail: "" });
 await page.getByText("is not available now. Choose another model").waitFor({ timeout: 15000 });
+ok(await brain.locator('option[value="local:mlx-lr_1/small"]').textContent() === "small (mlx, managed local) · still loading",
+   "a model that still loads is listed as such");
+brains.pop();
 ok(enabled && await brain.inputValue() === "cli:codex" && await startRun.isDisabled(),
    "a model that is gone is named, and no other one is started instead");
 await brain.selectOption({ index: 1 });

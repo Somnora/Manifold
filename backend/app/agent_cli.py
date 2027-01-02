@@ -1294,9 +1294,11 @@ class AgentCLI:
             )
         elif kind == "model_retry":
             self.ui.finish_assistant(None)      # the reply starts from the beginning
-            self.ui.warn(f"The model gives no answer, and is asked again in "
-                         f"{float(data.get('wait_seconds') or 0):.0f}s: "
-                         f"{data.get('message') or ''}")
+            self.ui.warn(("The session waits for its model. "
+                          if data.get("code") == "model_loading" else
+                          "The model gives no answer, and is asked again in "
+                          f"{float(data.get('wait_seconds') or 0):.0f}s: ")
+                         + str(data.get("message") or ""))
         elif kind == "machine_waiting":
             self.ui.warn(f"The machine does not answer ({data.get('message')}). "
                          f"The session goes on when it does.")

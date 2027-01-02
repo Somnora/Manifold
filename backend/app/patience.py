@@ -12,6 +12,9 @@ FIRST_WAIT_SECONDS = 5.0
 LONGEST_WAIT_SECONDS = 30.0
 # For requests that cost nothing: they never left, or the server said "not now".
 PATIENCE_SECONDS = 600.0
+# How often it asks for a model that is still on its way to this computer. That can
+# take hours, costs nothing, and does not use up the patience (Phase 676).
+ON_ITS_WAY_SECONDS = 10.0
 # How often a session looks whether the machine it works on answers again.
 MACHINE_LOOK_SECONDS = 3.0
 # How often a request is sent again that a server had, and may have worked on: each
@@ -29,6 +32,8 @@ class Patience:
 
     def wait_after(self, error: RouteError) -> float | None:
         """Seconds until the same request goes out again. None: not again."""
+        if error.on_its_way:
+            return ON_ITS_WAY_SECONDS
         if error.lost:
             self._lost += 1
         elif error.retry_after is None:

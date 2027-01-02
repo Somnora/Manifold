@@ -163,7 +163,11 @@ export default function WorkbenchPage() {
         // The reply starts again from the beginning.
         setLiveThinking("");
         setLiveText("");
-        setNoAnswer(`The model gives no answer, so it is asked again: ${data?.message ?? ""}`);
+        setNoAnswer(
+          (data?.code === "model_loading"
+            ? "The session waits for its model. "
+            : "The model gives no answer, so it is asked again: ") + (data?.message ?? ""),
+        );
       } else if (kind === "machine_waiting") {
         setNoAnswer(`The machine does not answer, so the session waits for it: ${data?.message ?? ""}`);
       } else if (

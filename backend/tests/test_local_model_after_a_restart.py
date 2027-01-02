@@ -14,7 +14,7 @@ import pytest
 
 from app.db import Database
 from app.gateway_router import RouteError, resolve
-from app.local_runners import (LocalRunnerError, LocalRunnerManager, model_in, named_now,
+from app.local_runners import (Download, LocalRunnerError, LocalRunnerManager, model_in, named_now,
                                stable_id, started_at)
 
 SLEEPS = [sys.executable, "-c", "import time; time.sleep(60)"]
@@ -234,6 +234,16 @@ def test_the_routes(client, tmp_path):
     loading = client.post("/v1/chat/completions", json=ask)
     assert loading.status_code == 503 and loading.headers["retry-after"] == "5"
     assert "m.gguf is still loading on this computer" in loading.text
+    # One that its program brings from Hugging Face says how far it is.
+    runners._runners[runner["id"]].download = Download(
+        tmp_path / "hub", "org/m", {"m.gguf"}, 6 * 2 ** 30)
+    part = tmp_path / "hub" / "models--org--m" / "blobs" / "ab.downloadInProgress"
+    part.parent.mkdir(parents=True)
+    with open(part, "wb") as handle:
+        handle.truncate(3 * 2 ** 29)
+    coming = client.post("/v1/chat/completions", json=ask)
+    assert coming.status_code == 503 and "1.5 GB of 6.0 GB so far" in coming.text
+    runners._runners[runner["id"]].download = None
     assert client.put("/gateway/aliases", json={"aliases": {
         "mine": {"targets": [runner["brain_ref"]]}}}).status_code == 200
     by_alias = client.post("/v1/chat/completions", json={**ask, "model": "mine"})

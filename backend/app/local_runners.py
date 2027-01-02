@@ -676,6 +676,16 @@ class LocalRunnerManager:
             raise LocalRunnerError(409, f"{model} was not downloaded: {why}.")
         return download
 
+    async def how_far(self, brain_ref: str) -> str:
+        """What one that does not answer yet is doing: "still …"."""
+        await self.look_at_downloads()
+        for runner in self._runners.values():
+            load = runner.download
+            if runner.brain_ref == brain_ref and load and load.here < load.size:
+                return (f"being downloaded to this computer, {describe_size(load.here)} "
+                        f"of {describe_size(load.size)} so far")
+        return "loading on this computer"
+
     async def look_at_downloads(self) -> None:
         """How far the models are that are on their way: for `list_runners`."""
         for runner in list(self._runners.values()):

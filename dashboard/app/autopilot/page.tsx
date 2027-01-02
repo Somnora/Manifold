@@ -114,7 +114,7 @@ export default function AutopilotPage() {
 
   // The first is proposed, and stays. When a model stopped, the next one took its place
   // without a word, and that can be a paid API.
-  if (!picked && brains[0]) setPicked(brains[0]);
+  if (!picked && brains[0]) setPicked(brains.find((b) => b.ready) ?? brains[0]);
   const brain = picked?.ref ?? "";
   const brainGone = !!brainList && !!picked && !brains.some((b) => b.ref === brain);
 
@@ -201,6 +201,7 @@ export default function AutopilotPage() {
                   {brains.map((b) => (
                     <option key={b.ref} value={b.ref}>
                       {b.label}
+                      {b.ready ? "" : " · still loading"}
                     </option>
                   ))}
                 </select>

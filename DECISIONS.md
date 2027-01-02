@@ -28425,3 +28425,25 @@ leave one. Started again, the model was ready 2 seconds after the last byte had 
 
 **Not done:** on Windows the rest stays, and so it does after a crash of Manifold. MLX itself runs on Macs only. **Not tried:** an
 older huggingface_hub, which went on with a download.
+
+## 2027-01-01 - Phase 676: a session waits for a model that is still downloaded
+
+An agent that starts a model on this computer and then a session with it gets ahead of the download. The session asked for ten
+minutes (Phase 277) and then failed, in the middle of a download that went well. Since Phase 675 that is true of MLX as well, whose
+server used to take the request and let it wait.
+
+**Decided**
+
+- Asking for a model that Manifold is bringing to this computer does not use up a session's patience. It is asked for every ten
+  seconds until it answers. That costs nothing, and it ends by itself: when its server ends, the session gets the usual "is not
+  running on this computer now".
+- The gateway's answer says what the model is doing: "m.gguf is still being downloaded to this computer, 1.5 GB of 6.0 GB so far.
+  It answers when it is loaded." So every program that asks through `/v1` gets to read it. It keeps its code `model_loading`.
+- The Workbench and `manifold-agent` say "The session waits for its model" and not "gives no answer".
+- Autopilot's list says which model is still loading, and proposes one that is ready.
+
+**Alternatives:** the same for a model on a GPU machine: the machine costs money meanwhile, and a server that never gets ready would
+keep it. Ten minutes stay the limit there. Refusing to create such a session: an agent would have to wait by itself, which it does
+worse than the session.
+
+**Not done:** an Autopilot run asks its model directly and not through the gateway, so it still gives up after ten minutes.

@@ -174,7 +174,8 @@ class RouteError(Exception):
     def __init__(self, status: int, message: str, code: str,
                  kind: str = "invalid_request_error", *,
                  retry_after: int | None = None, upstream: bool = False,
-                 extra: dict | None = None, lost: bool = False):
+                 extra: dict | None = None, lost: bool = False,
+                 on_its_way: bool = False):
         super().__init__(message)
         self.status = status
         self.message = message
@@ -192,6 +193,9 @@ class RouteError(Exception):
         # The server had the request, and its answer never came or broke off. It
         # may have worked on it, so only who can afford that sends it again.
         self.lost = lost
+        # A model that Manifold downloads or loads on this computer. Waiting for it
+        # costs nothing, and ends by itself: it comes, or its server has ended.
+        self.on_its_way = on_its_way
 
 
 def _targets_for_name(requested: str,
@@ -1061,13 +1065,17 @@ class Gateway:
                 if getattr(b, "ready", True)]
 
     async def _loading_here(self, refs: Sequence[str]) -> str | None:
-        """The model among these that Manifold has started on this computer, and that
-        does not answer yet."""
+        """What to say of the model among these that Manifold has started on this
+        computer, and that does not answer yet."""
         asked = {name for ref in refs if model_in(ref) for name in (ref, named_now(ref))}
         if self._brains is None or not asked:
             return None
-        return next((b.model for b in await self._brains.loading_brains()
-                     if b.ref in asked), None)
+        for brain in await self._brains.loading_brains():
+            if brain.ref in asked:
+                return (f"{brain.model} is still "
+                        f"{await self._brains.local_runners.how_far(brain.ref)}. "
+                        "It answers when it is loaded.")
+        return None
 
     async def _managed_local_refs(self) -> list[str]:
         """Ready refs for local runners explicitly started by Manifold, and for the
@@ -1351,11 +1359,9 @@ class Gateway:
                     local_refs=await self._local_refs() if local else (),
                     api_refs=self._api_refs(), embeddings=embeddings)
             except RouteError as exc:
-                if local and (model := await self._loading_here(local)):
-                    raise RouteError(
-                        503, f"{model} is still loading on this computer. Try again "
-                             f"shortly.", "model_loading", "api_error",
-                        retry_after=5) from None
+                if local and (message := await self._loading_here(local)):
+                    raise RouteError(503, message, "model_loading", "api_error",
+                                     retry_after=5, on_its_way=True) from None
                 if exc.code != "no_model_served":
                     raise
                 # Read only now, on the refusal: asking the local engines

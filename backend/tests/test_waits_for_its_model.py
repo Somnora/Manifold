@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.gateway_router import RouteError, route_error_from_upstream
 from app.model_client import ModelClientError
-from app.patience import LOST_ANSWERS, PATIENCE_SECONDS, Patience
+from app.patience import LOST_ANSWERS, ON_ITS_WAY_SECONDS, PATIENCE_SECONDS, Patience
 from tests.harness_support import (EventLog, Reply, ScriptedModel, call, wait_run_end,
                                    wait_until)
 from tests.test_autopilot import (ScriptedBrain, build_app, make_brain_instance,
@@ -46,6 +46,15 @@ def test_lost_answers_do_not_use_up_the_patience_for_the_rest():
     for _ in range(LOST_ANSWERS):
         assert patience.wait_after(RouteError(502, "gone", "x", lost=True))
     assert patience.wait_after(RouteError(503, "busy", "x", retry_after=5))
+
+
+def test_a_model_on_its_way_to_this_computer_uses_up_nothing():
+    patience = Patience()
+    coming = RouteError(503, "1.5 GB of 6.0 GB so far", "model_loading", retry_after=5,
+                        on_its_way=True)
+    for _ in range(1000):
+        assert patience.wait_after(coming) == ON_ITS_WAY_SECONDS
+    assert patience.wait_after(RouteError(503, "busy", "x", retry_after=5)) == 5
 
 
 @pytest.mark.parametrize("error, again, lost", [
@@ -87,6 +96,26 @@ async def test_a_session_goes_on_when_its_model_can_be_reached_again(
     said = log.of("model_retry", sid)
     assert len(said) == 12 and "no network" in said[0]["message"]
     assert turns_of(runtime, sid)[-1]["content"] == "here again"
+
+
+async def test_a_session_waits_as_long_as_its_model_is_downloaded(
+        tmp_path, repo, runtimes):  # noqa: F811
+    """It was given up after ten minutes, in the middle of a download that went well."""
+    class Coming(AwayFor):
+        async def _stream(self, payload):
+            if self.times:
+                self.times -= 1
+                raise RouteError(503, f"{self.times} GB to come", "model_loading",
+                                 retry_after=5, on_its_way=True)
+            async for event in super()._stream(payload):
+                yield event
+    runtime = runtimes(tmp_path, Coming(200, [Reply(content="here now")]))
+    log = EventLog(runtime.db)
+    sid = await start(runtime, "hello", **local(repo))
+    assert (await wait_run_end(runtime, sid))["status"] == "completed"
+    said = log.of("model_retry", sid)
+    assert len(said) == 200 and said[0]["code"] == "model_loading"
+    assert sum(each["wait_seconds"] for each in said) > 2 * PATIENCE_SECONDS
 
 
 async def test_a_reply_that_broke_off_is_asked_for_again(
