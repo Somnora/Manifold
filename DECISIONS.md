@@ -28257,7 +28257,19 @@ simple questions with room for 1,500 tokens. As it was, five of the six question
 thinking when the room ran out, after 19 to 20 s. With the choice every answer came, in 0.2 to 1.0 s. MLX's server has
 the option since 0.26 at the latest.
 
-**Not tried:** how much worse a larger model answers without a thought.
+And with two models that the form offers, in 4 bits in `llama-server`, started as the form starts them: six questions
+(a fact, a sentence, 17 times 24, a small puzzle, JSON, a tool call), each asked twice, with room for 4,096 tokens.
+
+| Model | As it is | At once |
+|---|---|---|
+| MiniCPM5 2B | 6.3 s and 242 tokens an answer, 12 right | 1.7 s and 50 tokens, 12 right |
+| Qwen3.5 4B | 86 s and 776 tokens an answer, 12 right | 5.8 s and 72 tokens, 10 right |
+
+Qwen3.5 4B thought for 6 minutes about one friendly sentence. At once it named Sydney as the capital of Australia, both
+times. So the form and the guide say "wrong more often" and not "worse where a question needs several steps". Other
+programs ran beside the questions, so the seconds are rough; the tokens are not.
+
+**Not tried:** harder questions, and an agent session with and without the choice.
 
 ## 2027-01-01 - Phase 670: the release check of the app's window knows the pages again
 
@@ -28289,3 +28301,24 @@ script that takes them still pressed "Qwen3 8B".
   for everybody shows the demo, not what its maker has installed.
 
 **Alternatives:** taking them by hand: nobody would do that again after the next change.
+
+## 2027-01-01 - Phase 672: an agent copies a job and names what is different
+
+A person copies a job that is nearly right with one click (Phase 657). An agent had to write the whole template anew and
+send it back: 1,000 to 31,000 characters, most of them a program that stays as it is, and one slip in it is a new fault.
+
+**Decided:**
+- `save_template(copy_of=...)` shows the YAML under a free name and saves nothing. With `changes`, text that is in it
+  once and what stands there instead, it saves the copy. What is not in it, or there more than once, changes nothing, and
+  the answer says which place.
+- The places are changed by the backend (`POST /templates/{name}/copy`), and the copy is saved through the same check as
+  any other: a change gets no powers, and a mount outside the two disks is refused.
+- The answer of `save_template` is short now: the name and the parameters, not the program that the agent has just sent.
+- An agent cannot ask for the copy that is given the HuggingFace token. Who gets it is the user's decision, and the page
+  has the button for it.
+
+**Alternatives:** a tool of its own, which each agent would read about in each session; line numbers instead of text,
+which are wrong after the first change.
+
+**Also:** a test that named no folder for its templates wrote into the ones of the checkout it ran in, over one of the
+same name if there was one. Each test has a data folder of its own now.

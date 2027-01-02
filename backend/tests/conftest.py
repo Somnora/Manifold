@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import time
 
 import pytest
@@ -56,6 +57,9 @@ def mock_connect_fn(host: str):
     return _dial
 
 
+NUMBER = itertools.count(1)
+
+
 @pytest.fixture(autouse=True)
 def _programs_work_elsewhere(tmp_path_factory):
     """`claude`, `codex` and `gemini` start in a folder of the person's home.
@@ -72,6 +76,12 @@ def _programs_work_elsewhere(tmp_path_factory):
             self, *args, which=which or (lambda name: None), **more))
         # A test that presses the button must not open Google's page (Phase 476).
         ours.setattr("app.google_login.installed", lambda: None)
+
+        # The data folder of a source checkout is the checkout itself. A test that
+        # names no place for its templates wrote into the ones that somebody has
+        # there, or over one of the same name (Phase 672).
+        ours.setattr("app.config.DATA_ROOT",
+                     tmp_path_factory.getbasetemp() / "data" / str(next(NUMBER)))
 
         # Nor Finder (Phase 495).
         async def nothing_opens(path):

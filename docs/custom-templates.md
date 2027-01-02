@@ -25,6 +25,10 @@ agent is scaffolding, not a dependency.
 - An agent: the MCP tool `save_template(yaml_text)`. A good prompt:
   "We proved this pipeline works. Save it as a Manifold template named
   `sketch-to-3d`, parameterizing the input directory and the resolution."
+  For a job that is nearly right, "Make my own copy of `whisper-batch` that
+  writes a plain .txt as well" is enough: `save_template(copy_of="whisper-batch")`
+  shows the agent its YAML, and with `changes` it says only which places are
+  different.
 - On disk: one YAML file per template in `custom-templates/` under the data
   dir (next to `manifold.db`). They are files, not database rows: back
   them up, commit them to your own repo, share them.

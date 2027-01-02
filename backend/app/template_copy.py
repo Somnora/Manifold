@@ -51,6 +51,20 @@ def own_copy(template: JobTemplate, text: str | None, taken, bundled, values: di
     return wanted.name, spec
 
 
+def with_changes(text: str, changes: dict[str, str]) -> str:
+    """The text with each of these places written anew, one after the other. A place that
+    is not there, or there more than once, is refused: nobody would see which one it was."""
+    for old, new in changes.items():
+        found = text.count(old) if old.strip() else 0
+        if found != 1:
+            first = old.strip().split("\n")[0][:80]
+            raise TemplateError(
+                f"{first!r} is not in it" if not found else
+                f"{first!r} is in it {found} times: give more of the text around it")
+        text = text.replace(old, new)
+    return text
+
+
 def _typed(template: JobTemplate, values: dict) -> dict:
     """The values that are no default yet."""
     defaults = {}

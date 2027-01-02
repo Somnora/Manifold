@@ -167,7 +167,7 @@ from .storage import (LIST_LIMIT, MockStorage, S3AdapterStorage, StorageClient,
                       StorageError)
 from .strict_yaml import yes_or_no
 from .task_queue import SQLiteTaskQueue
-from .template_copy import own_copy
+from .template_copy import own_copy, with_changes
 from .templates import (AUTOPILOT_AUTHOR, TemplateError, gpu_memory_needed, load_templates,
                         model_port, parse_template)
 from .run_capsules import (UNSTORABLE_TEXT, as_artifacts, build_capsule_snapshot,
@@ -879,6 +879,8 @@ class TemplateCopyRequest(RequestModel):
     parameters: dict = Field(default_factory=dict)
     # What the copy runs is given the HuggingFace token. Only an admin may save that.
     with_token: bool = False
+    # Text that stands once in the copy, and what stands there instead (Phase 672).
+    changes: dict[str, str] = Field(default_factory=dict, max_length=100)
 
 
 RUN_OUTPUT_CHARS = 64 * 1024
@@ -5693,6 +5695,7 @@ def create_app(
         try:
             own, text = own_copy(template, template_text(name), templates, bundled_names,
                                  req.parameters, req.with_token)
+            text = with_changes(text, req.changes)
         except TemplateError as exc:
             raise HTTPException(422, f"No copy was made: {exc}")
         return {"name": own, "yaml": text}

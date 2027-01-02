@@ -1443,14 +1443,17 @@ async def list_templates(name: str = "", note: str = "") -> dict:
                      f"{', '.join(t['name'] for t in answer['templates'])}."}
     # In full, 21 templates are 139,000 characters: whole programs, image
     # commands and mounts that no one choosing a template reads.
-    answer["templates"] = [
-        {"name": t["name"], "description": t["description"],
-         "required": [p["name"] for p in t["parameters"] if p["required"]],
-         "optional": [p["name"] for p in t["parameters"] if not p["required"]],
-         **{key: t[key] for key in ("favorite", "custom", "network", "warnings")
-            if t.get(key)}}
-        for t in answer["templates"]]
+    answer["templates"] = [_template_in_short(t) for t in answer["templates"]]
     return answer
+
+
+def _template_in_short(template: dict) -> dict:
+    """What somebody needs who chooses a template."""
+    return {"name": template["name"], "description": template["description"],
+            "required": [p["name"] for p in template["parameters"] if p["required"]],
+            "optional": [p["name"] for p in template["parameters"] if not p["required"]],
+            **{key: template[key] for key in ("favorite", "custom", "network", "warnings")
+               if template.get(key)}}
 
 
 @mcp.tool()
@@ -1879,20 +1882,39 @@ async def export_run_capsule(capsule_id: str, format: str = "json",
 
 
 @mcp.tool()
-async def save_template(yaml_text: str, note: str = "") -> dict:
+async def save_template(yaml_text: str = "", copy_of: str = "",
+                        changes: dict[str, str] | None = None, note: str = "") -> dict:
     """Create or update a CUSTOM job template from raw YAML, so a workflow
     you have proven by hand becomes a one-click recipe the user can rerun
     from the Jobs page without any agent involved. Validated exactly like
     bundled templates (image, command with {{param}} placeholders, parameter
     schema; volume mounts only under /workspace/ephemeral or {persistent};
-    ports always loopback-bound). Returns the parsed template or the
-    validation error. Prefer parameterizing over hardcoding: a template with
-    good parameters serves the user forever."""
-    return await _call(
+    ports always loopback-bound). Prefer parameterizing over hardcoding: a
+    template with good parameters serves the user forever.
+
+    A job that is nearly right: copy_of="whisper-batch" returns its YAML
+    under a free name and saves nothing. Then copy_of with changes saves the
+    copy, without the whole text sent back: {"text that is in it once":
+    "what stands there instead"}."""
+    if bool(yaml_text) == bool(copy_of) or (changes and not copy_of):
+        return {"error": "Nothing was saved. Give yaml_text, or copy_of (with changes, "
+                         "if it is to be saved)."}
+    if copy_of:
+        copy = await _call(
+            "save_template", "POST", f"/templates/{quote(copy_of, safe='')}/copy",
+            note=note, args={"copy_of": copy_of, **({"changes": len(changes)} if changes else {})},
+            body={"changes": changes or {}})
+        if "yaml" not in copy:
+            return copy
+        if not changes:
+            return {**copy, "saved": False}
+        yaml_text = copy["yaml"]
+    answer = await _call(
         "save_template", "POST", "/templates/custom",
         note=note, args={"yaml": f"({len(yaml_text)} chars)"},
         body={"yaml": yaml_text},
     )
+    return {"saved": True, **_template_in_short(answer["template"])} if "template" in answer else answer
 
 
 @mcp.tool()
