@@ -344,7 +344,7 @@ export function ParameterForm({
             </button>
             <span>
               {currentValue(p)
-                ? "to read it or to change it, or to write it when it is not there yet."
+                ? "to read it, to change it or to write it."
                 : "when you have none yet."}
             </span>
           </p>
