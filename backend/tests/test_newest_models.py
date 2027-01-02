@@ -136,6 +136,7 @@ def test_whoever_leaves_the_program_to_manifold_sees_what_only_llama_cpp_runs(cl
     added = whole["presets"][len(presets()):]
     assert whole["presets"][:len(presets())] == presets()
     assert [p["model_id"] for p in added] == [
+        "meta-models/Muse-Glimmer-1.5-30B-GGUF:Q4_K",
         "ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M", "ggml-org/Qwen4-35B-A3B-GGUF:Q8_0"]
     # One is recommended in each group, as on every shelf, and each says what runs it.
     assert not any(p["recommended"] for p in added)
@@ -145,7 +146,7 @@ def test_whoever_leaves_the_program_to_manifold_sees_what_only_llama_cpp_runs(cl
     assert not names & {p["label"].split(",")[0] for p in added}
     assert whole["sizes"] == client.get("/model-presets").json()["sizes"]
     # The shelf of one program says what it lacks because only llama.cpp runs it (Phase 615).
-    for engine, lacks in (("vllm", 2), ("sglang", 2), ("llamacpp", 0), ("auto", 0)):
+    for engine, lacks in (("vllm", 3), ("sglang", 3), ("llamacpp", 0), ("auto", 0)):
         shelf = client.get(f"/model-presets?engine={engine}").json()
         assert len(shelf["only_llamacpp"]) == lacks
         # Each stands below a group of that shelf, or nobody would see it.

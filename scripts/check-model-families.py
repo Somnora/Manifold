@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app.mistral_params import as_config  # noqa: E402
 from app.model_compiler import (  # noqa: E402
-    ENCODER_DECODERS, OLD_ENCODERS, SERVED_ANYWAY, cannot_load, engine_has,
+    ENCODER_DECODERS, NOT_READ_YET, OLD_ENCODERS, SERVED_ANYWAY, cannot_load, engine_has,
     match_recipe, resolve_parsers)
 
 # The recipes had a repository of their own and are moving into vLLM's. Each has
@@ -160,6 +160,30 @@ def check_tables() -> int:
           f"models ({', '.join(sorted(names)) or 'no names found'}): correct "
           "_tables_in_ram and _ngram_tables_gb")
     return 1
+
+
+def check_misread() -> int:
+    """Whether the newest release still passes over what NOT_READ_YET says it does."""
+    failed = 0
+    for engine, repo in (("vllm", "vllm-project/vllm"), ("sglang", "sgl-project/sglang")):
+        release = newest(repo)
+        source = get(f"https://codeload.github.com/{repo}/tar.gz/refs/tags/{release}")
+        with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+            code = b" ".join(
+                archive.extractfile(member).read() for member in archive
+                if member.isfile() and member.name.endswith(".py") and "/tests/" not in member.name)
+        for key, last in NOT_READ_YET.items():
+            if engine not in last:
+                continue
+            if key.encode() in code:
+                print(f"FAIL  {engine} {release} reads {key} now: take it out of NOT_READ_YET")
+                failed += 1
+            elif last[engine] != release.removeprefix("v"):
+                print(f"FAIL  {engine} {release} passes over {key} too: name it in NOT_READ_YET")
+                failed += 1
+            else:
+                print(f"      {engine} {release} passes over {key}, as we say")
+    return failed
 
 
 def architectures() -> dict[str, tuple[str, set[str]]]:
@@ -309,7 +333,7 @@ def main() -> int:
               "its experts: give its family prefer_expert_parallel")
     print(f"      {len(by_experts) - len(other_way)} of {len(by_experts)} models that "
           "vLLM shares out by their experts are served so")
-    failed += len(other_way) + check_engines(kinds) + check_tables()
+    failed += len(other_way) + check_engines(kinds) + check_tables() + check_misread()
     print("\nall checks passed" if not failed else f"\n{failed} failed")
     return 1 if failed else 0
 

@@ -183,7 +183,7 @@ export function ModelShelf({
         .map((p) => (
           <p key={p.model_id} className="mt-2 text-xs text-zinc-600">
             Also for this GPU: <span className="font-medium">{p.label}</span> (
-            {month(p.released)}). Only llama.cpp runs it.{" "}
+            {month(p.released)}). It runs with llama.cpp.{" "}
             <button
               type="button"
               title={p.model_id}

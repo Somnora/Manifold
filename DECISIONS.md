@@ -28146,3 +28146,34 @@ A card names a file, and the file can have changed since. After 663 a click show
 - Command-S or Ctrl-S saves, and so does Enter in the name.
 
 **Alternatives:** keeping the text of each config with its job. Files that come along with a job have their hash in the job's record already, and a copy of every file that a job names would be a second storage.
+
+## 2027-01-01 - Phase 667: Muse Glimmer 1.5
+
+The models that are talked about most on HuggingFace were compared with our shelves again. One was missing that fits the
+rules of Phase 586: Meta's Muse Glimmer 1.5 30B (Apache 2.0, 10 December 2026, no token, no Python in its repo). By Meta's
+own numbers it is ahead of Qwen4 35B-A3B and Qwen3.8 27B at code and at agents' work. Its 4-bit files for llama.cpp take
+17.4 GB with the part that reads pictures, and because it has only two KV heads and a window in 39 of its 52 layers, an
+A10 has room for two conversations of 131,072 tokens beside them.
+
+**Decided:**
+- It stands on llama.cpp's shelf for 24 GB, and as "runs with llama.cpp" below the same group of the others. The page said
+  "Only llama.cpp runs it" there, which is not so for this one: the sentence says now what runs it.
+- vLLM 0.36.0 and SGLang 1.0.1 have code for Muse Glimmer 1.0, and 1.5 calls itself the same. One key in its config,
+  `use_ij_pos_encoding`, says that the places in a picture are counted the other way round, and both releases pass over it
+  (read in their source; vLLM's correction, PR 75696, came after 0.36.0 was cut). Nothing would fail: the answers would be
+  about another picture. The plan says so (`NOT_READ_YET`), and the weekly check looks for the key in each new release.
+- Meta's own INT4 files have a form of their own, `fractional_q4`, that neither engine knows. Both end at the start with
+  "Unknown quantization method". The plan had said "not checked" and would have rented a machine; it refuses them now.
+
+**Alternatives:**
+- On vLLM's shelf, for text: a model that reads pictures, offered by a program that misreads them, is a trap.
+- As the recommendation for 24 GB: MiniCPM5 15B stays it. Of Muse Glimmer all 30B work on each word, so it is a good deal
+  slower, and we have not run it.
+- Refusing it on vLLM and SGLang: whoever wants text only gets what they asked for.
+
+**Looked at and left out:** Kimi K3.1 Pro (no single machine holds it, and it needs the Python in its repo); Agnes 3.1
+Flash and MiniCPM-o 5.5 (they bring Python too, and are one and four days old); NemoChonk (no release has code for it);
+Ling 3.3 flash (it needs eight B200, where three others stand already).
+
+**Not measured:** neither the speed nor the quality on a real GPU. What fits is the planner's arithmetic; that llama.cpp
+reads its tool calls is what its source says (`common_chat_dialect_muse`).

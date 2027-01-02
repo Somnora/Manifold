@@ -314,10 +314,12 @@ def check_quantized() -> int:
                 failed += 1
             print(f"      {engine} {tag}: {right} of our {len(ours)} GPU minimums for "
                   f"quantized files are right")
-            has = set(re.findall(r'"([\w-]+)"', get(source + "__init__.py")))
-            if engine == "vllm" and has & set(QUANT_NOT_READ[engine]):
-                print(f"FAIL  {engine} {tag} reads {has & set(QUANT_NOT_READ[engine])} again: "
-                      f"take it out of QUANT_NOT_READ")
+            reads = set(re.findall(r'"([\w-]+)"', get(source + "__init__.py"))) & set(
+                QUANT_NOT_READ[engine])
+            if engine == "sglang":      # it has the code, and wants an option of ours
+                reads -= {"bitsandbytes"}
+            if reads:
+                print(f"FAIL  {engine} {tag} reads {reads} now: take it out of QUANT_NOT_READ")
                 failed += 1
     return failed
 

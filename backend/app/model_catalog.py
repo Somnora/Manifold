@@ -254,8 +254,9 @@ MODEL_PRESETS = [
 
 # The same for llamacpp-serve (Phase 603): GGUF files, whose quant makes a model as
 # small as a GPU needs it. `model_id` goes into the job's field `model`.
-# `only_here`: vLLM and SGLang do not run it as it is, because its tokenizer is Python
-# in its repo. Whoever leaves the program to Manifold is shown it as well (Phase 611).
+# `only_here`: vLLM and SGLang do not run it as it is: Qwen4's tokenizer is Python in its
+# repo, and the pictures of Muse Glimmer 1.5 they read wrongly (NOT_READ_YET in
+# model_compiler.py). Whoever leaves the program to Manifold is shown it as well (Phase 611).
 GGUF_PRESETS = [
     {
         "label": "MiniCPM5 15B",
@@ -267,6 +268,17 @@ GGUF_PRESETS = [
         "recommended": True,
         "note": "Fast for what it can do: 15B, of which 2.5B work on each word. "
                 "Calls tools.",
+    },
+    {
+        "label": "Muse Glimmer 1.5 30B",
+        "model_id": "meta-models/Muse-Glimmer-1.5-30B-GGUF:Q4_K",
+        "vram_gib": 24,
+        "tier": "A10 24GB",
+        "released": "2026-12",
+        "license": "Apache-2.0",
+        "only_here": True,
+        "note": "Meta's, for agents and code. Large for 24 GB, so slower. Reads "
+                "pictures. Run by llama.cpp.",
     },
     {
         "label": "Gemma 4 12B",

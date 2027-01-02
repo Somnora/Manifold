@@ -471,6 +471,7 @@ def empty_metadata(model_id: str, source: str, *,
         "kv_layers": None,
         "kv_caches": None,
         "ngram_tables_gb": None,
+        "vision_keys": None,          # what is switched on in its vision_config
         "torch_dtype": None,
         "quantization_config": None,
         "is_gguf": None,
@@ -957,6 +958,9 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
         dtype = cfg.get("torch_dtype") or cfg.get("dtype") or text.get(
             "torch_dtype")
         meta["torch_dtype"] = str(dtype) if dtype else None
+        vision = cfg.get("vision_config")
+        meta["vision_keys"] = (sorted(k for k, v in vision.items() if v is True)
+                               if isinstance(vision, dict) else None)
         meta["quantization_config"] = normalize_quantization(
             cfg.get("quantization_config")
             or text.get("quantization_config"))

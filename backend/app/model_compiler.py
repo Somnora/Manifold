@@ -85,9 +85,11 @@ QUANT_MIN_CAPABILITY: dict[str, dict[str, int]] = {
 # are the most downloaded ones that people take for a smaller model.
 QUANT_NOT_READ = {
     "vllm": {"bitsandbytes": "which vLLM reads only with a plugin that its image "
-                             "does not have"},
+                             "does not have",
+             "fractional_q4": "a form of Meta's own that vLLM has no code for"},
     "sglang": {"bitsandbytes": "which SGLang reads only with --load-format, an "
-                               "option that Manifold does not pass"},
+                               "option that Manifold does not pass",
+               "fractional_q4": "a form of Meta's own that SGLang has no code for"},
 }
 _QUANT_PACKAGINGS = frozenset({"compressed-tensors", "modelopt"})
 # The LOWEST compute capability in each generation gpu_arch recognises
@@ -193,6 +195,13 @@ NOT_IN_ENGINE = {
     "sglang": frozenset({
         "deepseek_v41", "glm", "glm_loop", "hy_v4_vl", "minicpm5_moe",
         "mistral_large5", "olmo3", "qwen4_moe", "ricursive", "seed_oss"}),
+}
+# What a newer model of a kind does in another way than the ones before it: the key in
+# its vision_config that says so, and for each engine the last release that passes over
+# the key. The server starts, and answers about another picture than the one it was
+# sent. scripts/check-model-families.py looks for the key every Monday (Phase 667).
+NOT_READ_YET = {
+    "use_ij_pos_encoding": {"vllm": "0.36.0", "sglang": "1.0.1"},   # Muse Glimmer 1.5
 }
 # The model types that neither has code for, and whose class in the transformers
 # library is no way out (Phase 400): of the older encoders vLLM cannot use it, because
@@ -1704,6 +1713,17 @@ def cannot_load(model: dict, engine: str) -> str | None:
     return f"{name} cannot be served here: {why}" + (f". {job}" if job else "")
 
 
+def _misread(model: dict, engine: str) -> list[str]:
+    """What this engine gets wrong about a model that it has code for."""
+    if cannot_load(model, engine):
+        return []
+    return [f"{_ENGINE_NAMES[engine]} {NOT_READ_YET[key][engine]} reads the pictures of this "
+            f"model wrongly: it takes their height for their width. For pictures take a GGUF "
+            f"version of it, which llama.cpp runs"
+            for key in model.get("vision_keys") or []
+            if engine in NOT_READ_YET.get(key, {})]
+
+
 def select_engine(model: dict, request: PlanRequest
                   ) -> tuple[str, list[str]]:
     """(engine, warnings). GGUF always goes to llama.cpp; otherwise the
@@ -2439,7 +2459,7 @@ def compile_serving_plan(model: dict, request: PlanRequest,
     if model.get("error"):
         warnings.append(f"model metadata unavailable: {model['error']}")
     engine, engine_warnings = select_engine(model, request)
-    warnings += engine_warnings
+    warnings += engine_warnings + _misread(model, engine)
     # A model that gives embeddings or scores has no conversation to keep (Phase 397).
     vectors = model.get("gives") in ("embeddings", "scores")
     if vectors and engine == "vllm" and not request.max_num_seqs:
