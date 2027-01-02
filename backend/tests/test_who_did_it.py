@@ -37,7 +37,8 @@ def test_what_manifold_ends_by_itself_says_why(client):
     wait_connected(client, iid)
     client.portal.call(lambda: client.app.state.orchestrator.terminate(iid, reason="idle for 30 min"))
     [(actor, _, detail)] = rows(client, "instance_terminated")
-    assert actor == "backend" and detail.startswith(f"{iid}; idle for 30 min; synced")
+    assert actor == "backend" and detail.startswith(
+        f"{iid}; idle for 30 min; its scratch disk was copied to ")
 
 
 def test_a_cancelled_watch_is_there_too(client):
