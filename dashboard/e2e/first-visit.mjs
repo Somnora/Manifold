@@ -716,8 +716,11 @@ const install = async (status) => {
   ok(await field("adapter_dir").inputValue() === "kept-tags-lora" && await field("output_name").inputValue() === "my-own-name",
      "and leaves a name alone that somebody has typed");
   await page.getByRole("button", { name: "Draft a config", exact: true }).click();
-  await page.getByRole("button", { name: "mails.jsonl", exact: true }).click();
-  ok(await page.getByLabel("Training file").inputValue() === "mails.jsonl", "so does the panel that writes a training config");
+  // By its title: the card of the job that wrote it has a button of the same name.
+  await page.getByTitle("mails.jsonl, on second-data", { exact: true }).click();
+  const trainsOn = page.getByLabel("Training file");
+  ok(await until(async () => await trainsOn.inputValue() === "mails.jsonl"),
+     `so does the panel that writes a training config (${await trainsOn.inputValue()})`);
   await page.close();
 }
 

@@ -855,9 +855,14 @@ async function filledAgain() {
   const holds = (name, value) => until(async () => await field(name).count() === 1 && await field(name).inputValue() === value);
   await again.nth(0).click();
   ok(await holds("config_path", "mine.yaml") && await holds("output_dir", "my-lora"), "its values stand in the form");
-  const gpu = page.getByLabel("GPU", { exact: true });
-  ok(await until(async () => await gpu.count() === 1 && await gpu.inputValue() === "gpu_1x_a100_sxm4")
-     && await page.getByLabel("Filesystem", { exact: true }).inputValue() === "manifold-data",
+  // By role: a label around a select has the text of its options too. And each of the
+  // two has the values to choose from in an answer of its own.
+  const machineField = (name) => page.getByRole("combobox", { name, exact: true });
+  const chosen = async (label, value) => {
+    const select = machineField(label);
+    return await select.count() === 1 && await select.inputValue() === value;
+  };
+  ok(await until(async () => await chosen("GPU", "gpu_1x_a100_sxm4") && await chosen("Filesystem", "manifold-data")),
      "and the machine that it had for itself, to choose a larger one");
   // The config that the job names, from its card and from the form (Phase 663).
   let text = "micro_batch_size: 4\n";
@@ -908,7 +913,7 @@ async function filledAgain() {
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
   await again.nth(1).click();
   ok(await holds("model_id", "me/my-model") && await holds("port", "8085") && await holds("enable_prefix_caching", "false")
-     && await until(async () => await gpu.count() === 0), "another job takes their place, numbers and switches too");
+     && await until(async () => await machineField("GPU").count() === 0), "another job takes their place, numbers and switches too");
   await again.nth(2).click();
   ok(await holds("config_path", "here.yaml") && await says(page, /configs\/here\.yaml came from your computer, and the job ended before it started/),
      "a file that came with a job and never arrived is to be chosen again");
