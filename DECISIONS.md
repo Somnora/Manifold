@@ -28252,4 +28252,27 @@ Manifold's own code: with the choice the prompt closes the thought and the text 
 it stood in `reasoning_content`. A request that asks for a thought itself still gets one. Reading a template from
 behind 500,000 words of a tokenizer took less than a second.
 
-**Not tried:** MLX's server (read in its source, which has the option since 0.26 at the latest); how much worse a model answers.
+Then with a real one, Qwen3.5 0.8B in 4 bits on this Mac (M2, 8 GB), in `llama-server` and in MLX's server, three
+simple questions with room for 1,500 tokens. As it was, five of the six questions got no answer: the model was still
+thinking when the room ran out, after 19 to 20 s. With the choice every answer came, in 0.2 to 1.0 s. MLX's server has
+the option since 0.26 at the latest.
+
+**Not tried:** how much worse a larger model answers without a thought.
+
+## 2027-01-01 - Phase 670: the release check of the app's window knows the pages again
+
+The build of a release uses the dashboard once in the Mac app's own window. Nothing else runs that check, and it had not
+run since Phase 425. Four of its 24 steps failed: they looked for "Model Ref", "First Prompt" and "Create Session", and
+for the research keys on a page that has tabs now. The app was right and the check was old. A release would have failed
+after all its tests had passed.
+
+**Decided:**
+- The steps use the words of today.
+- A test on each push compares the names of buttons and fields in `check_window.py` with the pages, as one does for the
+  guides already.
+
+**Alternatives:** running the window check on each push: it needs a Mac and a build of the shell, several minutes each
+time, for a file that breaks only when a word changes.
+
+**Measured:** all 24 steps passed afterwards, with the shell built from this code, and so did the 15 of the packaged
+backend. Both ran beside an open Manifold, in a copy of the code whose usual port is another one.

@@ -220,7 +220,7 @@ def question(window: Window) -> None:
     window.go("/settings")
     window.run("""await fetch('/research-keys/window_check', { method: 'PUT',
       headers: { 'content-type': 'application/json' }, body: '{"value": "none", "note": ""}' });""")
-    window.go("/settings")
+    window.go("/settings?tab=models")
     seen = window.run("""
       const keys = async () => (await (await fetch('/research-keys')).json()).keys.length;
       const row = await until(() => [...document.querySelectorAll('li')].find((l) => text(l).includes('window_check')));
@@ -351,14 +351,14 @@ def session(program: Path, folder: Path) -> None:
         seen = window.run(f"""
           (await until(() => document.querySelector('[data-testid=new-workbench-session-btn]'))).click();
           const form = await until(dialog);
-          fill(labelled('Model Ref', form), 'local:check/scripted');
-          fill([...form.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === 'local')), 'local');
-          await until(() => labelled('Folder on this machine', form));
-          fill(labelled('Folder on this machine', form), {json.dumps(str(code))});
-          fill(labelled('First Prompt', form), 'Fix the bug');
+          fill(labelled('Model', form), 'local:check/scripted');
+          fill(labelled('Where it works', form), 'local');
+          await until(() => labelled('Folder on this computer', form));
+          fill(labelled('Folder on this computer', form), {json.dumps(str(code))});
+          fill(labelled('What should it do?', form), 'Fix the bug');
           (await enabled('Allow this folder', form)).click();
           await until(() => !button('Allow this folder', form));
-          button('Create Session', form).click();
+          button('Start session', form).click();
           return (await until(() => !dialog())) ? 'started' : text(form);""", 40)
         ok(seen == "started", "the app hands over its token, and a session starts", seen)
         seen = window.run("""
