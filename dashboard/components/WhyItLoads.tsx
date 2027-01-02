@@ -32,12 +32,19 @@ export function WhyItLoads({
       much faster.
       {engine === "mlx" &&
         " Let it finish: if it is stopped before that, MLX begins again from the start."}
-      <progress
+      <span
+        role="progressbar"
         aria-label="Downloaded"
-        value={bytes_done}
-        max={total_bytes}
-        className="mt-1.5 block h-1.5 w-full max-w-md accent-teal-600"
-      />
+        aria-valuemin={0}
+        aria-valuemax={total_bytes}
+        aria-valuenow={bytes_done}
+        className="mt-1.5 block h-1.5 max-w-md overflow-hidden rounded-full bg-zinc-200"
+      >
+        <span
+          className="block h-full rounded-full bg-teal-600"
+          style={{ width: `${(bytes_done / total_bytes) * 100}%` }}
+        />
+      </span>
     </>
   );
 }

@@ -166,7 +166,8 @@ arrived({ bytes_done: 1.5 * 2 ** 30, total_bytes: 6 * 2 ** 30 });
 ok(await says("/v1 · downloading") && await says("It is being downloaded: 1.5 GB of 6.0 GB."),
    "a model that is on its way says how far it is", await main());
 const bar = page.getByRole("progressbar", { name: "Downloaded" });
-ok(await bar.evaluate((el) => el.value / el.max) === 0.25, "with a bar");
+ok(await bar.getAttribute("aria-valuenow") === String(1.5 * 2 ** 30) &&
+   await bar.evaluate((el) => Math.round((el.firstElementChild.clientWidth / el.clientWidth) * 100)) === 25, "with a bar");
 await page.locator("td").getByRole("button", { name: "Chat", exact: true }).click();
 ok(await until(async () => (await page.getByText("It is being downloaded: 1.5 GB of 6.0 GB.")
      .filter({ visible: true }).count()) === 2),
