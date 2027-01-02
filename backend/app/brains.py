@@ -863,7 +863,10 @@ class BrainRegistry:
                 ctx_len = ep.get("context_length")
                 embeds = ep.get("embeddings") or None
                 only = ", embeddings only" if embeds else ""
-                models = await self._http_get(f"{base_url}/models")
+                # MLX lists every MLX model on this disk, and from its first second
+                # the one that it is still downloading (`_wait_for_an_answer`).
+                models = ([ep["model"]] if ep["answers"] else None) if engine == "mlx" \
+                    else await self._http_get(f"{base_url}/models")
                 if models:
                     for model in models:
                         ref = f"local:{ep_name}/{model}"

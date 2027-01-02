@@ -8,9 +8,9 @@ export const isComing = ({ download }: Pick<ManagedLocalRunner, "download">) =>
 // Why a model that Manifold runs on this computer does not answer yet. Its program
 // says nothing while it downloads; the backend looks at what has arrived.
 export function WhyItLoads({
-  runner: { model, download },
+  runner: { engine, model, download },
 }: {
-  runner: Pick<ManagedLocalRunner, "model" | "download">;
+  runner: Pick<ManagedLocalRunner, "engine" | "model" | "download">;
 }) {
   if (!download)
     return (
@@ -30,6 +30,8 @@ export function WhyItLoads({
         : `It is being downloaded, ${formatBytes(total_bytes)} in all. Nothing of it is on the disk yet.`}{" "}
       It stays on this computer, so the next start is
       much faster.
+      {engine === "mlx" &&
+        " Let it finish: if it is stopped before that, MLX begins again from the start."}
       <progress
         aria-label="Downloaded"
         value={bytes_done}

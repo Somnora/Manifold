@@ -28385,7 +28385,7 @@ Phase 600 is how much it will be and in which folder it arrives.
   number fell from 148 to 42 MB in the middle. A complete file that is not linked yet counts now.
 - MLX (mlx-lm 0.32.2 with huggingface_hub 2.9.0) had nothing of a 625 MB file on the disk for 47 seconds, and then all of it within
   three. The page says so instead of showing 0 B.
-- huggingface_hub 2 does not go on with a download that was broken off. It begins anew in a file with eight letters of its own. The
+- huggingface_hub 2.9.0 does not go on with a download that was broken off. It begins anew in a file with eight letters of its own. The
   check of Phase 600 took such a rest for a part that is here already, and could start a download that does not fit. It counts
   only for the download that wrote it now.
 
@@ -28394,3 +28394,34 @@ release. Downloading the model ourselves and handing over a file: the library do
 be a second copy of a download that the program does by itself.
 
 **Not tried:** a model in several files, and a download on Windows.
+
+## 2027-01-01 - Phase 675: an MLX server is ready when it has answered
+
+Seen in the trial of Phase 674. MLX's server lists its model under `/v1/models` and says `{"status": "ok"}` under `/health` from
+its first second, also while it still downloads or loads the model. Manifold took the list for the sign that a model is ready, as
+it is with llama-server, which answers 503 until then. So an MLX model was called ready after 3 seconds, in every list and for the
+gateway, and the first question waited 57 more. With a large model that is an hour, longer than any client waits.
+
+**Decided**
+
+- A managed MLX server gets one question from Manifold, for a single word, as soon as it listens. It waits at the server until the
+  model is there. The model is ready when the answer has come. Until then it is "downloading" or "loading" on the page, and the
+  gateway says that it is still loading.
+- A refusal counts as an answer: the model is there, and whoever asks next gets to read the reason. A server whose generating
+  thread died is ended as before (Phase 369).
+- Of an MLX server only the model it was started with is listed. Its own list holds every MLX model on the disk, and a question to
+  one of those makes it drop its model and load the other, without the checks of a start (Phase 600).
+- What a broken off download of MLX left is removed when its server has ended. huggingface_hub 2.9.0 writes into a file with a name of
+  its own each time and never goes on with one, so after a stop that file is only lost room. Only a file written since this start
+  is removed, and only when nobody holds its lock, which whoever still writes it does.
+- The page says that MLX begins again from the start, so that nobody stops a download that is nearly through.
+
+**Alternatives:** taking the complete download for the sign: loading takes seconds to minutes more, and the size is not always known.
+Reading its output: it prints nothing when the model is loaded. Having huggingface_hub go on with a download: its function for this takes a
+file with a new name each time, whatever is set.
+
+**Measured**, mlx-lm 0.32.2 with huggingface_hub 2.9.0: stopped in the middle, no partial file stayed, and the server alone did
+leave one. Started again, the model was ready 2 seconds after the last byte had arrived.
+
+**Not done:** on Windows the rest stays, and so it does after a crash of Manifold. MLX itself runs on Macs only. **Not tried:** an
+older huggingface_hub, which went on with a download.

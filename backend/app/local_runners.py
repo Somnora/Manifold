@@ -47,6 +47,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+import httpx
+
 from . import localmodels
 from .brains import which_with_fallback
 from .config import for_programs
@@ -54,6 +56,11 @@ from .data_safety import describe_size
 from .disk import keep_room
 from .hf_lookup import THINKING_SWITCH, gguf_of_tag, least_download_gb, split_model_ref
 from .hub_links import not_a_name
+
+try:
+    import fcntl
+except ImportError:                     # Windows
+    fcntl = None
 
 logger = logging.getLogger("manifold.local_runners")
 
@@ -340,7 +347,7 @@ def already_here(folder: Path, repo: str, names: Iterable[str] | None,
                  since: float | None = None) -> int:
     """How many bytes of these files of a repo are in that folder; without names,
     of its weights. What is there in part counts when the download goes on with it.
-    huggingface_hub 2 does not: it begins anew, in a file "<blob>.<8 letters>.incomplete".
+    huggingface_hub 2.9 does not: it begins anew, in a file "<blob>.<8 letters>.incomplete".
     Such a file counts only for the download that began at `since`."""
     ours = folder / f"models--{repo.replace('/', '--')}"
     sizes: dict[str, int] = {}
@@ -361,6 +368,33 @@ def already_here(folder: Path, repo: str, names: Iterable[str] | None,
         elif names is not None and path.name not in linked and path.is_file():
             total += path.stat().st_size    # llama-server links its files at the end
     return total
+
+
+def drop_what_nobody_goes_on_with(folder: Path, repo: str, since: float) -> None:
+    """The rest of a download of huggingface_hub 2.9 that was broken off after `since`:
+    gigabytes that no later download uses (see `already_here`). Whoever still writes
+    such a file holds its lock, and then it stays."""
+    if fcntl is None:
+        return                          # Windows: nobody can tell, so it stays too
+    name = f"models--{repo.replace('/', '--')}"
+    for path in (folder / name / "blobs").glob("*.*.incomplete"):
+        lock = folder / ".locks" / name / f"{path.name.split('.')[0]}.lock"
+        if path.stat().st_mtime < since or not lock.is_file():
+            continue
+        with open(lock, "rb") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue
+            path.unlink(missing_ok=True)
+
+
+async def ask_for_a_word(base_url: str, model: str) -> None:
+    """Ends when a server on this computer has answered, however long it loads."""
+    async with httpx.AsyncClient(timeout=None) as client:
+        await client.post(f"{base_url}/chat/completions", json={
+            "model": model, "max_tokens": 1,
+            "messages": [{"role": "user", "content": "Hi"}]})
 
 
 @dataclass
@@ -457,7 +491,10 @@ class ManagedRunner:
     dead: str | None = None         # the line that says it will never answer again
     no_thinking: bool = False       # told to answer without thinking first
     download: Download | None = None        # None: nobody knows what it brings
+    # False: MLX has not loaded its model yet. llama-server says that itself.
+    answers: bool = True
     _reader_task: asyncio.Task | None = field(default=None, repr=False)
+    _first_task: asyncio.Task | None = field(default=None, repr=False)
 
     @property
     def endpoint_name(self) -> str:
@@ -513,6 +550,7 @@ class LocalRunnerManager:
         mlx_module_probe: Callable[[], bool] | None = None,
         db: Any = None,
         look_up: Callable[[str], Any] | None = None,
+        ask_first: Callable[[str, str], Any] | None = None,
     ):
         self._library_dir_fn = library_dir_fn
         self._which = which
@@ -523,6 +561,7 @@ class LocalRunnerManager:
         self._db = db                   # None: nothing is known after a restart
         self._ending: asyncio.Task | None = None
         self._look_up = look_up         # a model's metadata, as hf_lookup.py gives it
+        self._ask_first = ask_first or ask_for_a_word
 
     def recall(self) -> None:
         """At the start: list what ran when Manifold was closed, so that it can be
@@ -722,6 +761,7 @@ class LocalRunnerManager:
                 "model": r.served_model,
                 "context_length": r.context_length,
                 "embeddings": "--embeddings" in r.argv,
+                "answers": r.answers,
             })
         return out
 
@@ -841,6 +881,7 @@ class LocalRunnerManager:
             context_length=ctx_len,
             no_thinking=no_thinking,
             download=download,
+            answers=eng != "mlx",
             started_at=_utcnow(),
             proc=proc,
         )
@@ -851,10 +892,25 @@ class LocalRunnerManager:
             self._forget(old)
         self._runners[rid] = runner
         runner._reader_task = asyncio.create_task(self._watch_runner(runner))
+        if not runner.answers:
+            runner._first_task = asyncio.create_task(self._wait_for_an_answer(runner))
         await self._write_down(runner)
         logger.info("Started local %s runner %s on 127.0.0.1:%d (%s)",
                     eng, rid, chosen_port, served_name)
         return runner.to_dict()
+
+    async def _wait_for_an_answer(self, runner: ManagedRunner) -> None:
+        """MLX's server lists its model and says it is healthy from its first second,
+        also while it downloads it for an hour. Only an answer shows that it is there,
+        and a question waits until then. So it gets one, for a single word."""
+        while runner.status == "running":
+            try:
+                await self._ask_first(runner.base_url, runner.served_model)
+            except httpx.HTTPError:             # not listening yet
+                await asyncio.sleep(0.5)
+            else:
+                runner.answers = True           # a refusal too: whoever asks gets it
+                return
 
     async def _watch_runner(self, runner: ManagedRunner) -> None:
         proc = runner.proc
@@ -889,6 +945,7 @@ class LocalRunnerManager:
                 await self._write_down(runner)
                 return await self._watch_runner(runner)
             runner.exit_code = int(rc) if rc is not None else 0
+            await asyncio.to_thread(self._drop_rest, runner)
             if runner.status == "running":
                 runner.status = ("stopped" if runner.exit_code == 0 and not runner.dead
                                  else "failed")
@@ -923,6 +980,15 @@ class LocalRunnerManager:
         self._forget(runner)
         del self._runners[runner_id]
 
+    @staticmethod
+    def _drop_rest(runner: ManagedRunner) -> None:
+        if runner.download is not None and runner.download.began is not None:
+            try:
+                drop_what_nobody_goes_on_with(
+                    runner.download.folder, runner.download.repo, runner.download.began)
+            except OSError as exc:
+                logger.warning("could not tidy up after %s: %s", runner.model, exc)
+
     async def _terminate_proc(self, runner: ManagedRunner) -> None:
         # First, so that nobody asks it any more and `_watch_runner` does not call
         # this a failure.
@@ -941,12 +1007,14 @@ class LocalRunnerManager:
                 except ProcessLookupError:
                     pass
                 await proc.wait()
-        if runner._reader_task is not None and not runner._reader_task.done():
-            runner._reader_task.cancel()
-            try:
-                await runner._reader_task
-            except (asyncio.CancelledError, Exception):
-                pass
+        for task in (runner._reader_task, runner._first_task):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+        await asyncio.to_thread(self._drop_rest, runner)
         runner.exit_code = getattr(proc, "returncode", runner.exit_code)
         runner.stopped_at = runner.stopped_at or _utcnow()
 

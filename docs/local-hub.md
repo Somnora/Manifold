@@ -49,6 +49,8 @@ Connect Any Agent on the Models page says so beforehand, once the model is loade
 A runner started with the name of a repository instead of a file downloads the
 model itself and keeps it in `~/.cache`, not in Manifold's library. The Models page
 and its chat say how much of it has arrived, when Hugging Face says how large it is.
+`llama-server` goes on with a download that was broken off. MLX begins again from the
+start, so let it finish before you stop it or quit Manifold.
 
 ### A model that thinks before it answers
 

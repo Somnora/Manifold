@@ -72,7 +72,7 @@ async def test_one_that_is_here_is_not_downloaded(start, put):
 
 
 async def test_what_an_earlier_try_left_counts_when_it_goes_on_with_it(start, put):
-    # huggingface_hub 2 never does: such a file has eight letters of its own.
+    # huggingface_hub 2.9 never does: such a file has eight letters of its own.
     old = put("org/m-4bit", "blobs/ab.0123abcd.incomplete", 6 * GB)
     os.utime(old, (time.time() - 3600,) * 2)
     runners, far = await start("org/m-4bit", mlx(9), engine="mlx")
@@ -80,7 +80,7 @@ async def test_what_an_earlier_try_left_counts_when_it_goes_on_with_it(start, pu
     put("org/m-4bit", "blobs/ab.4567abcd.incomplete", 2 * GB)
     assert await far() == (2 * GB, 9 * GB)
     await runners.stop_all()
-    # Before 2.0 it did, and it is never more than all of it.
+    # An older one did, and it is never more than all of it.
     for name in ("ab", "cd"):
         put("org/m-4bit", f"blobs/{name}.incomplete", 6 * GB)
     runners, far = await start("org/m-4bit", mlx(9), engine="mlx")

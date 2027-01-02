@@ -173,6 +173,9 @@ ok(await until(async () => (await page.getByText("It is being downloaded: 1.5 GB
    "its chat can be opened already, and says the same");
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/downloading.png` });
 await page.getByTitle("Close this panel").click();
+ok(!(await main()).includes("begins again"), "llama-server goes on with a download");
+runners = [{ ...runners[0], engine: "mlx" }];
+ok(await says("if it is stopped before that, MLX begins again from the start"), "MLX does not, and the page says so");
 arrived({ bytes_done: 6 * 2 ** 30, total_bytes: 6 * 2 ** 30 });
 ok(await says("It is on this computer, and is being loaded into memory."),
    "then it is only loaded", await main());
