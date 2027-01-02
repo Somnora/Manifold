@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.agent_capsules import last_check, launched_cost
+from app.counted import counted
 from app.harness import budgets
 from app.harness.checkpoints import RollbackProgress
 from app.harness.context_engine import display_name
@@ -92,10 +93,10 @@ def merge_text(result: IntegrationResult, checkpoint_id: str | None, *,
     elif result.outcome == "nothing":
         lines = ["Nothing to merge: the folder already has every change of this helper."]
     elif result.outcome == "done":
-        lines = [f"Merged {len(changed)} file(s): {_sentence_list(changed)}.{undo}"]
+        lines = [f"Merged {counted(len(changed), 'file')}: {_sentence_list(changed)}.{undo}"]
     elif result.outcome == "conflict":
-        lines = [f"Nothing was merged and no file was changed: {len(result.conflicts)} "
-                 f"file(s) conflict."]
+        lines = [f"Nothing was merged and no file was changed. In conflict: "
+                 f"{counted(len(result.conflicts), 'file')}."]
         lines += [f"- {display_name(row['path'])}: {row['reason']}"
                   for row in result.conflicts[:20]]
     elif result.outcome == "unchanged":

@@ -261,14 +261,14 @@ async def test_auto_managed_stuck_in_terminating_is_not_destroyed_but_is_loud(
     launch_id = harness.add("i-stuck", launched_seconds_ago=CEILING + 60,
                             max_lifetime=CEILING)
     harness.own_auto("i-stuck", launch_id, "terminating",
-                     detail="termination blocked: 2 file(s) could not be saved")
+                     detail="termination blocked: 2 files could not be saved")
 
     await harness.dispatcher._check_idle()
 
     assert harness.calls == []                       # NOT destroyed
     kinds = [k for k, *_ in notifier.sent]
     assert kinds == ["instance_ceiling"]
-    assert "2 file(s) could not be saved" in notifier.sent[0][2]
+    assert "2 files could not be saved" in notifier.sent[0][2]
     assert notifier.sent[0][3] == "i-stuck"
 
     # ...and it says it once, not every 15 seconds.

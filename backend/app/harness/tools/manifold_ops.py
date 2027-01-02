@@ -45,6 +45,7 @@ from typing import Any, Awaitable, Callable
 
 from app import job_results, needs_files, own_machine, spend
 from app.auth import bind_principal
+from app.counted import counted
 from app.data_safety import describe_size
 from app.db import utcnow
 from app.disk import disk_is_full
@@ -1011,7 +1012,7 @@ def _guard_message(exc: Exception) -> str:
         files = [str(f.get("path", f)) if isinstance(f, dict) else str(f)
                  for f in exc.files]
         shown = ", ".join(files[:20]) + (f", ... ({len(files)} files)" if len(files) > 20 else "")
-        return (f"termination blocked: {len(files)} file(s) on {exc.instance_id} could "
+        return (f"termination blocked: {counted(len(files), 'file')} on {exc.instance_id} could "
                 f"not be saved, so the instance was NOT terminated. Unsaved: {shown}. "
                 f"Save them (sync_outputs, or save_here without a filesystem) or ask the user.")
     return str(exc)

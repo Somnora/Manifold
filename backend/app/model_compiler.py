@@ -1845,7 +1845,7 @@ def _weights(model: dict, request: PlanRequest, engine: str
                 return None, "the GGUF file sizes are not listed", \
                     choice, warnings, False
             return size_gb, (
-                f"exact: size of {choice['quant']} GGUF file(s)"
+                f"exact: size of the GGUF files of {choice['quant']}"
                 + (f" and of the vision part ({vision['size_gb']:g} GB), which "
                    f"llama-server loads with it" if vision else "")), \
                 choice, warnings, False

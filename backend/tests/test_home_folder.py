@@ -101,7 +101,7 @@ def test_what_counts_on_the_scratch_disk_counts_here_too():
                                         (4_100_000_000, "3.8 GB"), (2 ** 52, "4096.0 TB")])
 def test_a_size_is_readable(size, text):
     said = data_safety.describe_home({"count": 2, "size_bytes": size})
-    assert said == f"2 file(s), {text}, in the home folder"
+    assert said == f"2 files, {text}, in the home folder"
 
 
 # -- one instance ------------------------------------------------------------------
@@ -132,10 +132,10 @@ def test_a_request_is_asked_first_and_nothing_was_done(box, os_pings):
     assert body["blocked"] is True and body["instance_id"] == box.id
     assert body["home_files"]["count"] == 2
     assert [f["path"] for f in body["unpersisted_files"]] == list(RESULTS)
-    assert "2 file(s), 3.8 GB, in the home folder" in body["detail"]
+    assert "2 files, 3.8 GB, in the home folder" in body["detail"]
     assert "/workspace/ephemeral" in body["detail"] and "lose_home_files=true" in body["detail"]
     assert not box.rows("data_rescue") and not box.rows("sync_ephemeral")
-    assert "not terminated, 2 file(s)" in box.rows("terminate_home_files")[0]
+    assert "not terminated, 2 files" in box.rows("terminate_home_files")[0]
     assert os_pings == []
 
 
@@ -223,7 +223,7 @@ def test_scripts_alone_ask_nothing_and_are_said(box):
     assert home["count"] == 0
     assert home["others"] == {"count": 2, "size_bytes": 1024, "newest": list(SCRIPTS)}
     [row] = box.rows("terminate_home_lost")
-    assert row.endswith(": 2 other file(s) (logs, scripts and the like), 1.0 KB (the "
+    assert row.endswith(": 2 other files (logs, scripts and the like), 1.0 KB (the "
                         "newest: ~/train.py, ~/notes.md), in the home folder, went with it")
 
 
@@ -231,7 +231,7 @@ def test_the_question_names_them_too(box):
     box.home.update(SCRIPTS)
     answer = box.end()
     assert answer.status_code == 409 and box.status() == "active"
-    assert "2 file(s), 3.8 GB, and 2 other file(s)" in answer.json()["detail"]
+    assert "2 files, 3.8 GB, and 2 other files" in answer.json()["detail"]
     assert answer.json()["home_files"]["others"]["newest"] == list(SCRIPTS)
 
 

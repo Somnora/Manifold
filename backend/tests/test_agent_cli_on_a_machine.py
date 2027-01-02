@@ -81,4 +81,4 @@ def test_what_became_of_the_files_is_said_as_far_as_it_is_known():
     assert say("i", {"files_found": None, "check_error": "no answer"}).endswith("before that: no answer")
     assert say("i", {"files_found": 0, "unsaved": []}).endswith("There were no files to save on its scratch disk.")
     assert say("i", {"files_found": 3, "downloaded": ["a"], "local_dir": "/hub/i", "unsaved": ["b"]}) == (
-        "i has ended. The files of its scratch disk are in /hub/i. 1 file(s) were not saved.")
+        "i has ended. The files of its scratch disk are in /hub/i. 1 file was not saved.")

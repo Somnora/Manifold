@@ -171,7 +171,7 @@ def test_the_notice_points_at_surviving_claude_conversations(tmp_path,
     monkeypatch.setenv("HOME", str(home))
 
     notice = _replaced_shell_notice(local_cwd=str(cwd))
-    assert "2 conversation(s)" in notice
+    assert "2 conversations" in notice
     assert "claude --resume" in notice
 
 

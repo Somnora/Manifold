@@ -53,6 +53,7 @@ from dotenv import dotenv_values
 from . import address
 from .breadcrumb import BREADCRUMB_DIR, register_command
 from .config import DATA_ROOT
+from .counted import counted
 from .guides import guide
 from .liveness import (APP_GONE, NOT_MANIFOLD, WEDGE_SECONDS, WEDGED, classify,
                        count_live_launches, describe, last_log_timestamp,
@@ -506,7 +507,7 @@ def unlisted_local_rows(
         return ["  --    no model is being served: start a local model, or serve one on a GPU"]
     sample = ", ".join(local[:4]) + (" ..." if len(local) > 4 else "")
     return [
-        f"  --    {len(local)} local model(s) answering but not listed on "
+        f"  --    {counted(len(local), 'local model')} answering but not listed on "
         f"/v1/models: {sample}",
         "        usable by that exact name; to list them, turn on "
         "\"Show models on this computer to other programs\" (Settings, "
@@ -531,7 +532,7 @@ def check_gateway_and_harness(
             sample = ", ".join(ids[:4]) + (" ..." if len(ids) > 4 else "")
             rows.append(
                 f"  OK    gateway /v1 ready (/v1/chat/completions, /v1/messages, "
-                f"/v1/responses): {len(ids)} model(s) listed"
+                f"/v1/responses): {counted(len(ids), 'model')} listed"
                 + (f" ({sample})" if sample else "")
             )
             rows.extend(unlisted_local_rows(http, headers, listed=ids))
@@ -552,7 +553,7 @@ def check_gateway_and_harness(
             rows.append(
                 "  --    local engines: "
                 + (", ".join(avail) if avail else "none detected")
-                + f" ({active} managed runner(s) active)"
+                + f" ({counted(active, 'managed runner')} active)"
             )
     except (httpx.HTTPError, ValueError):
         pass
@@ -565,7 +566,7 @@ def check_gateway_and_harness(
             live = sum(1 for s in sessions
                        if isinstance(s, dict) and s.get("status") in ("running", "waiting_approval"))
             rows.append(
-                f"  OK    agent harness ready: {len(sessions)} session(s) "
+                f"  OK    agent harness ready: {counted(len(sessions), 'session')} "
                 f"({live} active)"
             )
     except (httpx.HTTPError, ValueError):

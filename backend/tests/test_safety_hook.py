@@ -121,7 +121,7 @@ def test_blocked_termination_notifies_once_until_the_files_change(
     mock_sidecar.unpersisted = mock_sidecar.unpersisted[:1]
     assert client.delete(f"/instances/{instance_id}").status_code == 409
     assert len(blocked_pings()) == 2
-    assert "1 file(s) could not be saved" in os_pings[-1][1]
+    assert "1 file could not be saved" in os_pings[-1][1]
 
     # ...and the new state then dedupes on its own terms.
     assert client.delete(f"/instances/{instance_id}").status_code == 409

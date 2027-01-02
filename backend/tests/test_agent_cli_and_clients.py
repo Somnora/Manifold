@@ -371,8 +371,8 @@ def test_doctor_reports_gateway_local_engines_and_harness(tmp_path, monkeypatch)
     assert "Google Cloud did not say what is running there (timed out)" in report
     assert "gateway /v1 ready" in report
     assert "Qwen/Qwen3-32B" in report
-    assert "local engines: mlx, llamacpp (1 managed runner(s) active)" in report
-    assert "agent harness ready: 2 session(s) (1 active)" in report
+    assert "local engines: mlx, llamacpp (1 managed runner active)" in report
+    assert "agent harness ready: 2 sessions (1 active)" in report
 
 
 # ==============================================================================

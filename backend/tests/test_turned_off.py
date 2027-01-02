@@ -201,7 +201,7 @@ async def test_it_is_not_deleted_with_files_that_nobody_can_see(rig):
         await rig.orch.terminate(rig.id)
     assert "nothing was deleted" in str(refused.value)
     assert rig.id in rig.google.instances and rig.box.turned_off
-    # A model reads the same sentence, not "0 file(s) could not be saved".
+    # A model reads the same sentence, not "0 files could not be saved".
     assert _guard_message(refused.value) == str(refused.value)
 
 

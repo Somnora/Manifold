@@ -259,8 +259,8 @@ def describe(state: str, *, since: datetime | None = None,
         # Never a dollar figure: live_launches() selects no rate column, and
         # inventing one would be the kind of confident-and-wrong number this
         # codebase keeps having to apologise for.
-        bits.append(f"By its last record {live_launches} instance(s) are "
-                    f"still running and still billing")
+        some = "1 instance is" if live_launches == 1 else f"{live_launches} instances are"
+        bits.append(f"By its last record {some} still running and still billing")
     return ". ".join(bits) + "."
 
 

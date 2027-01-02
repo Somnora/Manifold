@@ -77,6 +77,7 @@ from .connections import (
 from .db import (LIVE_LAUNCH_STATUSES, SQLITE_MAX_INTEGER, SQLITE_MIN_INTEGER,
                  Database, not_finite, unstorable_json, unstorable_number, utcnow)
 from .config import env_value_problem, update_env_file
+from .counted import counted
 from .diagnostics import ASKED_TO_WAIT
 from .disk import DISK_FULL, disk_is_full, replace_file
 from .lambda_api import (
@@ -281,8 +282,8 @@ def _replaced_shell_notice(local_cwd=None) -> str:
             transcripts = []
         if transcripts:
             lines.append(
-                f"[manifold] Claude Code recorded {len(transcripts)} "
-                f"conversation(s) in this directory and they survived: "
+                f"[manifold] Still there, from Claude Code in this directory: "
+                f"{counted(len(transcripts), 'conversation')}; "
                 f"run  claude --resume  to pick one up.")
     return "\r\n".join(lines) + "\r\n\r\n"
 
@@ -2536,8 +2537,8 @@ def create_app(
         # the next real-mode start.
         db.record_audit(
             current_principal(), "settings_shadeform_key",
-            f"Shadeform API key validated ({len(visible)} Manifold "
-            f"instance(s) visible) and saved to .env",
+            f"Shadeform API key validated ("
+            f"{counted(len(visible), 'Manifold instance')} visible) and saved to .env",
         )
         return {
             "valid": True,
@@ -4575,7 +4576,7 @@ def create_app(
 
         db.record_audit(
             current_principal(), "chat",
-            f"{instance_id}: {len(req.messages)} message(s) -> "
+            f"{instance_id}: {counted(len(req.messages), 'message')} -> "
             f"{task['model_id']}" + (" [tools]" if req.tools else ""),
         )
         dispatcher.touch_activity(instance_id)
@@ -6448,8 +6449,8 @@ def create_app(
                               for t in dependents)
             raise HTTPException(
                 409,
-                f"queued job(s) depend on this one: {names}. Their gate "
-                f"reads this task's row; remove or cancel them first")
+                f"other queued jobs wait for this one: {names}. Remove or "
+                f"cancel them first")
         if why := dispatcher.why_not_removed(task):
             raise HTTPException(409, f"job {task_id} cannot be removed yet: {why}")
         queue.delete(task_id)

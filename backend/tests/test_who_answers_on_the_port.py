@@ -111,7 +111,7 @@ def test_it_says_when_it_cannot_tell_what_is_running(tmp_path):
     assert "could not be read" in liveness.describe(liveness.APP_GONE, live_launches=None)
     assert "could not be read" not in liveness.describe(liveness.UP, live_launches=None)
     two = liveness.describe(liveness.NOT_MANIFOLD, live_launches=2)
-    assert "2 instance(s)" in two and "Lambda" not in two       # there are other clouds
+    assert "2 instances" in two and "Lambda" not in two       # there are other clouds
 
 
 @pytest.mark.parametrize("given, code", [(["--help"], 0), (["--handshke"], 2)])

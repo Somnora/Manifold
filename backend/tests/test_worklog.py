@@ -20,7 +20,7 @@ class _Prefs:
 def test_record_and_tail_roundtrip(tmp_path):
     wl = Worklog(tmp_path / "worklog.md")
     wl.record("job whisper-batch succeeded", ["task abc", "cost $0.26"])
-    wl.record("autopilot run done", ["run xyz, 4 step(s)"])
+    wl.record("autopilot run done", ["run xyz, 4 steps"])
 
     entries = wl.tail(10)
     assert len(entries) == 2

@@ -41,6 +41,7 @@ from asyncssh.constants import OPEN_REQUEST_SESSION_FAILED
 from .auth import current_principal
 from .autowake import create_unconfirmed
 from .config import Settings
+from .counted import counted
 from .connections import ConnectionState, ManagedConnection, link_is_gone
 from .db import LIVE_LAUNCH_STATUSES, NOT_FINITE, Database, not_finite, utcnow
 from .data_safety import describe_size
@@ -1744,7 +1745,8 @@ class Dispatcher:
             f"{h} ({(rows.get(h) or {}).get('note') or (rows.get(h) or {}).get('command', '')[:40]})"
             for h in handles[:3])
         more = f" and {len(handles) - 3} more" if len(handles) > 3 else ""
-        return (f"detached command(s) confirmed running here: {names}{more} - "
+        return (f"{counted(len(handles), 'detached command')} confirmed running here: "
+                f"{names}{more} - "
                 f"work started through Manifold protects its own box")
 
     async def _look_for_cpu_work(self, instance_id: str, sidecar) -> None:
@@ -1912,7 +1914,7 @@ class Dispatcher:
         if peak < threshold:
             return None
         return (f"GPU reached {peak}% utilization in the last "
-                f"{window_seconds:.0f}s ({seen['samples']} sample(s)), so "
+                f"{window_seconds:.0f}s ({counted(seen['samples'], 'sample')}), so "
                 f"work is running here that Manifold cannot see the traffic "
                 f"for")
 
@@ -1938,8 +1940,8 @@ class Dispatcher:
         if not seen["samples"]:
             return ("no GPU telemetry in that window, so no evidence of work "
                     "either way")
-        return (f"GPU peaked at {seen['peak']}% over {seen['samples']} "
-                f"sample(s), under the {self.settings.idle.busy_util_pct}% "
+        return (f"GPU peaked at {seen['peak']}% over "
+                f"{counted(seen['samples'], 'sample')}, under the {self.settings.idle.busy_util_pct}% "
                 f"bar for work")
 
     def _iso_seconds_ago(self, seconds: float) -> str:
@@ -5220,7 +5222,7 @@ class Dispatcher:
         cost = f", about {dollars}" if dollars else ""
         names = ", ".join(name for _, name, _ in machines)
         self.db.note("backend", "nobody_watched",
-                     f"{gone:.0f}s with {len(machines)} machine(s) running{cost}")
+                     f"{gone:.0f}s with {counted(len(machines), 'machine')} running{cost}")
         if self.notifier is not None:
             self.notifier.notify(
                 "ran_unwatched", f"Manifold saw nothing for {span}",
@@ -6287,7 +6289,7 @@ class Dispatcher:
                 "retrying in %.0fs", kind, instance_id, len(exc.files), delay)
             self.db.note(
                 "backend", f"{kind}_termination_blocked",
-                f"{instance_id}: {len(exc.files)} file(s) could not be "
+                f"{instance_id}: {counted(len(exc.files), 'file')} could not be "
                 f"saved; instance left running",
             )
         # Both outcomes settle this instance's idle clock: on success the box
@@ -6770,7 +6772,7 @@ class Dispatcher:
             # the manual flow and leave the box up for review; the loop keeps
             # retrying force=False, so the moment the user resolves the files
             # (or terminates manually) the job completes on its own.
-            msg = (f"termination blocked: {len(exc.files)} file(s) could not "
+            msg = (f"termination blocked: {counted(len(exc.files), 'file')} could not "
                    f"be saved; instance {iid} left running for review")
             if job.get("lifecycle_detail") != msg:
                 self.db.set_task_lifecycle(job["id"], "terminating",
@@ -6929,8 +6931,8 @@ class Dispatcher:
                     pass            # it does not run, and its disk is kept
                 except TerminationBlocked as exc:
                     raise LaunchRejected(
-                        409, f"{self.db.machine_name(iid)} has {len(exc.files)} "
-                        f"file(s) that are not saved: save them, or end the "
+                        409, f"{self.db.machine_name(iid)} has "
+                        f"{counted(len(exc.files), 'file')} not saved: save what is there, or end the "
                         f"machine yourself, before cancelling")
             self.db.set_task_lifecycle(task_id, "cancelled",
                                        detail=CANCELLED_BY_USER)
@@ -6975,7 +6977,7 @@ class Dispatcher:
             if deleted:
                 self.db.record_audit(
                     "backend", "telemetry_pruned",
-                    f"{deleted} sample(s) older than {retain:.0f}d removed")
+                    f"{counted(deleted, 'sample')} older than {retain:.0f}d removed")
         except Exception:   # noqa: BLE001 - retention must never break
             # sampling; try again next hour.
             logger.exception("telemetry prune failed")

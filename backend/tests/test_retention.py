@@ -54,7 +54,7 @@ async def test_the_sweep_prunes_hourly_and_audits_once(tmp_path, db):
     rows = [r for r in db.list_audit(limit=10)
             if r["action"] == "telemetry_pruned"]
     assert len(rows) == 1
-    assert "2 sample(s)" in rows[0]["detail"]
+    assert "2 samples" in rows[0]["detail"]
     # A second pass inside the hour does not prune (or audit) again.
     sample_at(db, "i-ancient2", 45)
     await harness.dispatcher._sample_telemetry_once()

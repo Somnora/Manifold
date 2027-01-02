@@ -62,6 +62,7 @@ from . import templates as templates_mod
 from .cloud_init import (BOOT_TIMES_PROBE, DEFAULT_LOGIN_USER, SETUP_STEP_PROBE,
                          build_user_data, describe_boot, describe_step)
 from .config import CLUSTER_MESH_MODES, Settings
+from .counted import counted
 from .data_safety import (
     FRESH_SECONDS,
     GIB,
@@ -2315,7 +2316,7 @@ class Orchestrator:
                                          pending)
             if added_count == 1:
                 detail = (
-                    f"Concurrency guard: {in_flight} instance(s) running or "
+                    f"Concurrency guard: {counted(in_flight, 'instance')} running or "
                     f"launching across all clouds ({where}), limit is "
                     f"{limit}. Terminate one first or raise the limit under "
                     f"Settings -> Spending guardrails."
@@ -2323,7 +2324,7 @@ class Orchestrator:
             else:
                 detail = (
                     f"Concurrency guard: launching {added_count} nodes with "
-                    f"{in_flight} instance(s) running or launching would "
+                    f"{counted(in_flight, 'instance')} running or launching would "
                     f"exceed the limit of {limit}. Terminate instances first "
                     f"or raise the limit under Settings -> Spending guardrails."
                 )
@@ -2521,13 +2522,13 @@ class Orchestrator:
             if failure is not None:
                 warnings.append(
                     f"{name} could not be listed ({failure}); counted the "
-                    f"{len(rows)} instance(s) Manifold launched there and "
+                    f"{counted(len(rows), 'instance')} that Manifold launched there and "
                     f"still tracks as running, which may under-count it: "
                     f"instances started outside Manifold are not seen")
             elif rows:
                 warnings.append(
                     f"{name} is not configured, so it cannot be listed; "
-                    f"counted the {len(rows)} instance(s) Manifold launched "
+                    f"counted the {counted(len(rows), 'instance')} that Manifold launched "
                     f"there and still tracks as running")
         return live, floor_rows, warnings
 
@@ -3379,7 +3380,7 @@ class Orchestrator:
         if done:
             self.db.record_audit(
                 actor, "terminate_cluster",
-                f"cluster {cluster_id}: all {len(nodes)} node(s) terminated")
+                f"cluster {cluster_id}: all {counted(len(nodes), 'node')} terminated")
         else:
             left = [f"n{r['node_rank']} {r['outcome']}" for r in reports
                     if r["outcome"] not in CLUSTER_NODE_GONE_OUTCOMES]
@@ -3995,7 +3996,7 @@ class Orchestrator:
             self.db.record_audit(
                 "backend", "cluster_mesh",
                 f"cluster {cluster_id}: WireGuard configured on "
-                f"{len(members)} node(s) (range {cidr}, UDP {port}); keys "
+                f"{counted(len(members), 'node')} (range {cidr}, UDP {port}); keys "
                 f"made by the backend and held in memory only")
         return reasons
 
@@ -4904,8 +4905,8 @@ class Orchestrator:
             if unsaved:
                 self.db.note(
                     "backend", "terminate_data_lost",
-                    f"{instance_id}: terminating with {len(unsaved)} unsaved "
-                    f"file(s) (data_safety.if_unsaveable=terminate)")
+                    f"{instance_id}: terminating with "
+                    f"{counted(len(unsaved), 'unsaved file')} (data_safety.if_unsaveable=terminate)")
 
         return await self._once(self._ends, instance_id, lambda: self._end(
             instance_id, report, home, caller=caller, reason=reason,
@@ -5222,7 +5223,7 @@ class Orchestrator:
                 logger.info("root could not look on %s either: %s", conn.host,
                             str(exc) or type(exc).__name__)
         return {**found, "unread": unread}, (
-            f"{len(unread)} place(s) could not be read: {', '.join(unread[:3])}"
+            f"{counted(len(unread), 'place')} could not be read: {', '.join(unread[:3])}"
             + (f" and {len(unread) - 3} more" if len(unread) > 3 else "")
             if unread else "")
 
@@ -8059,8 +8060,8 @@ class Orchestrator:
             if startup:
                 self.db.note(
                     "backend", "reconnect_on_startup",
-                    f"re-established connections to {adopted} "
-                    f"running instance(s)",
+                    f"re-established connections to "
+                    f"{counted(adopted, 'running instance')}",
                 )
             elif foreign:
                 # One of our own that the cloud calls active before its launch

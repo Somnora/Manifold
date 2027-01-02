@@ -288,7 +288,7 @@ def test_code_that_goes_with_an_idle_machine_rings(client, ending, os_pings):  #
     ending.says, ending.copy = others("repo/calc.py", "notes.md"), no_copy
     end_by_itself(client, ending)
     [body] = rang(os_pings)
-    assert "4 other file(s)" in body and "repo/calc.py, notes.md" in body
+    assert "4 other files" in body and "repo/calc.py, notes.md" in body
     assert "did not finish" in body
     assert "repo/calc.py" in ending.rows("data_rescue")[0]
 

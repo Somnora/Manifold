@@ -134,7 +134,7 @@ await check({
   const beside = CALC.replace("# three", "# three, changed by me");
   fs.writeFileSync(file("calc.py"), beside);
   await merge.click();
-  await result.getByText("Merged 1 file(s): M calc.py.").waitFor();
+  await result.getByText("Merged 1 file: M calc.py.").waitFor();
   ok(read("calc.py") === beside.replace(BUG, FIX), "both edits of one file are kept",
      read("calc.py"));
   await summer.getByText("Merged, nothing new since").waitFor();

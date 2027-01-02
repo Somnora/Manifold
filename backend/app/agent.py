@@ -34,6 +34,7 @@ from . import own_machine, serving
 from .auth import bind_principal, current_principal
 from .chat_templates import NO_ANSWER
 from .config import Settings
+from .counted import counted
 from .db import LIVE_LAUNCH_STATUSES, Database, utcnow
 from .dispatcher import ParameterError, coerce_parameters
 from .lambda_api import LambdaAPIError
@@ -460,7 +461,7 @@ class Autopilot:
             brain_instance_id=brain_ref, brain_model=brain_model)
         self.db.record_audit(
             current_principal(), "run_goes_on",
-            f"{run_id} after {run['steps_taken']} step(s), brain={brain_model} via "
+            f"{run_id} after {counted(run['steps_taken'], 'step')}, brain={brain_model} via "
             f"{brain_ref}. It had stopped: {(run['error'] or run['status'])[:150]}")
         # It may cancel the jobs that it queued before (Phase 325).
         self._own_jobs[run_id] = {
@@ -699,12 +700,12 @@ class Autopilot:
         )
         self.db.record_audit(
             "autopilot", f"run_{status}",
-            f"{run_id} after {steps} step(s)"
+            f"{run_id} after {counted(steps, 'step')}"
             + (f": {summary[:150]}" if summary else "")
             + (f": {error[:150]}" if error else ""),
         )
         on = still_on(self.db, self.db.get_agent_steps(run_id))
-        said = (summary or error or f"{steps} step(s)")[:200]
+        said = (summary or error or f"{counted(steps, 'step')}")[:200]
         self._notify(
             "run_finished",
             f"Autopilot run {status}" + machines_on(on),
@@ -726,7 +727,7 @@ class Autopilot:
             run = self.db.get_agent_run(run_id) or {}
             if steps is None:
                 steps = run.get("steps_taken") or 0
-            lines = [f"run {run_id}, {steps} step(s)"]
+            lines = [f"run {run_id}, {counted(steps, 'step')}"]
             if run.get("goal"):
                 lines.append(f"goal: {run['goal'][:300]}")
             if summary:

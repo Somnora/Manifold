@@ -354,7 +354,7 @@ def describe_swarm(swarm: dict) -> list[str]:
         if node.get("tokens_used") is not None:
             said.append(f"{node['tokens_used']} tokens")
         if node.get("unmerged_files"):
-            said.append(f"{node['unmerged_files']} file(s) not merged yet")
+            said.append(f"files not merged yet: {node['unmerged_files']}")
         # Before Phase 479 a later run that went well did not clear last_error.
         if node.get("last_error") and node.get("status") in ("failed", "paused"):
             said.append(str(node["last_error"]))
@@ -388,7 +388,7 @@ def describe_ended(machine: str, rescue: dict | None) -> str:
         said += f"The files of its scratch disk are in {' and '.join(places)}. "
     elif not lost:
         said += "There were no files to save on its scratch disk."
-    return (said + (f"{lost} file(s) were not saved." if lost else "")).strip()
+    return (said + (("1 file was" if lost == 1 else f"{lost} files were") + " not saved." if lost else "")).strip()
 
 
 def describe_allows(view: dict) -> list[str]:

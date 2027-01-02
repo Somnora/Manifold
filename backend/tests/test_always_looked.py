@@ -152,7 +152,7 @@ def test_folders_that_could_not_be_read_are_named(client, monkeypatch):
     machine = Machine(client, monkeypatch, answer("out/a.pt", unread=["b/", "c/", "d/", "e/"]))
     rescue = machine.end().json()["rescue"]
     assert rescue["files_found"] == 1 and rescue["unsaved"] == []
-    assert rescue["check_error"] == "4 place(s) could not be read: b/, c/, d/ and 1 more"
+    assert rescue["check_error"] == "4 places could not be read: b/, c/, d/ and 1 more"
     assert "could not look everywhere" in machine.rows("data_rescue")[0]
 
 

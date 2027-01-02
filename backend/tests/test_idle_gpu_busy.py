@@ -206,7 +206,7 @@ async def test_a_reap_records_the_gpu_evidence_that_condemned_it(harness):
     assert [i for i, _ in harness.terminated] == ["i-condemned"]
     detail = next(r["detail"] for r in harness.db.list_audit(limit=50)
                   if "idle" in r["action"] and "i-condemned" in r["detail"])
-    assert "3 sample(s)" in detail, "the evidence count is missing"
+    assert "3 samples" in detail, "the evidence count is missing"
     assert "0%" in detail, "the peak that condemned it is missing"
 
 

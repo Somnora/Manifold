@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote
 
+from .counted import counted
+
 # Where the relative paths are rooted on the instance. The same folder as in
 # sidecar/manifold_sidecar.py; both would have to change together.
 EPHEMERAL_ROOT = "/workspace/ephemeral"
@@ -339,23 +341,23 @@ def describe_size(size_bytes: int) -> str:
 
 
 def describe_home(home: dict) -> str:
-    """"3 file(s), 3.8 GB, in the home folder". Logs and scripts there are
+    """"3 files, 3.8 GB, in the home folder". Logs and scripts there are
     said as well: nobody is asked about them alone (Phase 151), but they are
     gone with the machine all the same."""
     others = home.get("others") or {}
     what = []
     if home["count"]:
-        what.append(f"{home['count']} file(s), {describe_size(home['size_bytes'])}")
+        what.append(f"{counted(home['count'], 'file')}, {describe_size(home['size_bytes'])}")
     if others.get("count"):
         what.append(describe_others(others))
     return f"{', and '.join(what)}, in the home folder"
 
 
 def describe_others(others: dict) -> str:
-    """"12 other file(s) (logs, scripts and the like), 3.1 KB (the newest:
+    """"12 other files (logs, scripts and the like), 3.1 KB (the newest:
     repo/calc.py, notes.md)"."""
     names = others.get("newest")
-    return (f"{others['count']} other file(s) (logs, scripts and the like), "
+    return (f"{counted(others['count'], 'other file')} (logs, scripts and the like), "
             f"{describe_size(others['size_bytes'])}"
             + (f" (the newest: {', '.join(names)})" if names else ""))
 
@@ -387,11 +389,11 @@ def not_read(path: str) -> dict:
 
 
 def describe_unsaved(files: list[dict]) -> str:
-    """'2 file(s) and 1 place(s) that cannot be read'"""
+    """'2 files and 1 place that cannot be read'"""
     closed = sum(1 for f in files if f.get("unread"))
     return " and ".join(
-        ([f"{len(files) - closed} file(s)"] if len(files) > closed or not closed else [])
-        + ([f"{closed} place(s) that cannot be read"] if closed else []))
+        ([counted(len(files) - closed, "file")] if len(files) > closed or not closed else [])
+        + ([counted(closed, "place") + " that cannot be read"] if closed else []))
 
 
 def in_scope(file: dict, scope: str) -> bool:
@@ -640,7 +642,7 @@ def summarize(report: dict) -> str:
                      f"{describe_size(copies['size_bytes'])} on {copies['filesystem']}")
     if saved:
         got = report.get("downloaded_bytes", 0)
-        parts.append(f"downloaded {saved} file(s), {got / GIB:.2f} GiB")
+        parts.append(f"downloaded {counted(saved, 'file')}, {got / GIB:.2f} GiB")
         renamed = [f["saved_as"] for f in report["downloaded"] if f.get("saved_as")]
         if renamed:
             parts.append(f"{len(renamed)} of them under another name, because this "
@@ -650,8 +652,8 @@ def summarize(report: dict) -> str:
         parts.append(f"{describe_unsaved(report['unsaved'])} could NOT be saved")
     late = report.get("too_late", [])
     if late:
-        parts.append(f"{len(late)} file(s) that were made or changed in the last "
-                     f"seconds are not in the copy as they were at the end: "
+        parts.append("files that were made or changed in the last seconds are not in "
+                     "the copy as they were at the end: "
                      + ", ".join(f["path"] for f in late[:5])
                      + (f" and {len(late) - 5} more" if len(late) > 5 else ""))
     others = report.get("other_files")
@@ -662,6 +664,6 @@ def summarize(report: dict) -> str:
     if cache:       # empty when the whole disk was copied
         # Said every time, so the record never reads as "nothing was
         # there": files were there, and they were left on purpose.
-        parts.append(f"{cache} model-cache file(s) left behind "
+        parts.append(f"{counted(cache, 'model-cache file')} left behind "
                      f"(re-downloadable, declared a cache by their template)")
     return "; ".join(parts) or "nothing to rescue"

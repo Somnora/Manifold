@@ -535,10 +535,10 @@ async def test_a_scratch_serving_box_is_terminated_despite_its_model_cache(
     # Said, not hidden: the weights were there and were left on purpose.
     assert report["cache_not_saved"] == [HF_WEIGHTS]
     assert report["files_found"] == 1
-    assert "model-cache file(s) left behind" in summarize(report)
+    assert "left behind" in summarize(report)
     audits = [r["detail"] for r in db.list_audit(limit=50)
               if r["action"] == "data_rescue"]
-    assert any("model-cache file(s) left behind" in d for d in audits)
+    assert any("left behind" in d for d in audits)
 
 
 async def test_a_real_output_on_a_scratch_serving_box_still_blocks(

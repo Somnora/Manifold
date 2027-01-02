@@ -317,7 +317,7 @@ async def test_a_good_copy_is_not_replaced_by_half_of_a_new_one(box, monkeypatch
         f"outputs/{name}": b"complete", "outputs/step_2.pt": b"two\n"}
     assert [f["path"] for f in rescue["too_late"]] == [f"outputs/{name}"]
     [told] = box.orch.db.list_notifications()
-    assert "1 file(s) that were made or changed in the last seconds" in told["body"]
+    assert "files that were made or changed in the last seconds" in told["body"]
     assert name in told["body"]
 
 
@@ -448,7 +448,7 @@ async def test_what_nobody_can_read_keeps_the_machine(box, private):
     [left] = refused.value.files
     if left.get("unread"):
         assert left["path"] == "train/" and left["size_bytes"] is None
-        assert "1 place(s) that cannot be read on" in str(refused.value)
+        assert "1 place that cannot be read on" in str(refused.value)
     else:
         assert left["path"] == private and left["size_bytes"] == 5
     assert (await box.orch.terminate(iid, force=True))["terminated"]
@@ -601,5 +601,5 @@ async def test_a_folder_of_the_home_folder_that_is_for_root_alone(box):
     assert [f["path"] for f in asked.value.files] == ["~/runs/model.pt"]
     box.sudo(False)
     await box.orch.terminate(iid, lose_home_files=False)
-    assert any("everywhere in the home folder: 1 place(s) could not be read: ~/runs/"
+    assert any("everywhere in the home folder: 1 place could not be read: ~/runs/"
                in row["detail"] for row in box.orch.db.list_audit())

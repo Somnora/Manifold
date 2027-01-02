@@ -102,7 +102,7 @@ def test_a_model_cache_that_stays_behind_is_said(client, box):
     assert own_folder(rescue["synced_to"])
     assert copies_to(rescue["synced_to"], box.copies[0], everything=False)
     assert [f["path"] for f in rescue["cache_not_saved"]] == ["cache/hf/model.safetensors"]
-    assert "1 model-cache file(s) left behind" in box.rows("data_rescue")[0]
+    assert "1 model-cache file left behind" in box.rows("data_rescue")[0]
 
 
 def test_an_empty_disk_is_not_copied(box):
@@ -117,7 +117,7 @@ def test_other_files_stop_nothing_and_are_counted(client, box):
     rescue = box.end().json()["rescue"]
     assert rescue["unsaved"] == [] and rescue["synced_to"] is None
     assert box.status() == "terminated"
-    assert ("3 other file(s) (logs, scripts and the like), 4.8 MB, left behind: "
+    assert ("3 other files (logs, scripts and the like), 4.8 MB, left behind: "
             f"{box.id} has no filesystem") in box.rows("data_rescue")[0]
 
 

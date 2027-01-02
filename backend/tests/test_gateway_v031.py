@@ -109,21 +109,21 @@ def test_the_doctor_names_local_models_the_gateway_does_not_list():
         {"ref": "cli:claude", "ready": True},
     ])
     report = "\n".join(rows)
-    assert "0 model(s) listed" in report
-    assert f"1 local model(s) answering but not listed on /v1/models: {QWEN}" in report
+    assert "0 models listed" in report
+    assert f"1 local model answering but not listed on /v1/models: {QWEN}" in report
     assert '"Show models on this computer to other programs"' in report
     assert "loading:1b" not in report and "cli:claude" not in report
 
 
 def test_the_doctor_does_not_repeat_a_local_model_that_is_listed():
     rows = doctor_rows(listed=[QWEN], brains=[{"ref": QWEN, "ready": True}])
-    assert len(rows) == 1 and f"1 model(s) listed ({QWEN})" in rows[0]
+    assert len(rows) == 1 and f"1 model listed ({QWEN})" in rows[0]
 
 
 def test_the_doctor_says_nothing_about_local_models_it_could_not_read():
     """/brains failing is "unknown", which is not "no model is being served"."""
     rows = doctor_rows(listed=[], brains=None)
-    assert len(rows) == 1 and "0 model(s) listed" in rows[0]
+    assert len(rows) == 1 and "0 models listed" in rows[0]
     assert "no model" not in "\n".join(rows)
 
 

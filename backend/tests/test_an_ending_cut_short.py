@@ -165,7 +165,7 @@ async def test_files_that_nobody_was_asked_about_keep_it(rig):
     assert rig.runs() and rig.db.endings() == []
     [(_, title, body)] = rig.told
     assert title.endswith(" still runs")
-    assert "3 file(s), 2.0 KB, in the home folder, would be deleted with it" in body
+    assert "3 files, 2.0 KB, in the home folder, would be deleted with it" in body
 
 
 # -- what is not written down ---------------------------------------------------------
