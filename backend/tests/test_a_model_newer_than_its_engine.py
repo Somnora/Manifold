@@ -24,6 +24,7 @@ CONFIG = {
 
 def plan(config: dict, engine: str = "auto") -> dict:
     facts = {"id": MUSE, "gated": False,
+             "siblings": [{"rfilename": "model.safetensors", "size": 20 * 10**9}],
              "safetensors": {"parameters": {"BF16": 29_776_626_688}, "total": 29_776_626_688}}
     return compile_serving_plan(
         parse_model_metadata(MUSE, facts, config),
@@ -55,6 +56,20 @@ def test_metas_own_four_bit_files_are_refused_before_a_machine_is_rented(engine,
     assert made["deployable"] is False
     assert f"Meta's own that {name} has no code for" in made["warnings"][0]
     assert not any("pictures" in w for w in made["warnings"])   # nobody gets that far
+
+
+def test_metas_nvfp4_files_are_refused_for_vllm_as_long_as_it_cannot_load_them():
+    """vLLM 0.36.0 makes the embedding and the picture part without their scales, and
+    ends with "There is no module or parameter named". SGLang 1.0.1 has them."""
+    packed = {"quant_method": "modelopt", "quant_algo": "MIXED_PRECISION", "quantized_layers": {
+        "model.language_model.embed_tokens": {"quant_algo": "W4A16_NVFP4"},
+        "lm_head": {"quant_algo": "W4A16_NVFP4"}}}
+    made = plan({**CONFIG, "quantization_config": packed})
+    assert made["deployable"] is False and "vLLM 0.36.0 has no place" in made["warnings"][0]
+    assert plan({**CONFIG, "quantization_config": packed}, "sglang")["deployable"]
+    # Files that leave the embedding as it was are not meant, nor is another model.
+    del packed["quantized_layers"]["model.language_model.embed_tokens"]
+    assert plan({**CONFIG, "quantization_config": packed})["deployable"]
 
 
 def test_the_shelf_has_the_files_that_are_read_right():

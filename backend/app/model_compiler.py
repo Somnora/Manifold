@@ -199,7 +199,9 @@ NOT_IN_ENGINE = {
 # What a newer model of a kind does in another way than the ones before it: the key in
 # its vision_config that says so, and for each engine the last release that passes over
 # the key. The server starts, and answers about another picture than the one it was
-# sent. scripts/check-model-families.py looks for the key every Monday (Phase 667).
+# sent. vLLM learned with the same change to load files of it whose embedding is
+# quantized: cannot_load refuses them as long as the key stands here.
+# scripts/check-model-families.py looks for the key every Monday (Phase 667).
 NOT_READ_YET = {
     "use_ij_pos_encoding": {"vllm": "0.36.0", "sglang": "1.0.1"},   # Muse Glimmer 1.5
 }
@@ -1690,6 +1692,12 @@ def cannot_load(model: dict, engine: str) -> str | None:
         return (f"{name} cannot be served here: its files are quantized with {method}, "
                 f"{QUANT_NOT_READ[engine][method]}. Take the model that it was made from, "
                 f"or a version of it in AWQ, GPTQ, FP8 or GGUF")
+    elif engine == "vllm" and (model.get("quantization_config") or {}).get("embedding") and (
+            unread := [key for key in model.get("vision_keys") or [] if key in NOT_READ_YET]):
+        return (f"{name} cannot be served here: vLLM {NOT_READ_YET[unread[0]][engine]} has no "
+                f"place for the numbers that unpack its vocabulary and its picture part, and "
+                f"ends at the start. Take a GGUF version of it, which llama.cpp runs, or the "
+                f"model that it was made from")
     elif form in ("diffusers", "no config"):
         why = (f"{_ENGINE_NAMES[engine]} starts from a config.json, and there is none"
                + (": it is a pipeline for the diffusers library" if form == "diffusers"

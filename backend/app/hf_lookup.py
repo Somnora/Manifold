@@ -718,7 +718,8 @@ def normalize_quantization(raw: Any) -> dict | None:
     compiler reasons about (fp8, awq, gptq, mxfp4, nvfp4, bnb-4bit,
     bnb-8bit). An unrecognised scheme keeps its own name: truthful beats
     tidy. "fp8_kv" is there when the files ask for a KV cache in FP8 and vLLM does
-    as they say: it reads that in NVIDIA's own files only (Phase 586)."""
+    as they say: it reads that in NVIDIA's own files only (Phase 586). "embedding"
+    when the list of quantized layers has the one that turns words into numbers."""
     if not isinstance(raw, dict):
         return None
     qm = str(raw.get("quant_method") or "").strip().lower()
@@ -757,8 +758,12 @@ def normalize_quantization(raw: Any) -> dict | None:
     if isinstance(kv, dict):
         kv = "fp8" if kv.get("num_bits") == 8 and kv.get("type") == "float" else None
     fp8_kv = qm.startswith("modelopt") and str(kv).lower() == "fp8"
+    layers = raw.get("quantized_layers")
+    embedding = isinstance(layers, dict) and any(
+        str(layer).endswith("embed_tokens") for layer in layers)
     return {"method": method, "quant_method": qm or None, "bits": bits,
-            **({"fp8_kv": True} if fp8_kv else {})}
+            **({"fp8_kv": True} if fp8_kv else {}),
+            **({"embedding": True} if embedding else {})}
 
 
 def _group_gguf(siblings: list[dict]) -> list[dict]:

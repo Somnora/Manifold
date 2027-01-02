@@ -28164,6 +28164,9 @@ A10 has room for two conversations of 131,072 tokens beside them.
   about another picture. The plan says so (`NOT_READ_YET`), and the weekly check looks for the key in each new release.
 - Meta's own INT4 files have a form of their own, `fractional_q4`, that neither engine knows. Both end at the start with
   "Unknown quantization method". The plan had said "not checked" and would have rented a machine; it refuses them now.
+- Meta's NVFP4 files have their embedding and their picture part quantized too. vLLM 0.36.0 makes both without the scales
+  that belong to them, and ends while it loads. They are refused for vLLM until the key above is read: the same change
+  brought both. SGLang 1.0.1 makes both with their scales, so there they are not refused, and only the pictures are warned of.
 
 **Alternatives:**
 - On vLLM's shelf, for text: a model that reads pictures, offered by a program that misreads them, is a trap.
