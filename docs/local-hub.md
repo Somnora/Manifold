@@ -46,6 +46,15 @@ A runner started with the name of a repository instead of a file downloads the
 model itself, without showing how far it is, and keeps it in `~/.cache`, not in
 Manifold's library.
 
+### A model that thinks before it answers
+
+Many small models think first, which on a laptop can take minutes for a simple question.
+**Answer at once, without thinking first**, in the window that starts a model, turns
+that off. The answers come much sooner and are worse where a question needs several steps.
+It works for models whose chat template has a switch for it, such as Qwen3.5, MiniCPM5
+and Gemma 4. Manifold looks, and says so when a model has none. A program that asks for a
+thought in its request still gets one. Agents say it with `no_thinking`.
+
 ### After Manifold was closed
 
 A model on this computer ends with Manifold, and nothing starts it again by itself: it

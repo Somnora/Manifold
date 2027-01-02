@@ -412,6 +412,11 @@ _NO_THOUGHTS = re.compile(
     re.DOTALL)
 
 
+# The switch in a chat template that decides whether the model thinks before it
+# answers. `llama-server --reasoning off` turns this one, and no other (Phase 669).
+THINKING_SWITCH = "enable_thinking"
+
+
 # How a model writes a tool call, by what stands in its chat template then: in
 # the example that it gives the model, or where it writes down earlier calls
 # (Phase 391). The first form whose signs are all there counts.
@@ -493,6 +498,7 @@ def empty_metadata(model_id: str, source: str, *,
         "template_shows_tools": None,  # the model gets to see a request's tools
         "template_call_form": None,    # and how it writes its calls
         "template_never_thinks": None,  # asks for answers without a thought, always
+        "thinking_switch": None,        # whether it can be told not to think
         "config_available": False,
         "derived": [],
         "notes": [],
@@ -894,6 +900,9 @@ def parse_model_metadata(model_id: str, api: dict, config: dict | None, *,
     meta["template_shows_tools"] = _template_shows_tools(template)
     meta["template_call_form"] = _template_call_form(template)
     meta["template_never_thinks"] = bool(_NO_THOUGHTS.match(template)) if template else None
+    gguf = api.get("gguf") if isinstance(api.get("gguf"), dict) else {}
+    used = template or gguf.get("chat_template")    # a repo of GGUF files has it there
+    meta["thinking_switch"] = THINKING_SWITCH in used if isinstance(used, str) and used else None
 
     # -- files: safetensors vs GGUF --
     siblings = [s for s in (api.get("siblings") or []) if isinstance(s, dict)]

@@ -221,7 +221,19 @@ def gguf_facts(path: Path) -> dict:
         return {}
 
 
-def facts_in(file: BinaryIO) -> dict:
+def chat_template(path: Path) -> str | None:
+    """The chat template in a GGUF file. It stands behind the lists of the tokenizer,
+    which take a moment to read, so only whoever needs it asks."""
+    try:
+        with path.open("rb") as file:
+            said = facts_in(file, tokenizer=True).get("tokenizer.chat_template")
+    except OSError:
+        logger.debug("%s not read", path, exc_info=True)
+        return None
+    return said if isinstance(said, str) and said else None
+
+
+def facts_in(file: BinaryIO, tokenizer: bool = False) -> dict:
     """The same for the beginning of a file that is elsewhere."""
     facts: dict = {}
 
@@ -244,7 +256,7 @@ def facts_in(file: BinaryIO) -> dict:
         number("Q")                                         # how many tensors
         for _ in range(min(number("Q"), 10_000)):
             key, kind = text(), number("I")
-            if key.startswith("tokenizer."):
+            if key.startswith("tokenizer.") and not tokenizer:
                 break                                       # lists of 100,000 words
             if kind == 9:
                 of = number("I")

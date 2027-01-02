@@ -58,7 +58,12 @@ function Its({
       </button>
       {starting && (
         <StartRunner
-          choice={{ engine, model, ctxSize: last?.context_length ?? undefined }}
+          choice={{
+            engine,
+            model,
+            ctxSize: last?.context_length ?? undefined,
+            noThinking: last?.no_thinking,
+          }}
           onClose={() => setStarting(false)}
           onStarted={() => {
             setStarting(false);

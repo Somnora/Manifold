@@ -10,6 +10,7 @@ export type RunnerChoice = {
   engine?: "mlx" | "llamacpp";
   model?: string;
   ctxSize?: number;
+  noThinking?: boolean;
 };
 
 const chip = (active: boolean) =>
@@ -32,6 +33,7 @@ export function StartRunner({
   const [engine, setEngine] = useState(choice.engine ?? "llamacpp");
   const [model, setModel] = useState(choice.model ?? "");
   const [ctxSize, setCtxSize] = useState(choice.ctxSize ?? 32768);
+  const [noThinking, setNoThinking] = useState(choice.noThinking ?? false);
   const { data: library } = usePolling(() => api.localModels(), ONCE);
   const { data: offer } = usePolling(() => api.localPresets(), ONCE);
   // Null where it cannot be told. Counted in 10^9 bytes, as the sizes of files are.
@@ -51,6 +53,7 @@ export function StartRunner({
         model: modelName(model),
         ctx_size: ctxSize,
         parallel: 1,
+        no_thinking: noThinking,
       });
       onStarted();
     } catch (ex) {
@@ -184,6 +187,23 @@ export function StartRunner({
             />
           </label>
         )}
+        <label className="flex items-start gap-2">
+          <input
+            type="checkbox"
+            checked={noThinking}
+            onChange={(e) => setNoThinking(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            <span className="font-medium text-zinc-700">
+              Answer at once, without thinking first
+            </span>
+            <span className="block text-zinc-500">
+              The answer comes much sooner, and is worse where a question needs
+              several steps.
+            </span>
+          </span>
+        </label>
         <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"

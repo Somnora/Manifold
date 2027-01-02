@@ -28224,3 +28224,32 @@ does was tried with its own two functions, outside a server; what Ollama and vLL
 
 **Not tried:** a training of these two on a GPU, where Axolotl uses other code for their linear attention; how good they
 are as students; how much memory the training takes (10 and 15 GB are estimates from their size); `load_in_4bit`; LM Studio.
+
+## 2027-01-01 - Phase 669: a model on this computer can answer without thinking first
+
+Found beside Phase 668: `llama-server` turns the switch for thinking on by itself for every model that has one. On a
+laptop with 8 or 16 GB a small model then thinks for minutes before a simple answer, also one whose maker leaves the
+switch off. Manifold had no way to say otherwise.
+
+**Decided:**
+- The window that starts a model has "Answer at once, without thinking first", and agents have `no_thinking`. It stays
+  off unless somebody asks for it: thinking makes the answers better, and for an agent's work that counts more.
+- `llama-server` gets `--reasoning off`, MLX's server `--chat-template-args` with the same switch.
+- Both pass over the wish without a word when the chat template has no switch. So Manifold reads the template before it
+  starts the program, from the header of the file or from HuggingFace, and refuses with the reason. When the template
+  cannot be read, the model is started: the list then says what it was told, not what it does.
+- The choice is kept with the model, for "Start again" and after Manifold was closed.
+- A program that is too old for the option ends with "invalid argument". The reason says to update it.
+
+**Alternatives:**
+- `--reasoning-budget 0`, which should end each thought at once, also for models without a switch: with 1.1.1 and our
+  trial model the thoughts came all the same, whatever the template.
+- Off by default on small computers: the same model would answer differently on two computers, and nobody would know why.
+- Saying it in each request from the gateway: other programs ask the server without the gateway.
+
+**Measured** with the real `llama-server` 1.1.1 on a model of 1 MB that had the template of MiniCPM5 2B, started by
+Manifold's own code: with the choice the prompt closes the thought and the text stands in `content`, without it all of
+it stood in `reasoning_content`. A request that asks for a thought itself still gets one. Reading a template from
+behind 500,000 words of a tokenizer took less than a second.
+
+**Not tried:** MLX's server (read in its source, which has the option since 0.26 at the latest); how much worse a model answers.

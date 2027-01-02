@@ -507,6 +507,7 @@ export default function ModelsHubPage() {
                       </span>
                       <span className="ml-2 font-mono text-[11px] text-zinc-500">
                         {r.base_url} · {state}
+                        {r.no_thinking && " · answers without thinking first"}
                       </span>
                     </div>
                     {r.status === "running" ? (
@@ -526,6 +527,7 @@ export default function ModelsHubPage() {
                               engine: r.engine,
                               model: r.model,
                               ctxSize: r.context_length ?? undefined,
+                              noThinking: r.no_thinking,
                             })
                           }
                           className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50"

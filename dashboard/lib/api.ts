@@ -2523,6 +2523,7 @@ export const api = {
     cache_type_k?: string;
     cache_type_v?: string;
     flash_attn?: boolean;
+    no_thinking?: boolean;
   }) =>
     request<{ runner: ManagedLocalRunner }>("/local-runners/start", {
       method: "POST",
@@ -3116,6 +3117,7 @@ export type ManagedLocalRunner = {
   base_url: string;
   brain_ref: string;
   context_length: number | null;
+  no_thinking: boolean; // told to answer without thinking first
   status: "running" | "stopped" | "failed";
   pid: number | null;
   exit_code: number | null;

@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import os
 import platform
@@ -50,7 +51,7 @@ from .brains import which_with_fallback
 from .config import for_programs
 from .data_safety import describe_size
 from .disk import keep_room
-from .hf_lookup import gguf_of_tag, least_download_gb, split_model_ref
+from .hf_lookup import THINKING_SWITCH, gguf_of_tag, least_download_gb, split_model_ref
 from .hub_links import not_a_name
 
 logger = logging.getLogger("manifold.local_runners")
@@ -150,6 +151,11 @@ MLX_SAMPLING = ("--temp", "0.8", "--top-p", "0.95", "--top-k", "40", "--min-p", 
 # for a long agent session. It drops the older ones above this. Since 0.31.
 MLX_CACHE_LIMIT = "--prompt-cache-bytes"
 
+# A model that thinks before it answers takes minutes for that on a laptop. Most
+# can be told not to, by a switch in their chat template (Phase 669).
+NO_THINKING = {"llamacpp": ["--reasoning", "off"],
+               "mlx": ["--chat-template-args", json.dumps({THINKING_SWITCH: False})]}
+
 # What the MLX server says when it can never answer again. It goes on running.
 _MLX_IS_DEAD = "generation thread died:"
 
@@ -161,6 +167,7 @@ def build_mlx_argv(
     port: int,
     max_tokens: int | None = None,
     memory_gb: float | None = None,
+    no_thinking: bool = False,
 ) -> list[str]:
     """Build strictly loopback-only argv for `mlx_lm.server`. A quarter of the
     computer's memory is for what it keeps of earlier requests."""
@@ -178,6 +185,8 @@ def build_mlx_argv(
     ]
     if memory_gb:
         argv += [MLX_CACHE_LIMIT, str(int(memory_gb / 4 * 1e9))]
+    if no_thinking:
+        argv += NO_THINKING["mlx"]
     if not (64 <= int(max_tokens) <= 262144):
         raise LocalRunnerError(422, "max_tokens must be between 64 and 262144")
     return [*argv, "--max-tokens", str(int(max_tokens))]
@@ -217,6 +226,7 @@ def build_llamacpp_argv(
     cache_type_k: str = "q8_0",
     cache_type_v: str = "q8_0",
     flash_attn: bool = True,
+    no_thinking: bool = False,
 ) -> tuple[list[str], str]:
     """Build strictly loopback-only argv for `llama-server`.
 
@@ -276,10 +286,17 @@ def build_llamacpp_argv(
     ]
     if flash_attn:
         argv.extend(["--flash-attn", "on"])
+    if no_thinking:
+        argv.extend(NO_THINKING["llamacpp"])
     if gives_embeddings(raw, library_dir):
         longest = str(min(int(ctx_size) // int(parallel), LONGEST_EMBEDDED))
         argv.extend(["--embeddings", "--batch-size", longest, "--ubatch-size", longest])
     return argv, served_name
+
+
+# What an older program says to one of NO_THINKING.
+_NOT_KNOWN_RE = re.compile(
+    r"(?:invalid argument|unrecognized arguments):.*(?:--reasoning|--chat-template-args)")
 
 
 def why_it_failed(lines: Iterable[str]) -> str | None:
@@ -294,6 +311,9 @@ def why_it_failed(lines: Iterable[str]) -> str | None:
                 why = ("The Mac's memory for the GPU was full. Take a smaller model, "
                        f"or send it fewer requests at once. ({why})")
             return why
+        if _NOT_KNOWN_RE.search(line):
+            return ("This version of the program cannot be told to answer without "
+                    f"thinking first. Update it, or start the model without that. ({line})")
     marked = [m.group(1) for line in said if (m := _LLAMA_ERROR_RE.match(line))]
     errors = [line for line in said if "error" in line.lower()]
     why = marked[0] if marked else (errors or said or [None])[-1]
@@ -401,6 +421,7 @@ class ManagedRunner:
     proc: Any = field(default=None, repr=False)
     logs: deque[str] = field(default_factory=lambda: deque(maxlen=LOG_TAIL_LINES), repr=False)
     dead: str | None = None         # the line that says it will never answer again
+    no_thinking: bool = False       # told to answer without thinking first
     _reader_task: asyncio.Task | None = field(default=None, repr=False)
 
     @property
@@ -428,6 +449,7 @@ class ManagedRunner:
             "base_url": self.base_url,
             "brain_ref": self.brain_ref,
             "context_length": self.context_length,
+            "no_thinking": self.no_thinking,
             "status": self.status,
             "pid": pid,
             "exit_code": self.exit_code,
@@ -472,7 +494,7 @@ class LocalRunnerManager:
             self._runners[row["id"]] = ManagedRunner(
                 **{name: row[name] for name in ("id", "engine", "model", "served_model",
                                                 "port", "context_length", "started_at")},
-                argv=[], status="stopped")
+                argv=[], status="stopped", no_thinking=bool(row["no_thinking"]))
         left = [row for row in rows if row["pid"]]
         if left:
             self._ending = asyncio.create_task(self._end_what_is_left(left))
@@ -510,7 +532,7 @@ class LocalRunnerManager:
         self._db.save_local_runner(
             {name: getattr(runner, name) for name in (
                 "id", "engine", "model", "served_model", "port", "context_length",
-                "started_at")}
+                "started_at", "no_thinking")}
             | {"pid": pid if ours else None, "process_began": said[1] if ours else None})
 
     def _forget(self, runner: ManagedRunner) -> None:
@@ -572,6 +594,27 @@ class LocalRunnerManager:
             return
         if why:
             raise LocalRunnerError(409, f"{model} was not downloaded: {why}.")
+
+    async def _refuse_without_a_switch(self, model: str) -> None:
+        """Both programs pass over the wish without a word when the chat template of
+        the model has no switch for it. Not when we cannot tell."""
+        if "/" not in model:
+            template = await asyncio.to_thread(
+                localmodels.chat_template, self._library_dir_fn() / model)
+            there = THINKING_SWITCH in template if template else None
+        elif self._look_up is None:
+            return
+        else:
+            try:
+                meta = await asyncio.wait_for(self._look_up(model), SIZE_SECONDS)
+            except asyncio.TimeoutError:
+                return
+            there = meta.get("thinking_switch")
+        if there is False:
+            raise LocalRunnerError(
+                422, f"{model} cannot be told to answer without thinking first: its "
+                "chat template has no switch for that. It was not started. Start it "
+                "without that choice: it then thinks as it always does, or not at all.")
 
     def detect(self) -> dict[str, dict]:
         """Truthful availability check of local workstation inference engines."""
@@ -644,6 +687,7 @@ class LocalRunnerManager:
         cache_type_k: str = "q8_0",
         cache_type_v: str = "q8_0",
         flash_attn: bool = True,
+        no_thinking: bool = False,
     ) -> dict:
         eng = (engine or "").strip().lower()
         if eng not in SUPPORTED_ENGINES:
@@ -684,6 +728,7 @@ class LocalRunnerManager:
             argv = build_mlx_argv(
                 cmd_prefix, model=model, port=chosen_port, max_tokens=max_tokens,
                 memory_gb=localmodels.memory_gb(),
+                no_thinking=no_thinking,
             )
             served_name = model.strip()
             ctx_len: int | None = None
@@ -705,6 +750,7 @@ class LocalRunnerManager:
                 cache_type_k=cache_type_k,
                 cache_type_v=cache_type_v,
                 flash_attn=flash_attn,
+                no_thinking=no_thinking,
             )
             # llama-server divides --ctx-size across --parallel slots, so the
             # truthful per-request context window is ctx_size // parallel.
@@ -714,6 +760,9 @@ class LocalRunnerManager:
             # And it takes no more than the model was made for (Phase 399).
             ctx_len = min(ctx_len, _said_by(
                 served_name, self._library_dir_fn(), "context_length") or ctx_len)
+
+        if no_thinking:
+            await self._refuse_without_a_switch(model.strip())
 
         # Defense-in-depth: guarantee loopback host flag is present in argv.
         if "--host" not in argv or argv[argv.index("--host") + 1] != "127.0.0.1":
@@ -736,6 +785,7 @@ class LocalRunnerManager:
             port=chosen_port,
             argv=argv,
             context_length=ctx_len,
+            no_thinking=no_thinking,
             started_at=_utcnow(),
             proc=proc,
         )

@@ -142,15 +142,20 @@ await form.getByLabel("Program that runs it").selectOption("llamacpp");
 await form.getByLabel(/^Model/).fill(FILE);
 const runner = { id: "lr_1", engine: "llamacpp", model: FILE, served_model: FILE,
   endpoint_name: "x", host: "127.0.0.1", port: 18100, base_url: "http://127.0.0.1:18100/v1",
-  brain_ref: "local:x/m", context_length: 32768, status: "running", pid: 1,
+  brain_ref: "local:x/m", context_length: 32768, no_thinking: true, status: "running", pid: 1,
   exit_code: null, reason: null, started_at: "", stopped_at: null, log_tail: [] };
 const brain = { ref: "local:x/m", kind: "local", label: FILE, model: FILE, detail: "", ready: false };
 runners = [runner];
 brains = [brain];
+const atOnce = form.getByLabel(/^Answer at once/);
+ok(!(await atOnce.isChecked()), "a model thinks first as long as nobody says otherwise");
+await atOnce.check();
 await form.getByRole("button", { name: "Start model" }).click();
 await form.waitFor({ state: "detached" });
 ok(sent.at(-1)[1] === "/local-runners/start" && sent.at(-1)[2].model === FILE,
    "the server is started with it");
+ok(sent.at(-1)[2].no_thinking === true && await says("answers without thinking first"),
+   "and told to answer at once, which the page says");
 ok(await says("/v1 · loading"), "a server that does not answer yet is loading, not running");
 brains = [{ ...brain, ready: true }];
 ok(await says("/v1 · ready"), "and ready when it does");
@@ -161,7 +166,8 @@ runners = [{ ...runner, status: "failed", exit_code: 1, reason: "the file is dam
 brains = [];
 ok(await says("the file is damaged"), "a start that failed says why");
 await page.getByRole("button", { name: "Start again" }).click();
-ok((await form.getByLabel(/^Model/).inputValue()) === FILE, "and can be tried again");
+ok((await form.getByLabel(/^Model/).inputValue()) === FILE && await atOnce.isChecked(),
+   "and can be tried again, with the same choices");
 await page.keyboard.press("Escape");
 await form.waitFor({ state: "detached" });
 await page.getByRole("button", { name: "Remove", exact: true }).click();

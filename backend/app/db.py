@@ -948,7 +948,8 @@ CREATE TABLE IF NOT EXISTS local_runners (
     context_length  INTEGER,
     started_at      TEXT NOT NULL,
     pid             INTEGER,
-    process_began   TEXT
+    process_began   TEXT,
+    no_thinking     INTEGER
 );
 
 -- Phase 123: append-only, immutable Agent Run Capsules. Inserted once when
@@ -1342,6 +1343,7 @@ class Database:
         # Phase 445: how full a volume was when a machine could last look.
         self._ensure_column("volumes", "used_bytes", "INTEGER")
         self._ensure_column("volumes", "used_at", "TEXT")
+        self._ensure_column("local_runners", "no_thinking", "INTEGER")
         self._migrate_clusters_phase118()
         self._summarize_unsummarized_capsule_results()
         self._lock = threading.Lock()
@@ -2199,9 +2201,9 @@ class Database:
         self._execute(
             """INSERT OR REPLACE INTO local_runners
                    (id, engine, model, served_model, port, context_length, started_at,
-                    pid, process_began)
+                    pid, process_began, no_thinking)
                VALUES (:id, :engine, :model, :served_model, :port, :context_length,
-                       :started_at, :pid, :process_began)""", row)
+                       :started_at, :pid, :process_began, :no_thinking)""", row)
 
     def list_local_runners(self) -> list[dict]:
         return [dict(r) for r in self._execute(

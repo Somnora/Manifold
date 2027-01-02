@@ -4460,11 +4460,13 @@ async def start_local_runner(
     cache_type_k: str = "q8_0",
     cache_type_v: str = "q8_0",
     flash_attn: bool = True,
+    no_thinking: bool = False,
     note: str = "",
 ) -> dict:
     """Start a managed local MLX or llama-server runner strictly on 127.0.0.1
     and expose it automatically through BrainRegistry and the /v1 Gateway.
-    A model has the same `brain_ref` after each start."""
+    A model has the same `brain_ref` after each start. `no_thinking`: it answers
+    without thinking first, which is faster."""
     body: dict = {
         "engine": engine,
         "model": model,
@@ -4474,6 +4476,7 @@ async def start_local_runner(
         "cache_type_k": cache_type_k,
         "cache_type_v": cache_type_v,
         "flash_attn": flash_attn,
+        "no_thinking": no_thinking,
     }
     if port is not None:
         body["port"] = port

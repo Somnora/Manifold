@@ -1083,6 +1083,7 @@ class LocalRunnerStartRequest(RequestModel):
     cache_type_k: str = Field(default="q8_0", max_length=16)
     cache_type_v: str = Field(default="q8_0", max_length=16)
     flash_attn: bool = True
+    no_thinking: bool = False
 
 
 class TierPolicyRequest(RequestModel):
@@ -6864,6 +6865,7 @@ def create_app(
                 cache_type_k=req.cache_type_k,
                 cache_type_v=req.cache_type_v,
                 flash_attn=req.flash_attn,
+                no_thinking=req.no_thinking,
             )
         except LocalRunnerError as exc:
             raise HTTPException(exc.status, exc.message)
