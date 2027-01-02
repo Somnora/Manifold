@@ -28180,3 +28180,47 @@ Ling 3.3 flash (it needs eight B200, where three others stand already).
 
 **Not measured:** neither the speed nor the quality on a real GPU. What fits is the planner's arithmetic; that llama.cpp
 reads its tool calls is what its source says (`common_chat_dialect_muse`).
+
+## 2027-01-01 - Phase 668: a student is asked the way it was trained
+
+Two of the six small models that a distillation starts from were of April 2025. Their successors, Qwen3.5 0.8B and 2B,
+had been left out since Phase 586 because they read pictures too: nobody had tried whether `lora-merge` joins what was
+trained with the right layers. Trying it showed something else, which concerned five of the six.
+
+The rows of a distillation hold answers and no thoughts. Axolotl then writes an empty thought in front of each answer, or
+none at all. But most of these models have a switch in their chat template, and whoever serves one decides about it.
+`llama-server` turns it on by itself, so a student on somebody's own computer was asked to think first, which it had
+never done in its training. With both MiniCPM5 and Granite 4.2 the whole answer then counts as a thought, and the reply
+is empty. vLLM and SGLang leave the switch to the template, where it is on for Qwen3, Granite 4.2 and Qwen3.5 4B. The
+guide said so for two of the students, as something to send with every request.
+
+**Decided:**
+- `axolotl-finetune` notes beside the adapter whether an answer in its rows holds a thought. When none does, `lora-merge`
+  puts a line in front of the chat template of the merged model that fixes the switch: no thought, whatever a server
+  wishes. It does so only when the training text stays the same and the question then ends as the training wrote it. The
+  template stays as it is when a row holds a thought, when nobody could look (a dataset from HuggingFace), when the
+  template has no such switch, and for a training of an earlier version, which left no note.
+- MiniCPM5 1B is trained without even the empty thought and is asked with it, as `llm-eval` always did. A line that
+  leaves the switch unset would match its training to the letter, but `llama-server` 1.1.1 then answers every request
+  with an error.
+- For such a model the plan names no parser for thoughts on vLLM and SGLang, and does not say that it thinks first.
+- Qwen3.5 0.8B and 2B take the place of Qwen3 0.6B and 1.7B. Qwen3 4B Instruct 2507 stays: Qwen3.5 4B thinks before each
+  answer, this one never does.
+- The plan gives SGLang no parser for the thoughts of Qwen3.5 0.8B and 2B. They answer directly unless they are asked to
+  think, and SGLang 1.0.1 does not recognise that in their template: it takes the whole answer for a thought.
+
+**Alternatives:**
+- Giving Axolotl another chat template for the training: the config belongs to the person, and the text of the training is
+  right already.
+- A setting in `lora-merge`: nobody would know that they need it.
+- Sending the switch along from Manifold's gateway: a student on somebody's own computer is asked by other programs too.
+
+**Measured** (on this Mac, without a GPU): Axolotl's main branch (0.22.1.dev0) trained a Qwen3.5 of a few MB with the real
+config and tokenizer through this job's own program. It trains the whole model, also on rows without pictures (Phase 588
+had expected the language part alone). `lora-merge`'s program joined the two: the same 76 names as in the base, 31
+changed, none of them in the picture part. The line was tried on the real tokenizers of all students and of Qwen3.5 4B, and with
+`llama-server` 1.1.1: an answer that stood in `reasoning_content` before, with an empty `content`, stands in `content`. What SGLang
+does was tried with its own two functions, outside a server; what Ollama and vLLM do was read in their source.
+
+**Not tried:** a training of these two on a GPU, where Axolotl uses other code for their linear attention; how good they
+are as students; how much memory the training takes (10 and 15 GB are estimates from their size); `load_in_4bit`; LM Studio.

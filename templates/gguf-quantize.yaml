@@ -147,8 +147,8 @@ env:
   # LIST of token strings; the transformers inside the llama.cpp image
   # expects a MAPPING and dies on `.keys()` before conversion starts
   # (AttributeError: 'list' object has no attribute 'keys'). Found at the
-  # 2026-08-14 real gate on a Qwen3 student - and three of the six shelf
-  # presets are Qwen3, so this is the common path, not an edge case.
+  # 2026-08-14 real gate on a Qwen3 student, so this is the common path,
+  # not an edge case.
   #
   # The model itself is NEVER modified. The script builds a directory of
   # symlinks to it and this fixer replaces only the one offending link

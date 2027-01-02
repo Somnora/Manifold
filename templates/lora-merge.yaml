@@ -55,7 +55,7 @@ env:
   HF_HOME: /root/.cache/huggingface
   TMPDIR: /tmp/merge
   MERGE_PY: |
-    import json, os, shutil, sys, time, warnings
+    import json, os, re, shutil, sys, time, warnings
     import torch
     import transformers
     from transformers import AutoTokenizer
@@ -117,6 +117,61 @@ env:
     print("manifold: merging adapter into base weights...", flush=True)
     model = model.merge_and_unload()
 
+    # Most models have a switch in their chat template: think first, or answer at
+    # once. A student whose rows hold no thought has only learned to answer at
+    # once, and most servers ask it with the switch on: llama-server turns it on
+    # by itself. So the switch is fixed in the template that goes with the merged
+    # model, when that asks for an answer as the training wrote it, and
+    # left as it is when it does not (Phase 668).
+    def no_thoughts_in_training():
+        for folder in (adapter, os.path.dirname(adapter.rstrip("/"))):
+            try:        # axolotl-finetune writes it, a checkpoint lies below it
+                with open(os.path.join(folder, "manifold-run.json")) as file:
+                    return json.load(file).get("thoughts") is False
+            except (OSError, ValueError, AttributeError):
+                pass
+        return False
+
+    def asks_as_trained(tokenizer):
+        template = tokenizer.chat_template
+        if not isinstance(template, str) or "enable_thinking" not in template:
+            return None
+        chat = [{"role": "user", "content": "A question."},
+                {"role": "assistant", "content": "An answer."}]
+        def text(template, messages, **wish):
+            return tokenizer.apply_chat_template(
+                messages, chat_template=template, tokenize=False, **wish)
+        def bare(text):     # MiniCPM5 1B is trained without the empty thought
+            return re.sub(r"<think>\s*</think>\s*", "", text)
+        fixed = ("{#- Manifold: trained on answers without a thought, and asked "
+                 "for them in the same way. -#}\n"
+                 "{%- set enable_thinking = false -%}\n" + template)
+        trained = text(template, chat)
+        fits = text(fixed, chat) == trained and all(
+            bare(trained).startswith(bare(text(
+                fixed, chat[:1], add_generation_prompt=True,
+                enable_thinking=wish)) + "An answer.")
+            for wish in (True, False))
+        return fixed if fits else None
+
+    # Prefer a tokenizer saved next to the adapter (the finetune may have added
+    # special tokens); fall back to the base model's tokenizer otherwise.
+    tok_src = adapter if os.path.isfile(
+        os.path.join(adapter, "tokenizer_config.json")) else base
+    tokenizer = AutoTokenizer.from_pretrained(tok_src, trust_remote_code=True)
+    fixed = None
+    if no_thoughts_in_training():
+        try:
+            fixed = asks_as_trained(tokenizer)
+        except Exception as exc:
+            print("manifold: the chat template was left as it is (" +
+                  type(exc).__name__ + ": " + str(exc)[:200] + ")", flush=True)
+    if fixed:
+        tokenizer.chat_template = fixed
+        print("manifold: no row of the training held a thought, so the chat template "
+              "of the merged model asks for none, whatever a server wishes",
+              flush=True)
+
     # Written beside it and renamed at the end. Written into the folder of an
     # earlier model, the two were mixed: whatever file the new one does not
     # have stayed, and vLLM reads every .safetensors it finds (Phase 281).
@@ -125,14 +180,12 @@ env:
     os.makedirs(part)
     model.save_pretrained(part, safe_serialization=True)
     if whole:       # what turns a picture into numbers
-        transformers.AutoProcessor.from_pretrained(
-            base, trust_remote_code=True).save_pretrained(part)
-    # Prefer a tokenizer saved next to the adapter (the finetune may have added
-    # special tokens); fall back to the base model's tokenizer otherwise.
-    tok_src = adapter if os.path.isfile(
-        os.path.join(adapter, "tokenizer_config.json")) else base
-    AutoTokenizer.from_pretrained(
-        tok_src, trust_remote_code=True).save_pretrained(part)
+        processor = transformers.AutoProcessor.from_pretrained(
+            base, trust_remote_code=True)
+        if fixed:
+            processor.chat_template = fixed
+        processor.save_pretrained(part)
+    tokenizer.save_pretrained(part)
     if os.path.exists(out):
         before = out + time.strftime("-before-%Y%m%d-%H%M%S")
         os.rename(out, before)

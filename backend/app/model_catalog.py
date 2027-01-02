@@ -461,19 +461,20 @@ def machines_for(machines: dict[str, dict], engine: str = "vllm") -> dict:
 # from the tier, not a fresh benchmark: treat them as "will it fit", not
 # as a spec.
 #
-# All of them are plain language models (Llama's, Qwen3's and Granite's build), which
-# axolotl trains and lora-merge joins as they are. Qwen3.5 is not here although it is
-# newer: it reads pictures too, and nobody has tried yet whether what was trained
-# lands in the right layers when lora-merge joins the two.
+# The two Qwen3.5 read pictures too. axolotl trains them as the whole model, also on
+# rows without any picture, and lora-merge joins them in that form: tried with
+# axolotl's own code on a Qwen3.5 of a few MB, and nothing of the picture part had
+# changed (Phase 668). Qwen3 4B stays although Qwen3.5 has a 4B: that one thinks
+# before each answer, this one never does, and it has no switch to get wrong.
 STUDENT_PRESETS = [
     # -- tiny: minutes to train, narrow tasks -------------------------------
     {
-        "label": "Qwen3 0.6B",
-        "model_id": "Qwen/Qwen3-0.6B",
-        "params_b": 0.6,
-        "vram_gib": 8,
+        "label": "Qwen3.5 0.8B",
+        "model_id": "Qwen/Qwen3.5-0.8B",
+        "params_b": 0.9,
+        "vram_gib": 10,
         "tier": "A10 24GB",
-        "released": "2025-04",
+        "released": "2026-02",
         "license": "Apache-2.0",
         "note": "The smallest student worth training. Good for one narrow "
                 "job (tagging, routing, extraction); do not expect "
@@ -491,12 +492,12 @@ STUDENT_PRESETS = [
                 "label.",
     },
     {
-        "label": "Qwen3 1.7B",
-        "model_id": "Qwen/Qwen3-1.7B",
-        "params_b": 1.7,
-        "vram_gib": 12,
+        "label": "Qwen3.5 2B",
+        "model_id": "Qwen/Qwen3.5-2B",
+        "params_b": 2.3,
+        "vram_gib": 15,
         "tier": "A10 24GB",
-        "released": "2025-04",
+        "released": "2026-02",
         "license": "Apache-2.0",
         "note": "Start here if the teacher is also a Qwen model: the tokenizer "
                 "and style already match.",

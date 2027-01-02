@@ -439,6 +439,16 @@ RECIPES: tuple[AgentRecipe, ...] = (
         vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
         vllm_reasoning_parser="qwen3", sglang_reasoning_parser="qwen3",
         reasoning="always", prefer_expert_parallel=True),
+    # The two smallest answer directly unless they are asked to think. vLLM sees in
+    # the prompt that there is no thought to come. SGLang 1.0.1 goes by the chat
+    # template, does not know the form of this one, and called the whole answer a
+    # thought: the reply was empty (Phase 668).
+    AgentRecipe(
+        "qwen3.5", model_types=("qwen3_5", "qwen3_5_text"),
+        name_aliases=("qwen3.5-0.8b", "qwen3.5-2b"),
+        require_markers=("qwen3.5-0.8b", "qwen3.5-2b"),
+        vllm_tool_parser="qwen3_coder", sglang_tool_parser="qwen3_coder",
+        vllm_reasoning_parser="qwen3", reasoning="always"),
     AgentRecipe(
         "qwen3.5", model_types=("qwen3_5", "qwen3_5_moe", "qwen3_5_text",
                                 "qwen3_5_moe_text"),
@@ -886,16 +896,18 @@ def _reasoning_on(recipe: AgentRecipe, model_id: str,
 
 
 def resolve_parsers(recipe: AgentRecipe, engine: str, model_id: str,
-                    model_type: str | None) -> tuple[str, str]:
+                    model_type: str | None, never_thinks: bool | None = False
+                    ) -> tuple[str, str]:
     """(tool_call_parser, reasoning_parser) for this engine; "" = none.
     llama.cpp needs no parser flags: --jinja applies the model's own chat
-    template, tool format included."""
+    template, tool format included. A student whose template asks for no thought
+    has none to take apart, and SGLang would look for one (Phase 668)."""
     if engine == "llamacpp":
         return "", ""
     tool = (recipe.vllm_tool_parser if engine == "vllm"
             else recipe.sglang_tool_parser)
     reasoning = ""
-    if _reasoning_on(recipe, model_id, model_type):
+    if _reasoning_on(recipe, model_id, model_type) and not never_thinks:
         reasoning = (recipe.vllm_reasoning_parser if engine == "vllm"
                      else recipe.sglang_reasoning_parser)
     return tool, reasoning
@@ -938,7 +950,8 @@ def parsers_of(model: dict) -> dict | None:
     recipe, known = match_recipe(name, kind)
     found = {}
     for engine in ("vllm", "sglang"):
-        tool, reasoning = (resolve_parsers(recipe, engine, name, kind)
+        tool, reasoning = (resolve_parsers(recipe, engine, name, kind,
+                                           model.get("template_never_thinks"))
                            if known == "known" else ("", ""))
         from_template, decides = parser_of_template(model, recipe, engine)
         tool = from_template if decides else tool
@@ -2501,8 +2514,9 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             if model["gives"] == "embeddings" else
             "this model gives scores and no text: its server answers at /score or "
             "/classify on the machine itself, and Manifold's gateway passes on neither")
+    never_thinks = model.get("template_never_thinks")
     tool, reasoning = resolve_parsers(recipe, engine, request.model_id,
-                                      model.get("model_type"))
+                                      model.get("model_type"), never_thinks)
     from_template, decides = ((None, False) if vectors else
                               parser_of_template(model, recipe, engine))
     if from_template:
@@ -2522,7 +2536,8 @@ def compile_serving_plan(model: dict, request: PlanRequest,
             "read from its chat template, and is tried once the server runs")
     elif parser_confidence == "fallback":
         warnings.append(FALLBACK_RECIPE.note)
-    elif recipe.note and recipe is not FALLBACK_RECIPE:     # llama.cpp goes by the template
+    elif recipe.note and recipe is not FALLBACK_RECIPE and not (  # llama.cpp: the template
+            never_thinks and "thinks before it answers" in recipe.note):
         warnings.append(recipe.note)
     shown = None if vectors else sees_tools(model, recipe, engine)
     if shown is False and request.workload != "chat":

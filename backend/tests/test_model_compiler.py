@@ -451,6 +451,9 @@ def test_parsers_per_family(model_id, vllm, sglang):
     ("Qwen/Qwen3-Coder-Next", "qwen3_next", ("qwen3_coder", ""), ("qwen3_coder", "")),
     ("Qwen/Qwen3-VL-8B-Thinking", "qwen3_vl", ("hermes", "qwen3"), ("qwen", "qwen3")),
     ("Qwen/Qwen3.5-27B", "qwen3_5", ("qwen3_coder", "qwen3"), ("qwen3_coder", "qwen3")),
+    # These two answer directly, and SGLang does not see that in their template.
+    ("Qwen/Qwen3.5-0.8B", "qwen3_5", ("qwen3_coder", "qwen3"), ("qwen3_coder", "")),
+    ("someone/Qwen3.5-2B-FP8", "qwen3_5", ("qwen3_coder", "qwen3"), ("qwen3_coder", "")),
     ("Qwen/Qwen3.6-35B-A3B", "qwen3_5_moe", ("qwen3_coder", "qwen3"),
      ("qwen3_coder", "qwen3")),
     ("Qwen/Qwen4-35B-A3B", "qwen4_moe", ("qwen4", "qwen4"), ("qwen4", "qwen4")),
@@ -595,7 +598,8 @@ def test_a_model_that_borrows_the_type_of_another_keeps_its_own_calls(
 def test_a_model_that_answers_directly_does_not_lose_its_answer(
         model_id, model_type, vllm):
     """vLLM's qwen3 parser takes a text without a closing tag for a thought, so
-    the answer would be empty. SGLang's waits for the opening tag."""
+    the answer would be empty. SGLang looks in the chat template whether a model
+    thinks unasked, and its own page for MiniCPM5-2B names the parser."""
     recipe, _ = match_recipe(model_id, model_type)
     assert resolve_parsers(recipe, "vllm", model_id, model_type)[1] == vllm
     assert resolve_parsers(recipe, "sglang", model_id, model_type)[1] == "qwen3"

@@ -338,8 +338,7 @@ reads there how large your model is and picks a machine that fits. Without them
 you choose the machine yourself.
 
 Ask it the way it was trained: one user message with the instruction from step
-3, word for word, an empty line, and then the record as JSON. (Qwen3 0.6B and 1.7B
-also want their thinking switched off, see step 9.)
+3, word for word, an empty line, and then the record as JSON.
 
 ## 8. The scorecard
 
@@ -456,13 +455,17 @@ backend asks `127.0.0.1:11434` what Ollama has. The model you distilled can now
 drive Autopilot, answer in the chat, or write the config for the next
 distillation, running on your own hardware for nothing.
 
-**If your student is a reasoning model, switch its thinking off.** Two of the six
-shelf presets, Qwen3 0.6B and Qwen3 1.7B, write a `<think>` block before they
-answer. They are trained without one, as `llm-eval` asks them. A server lets them
-think unless you say otherwise: send `"chat_template_kwargs": {"enable_thinking":
-false}` with each request (`"think": false` in Ollama). With thinking on, a small
-token budget stops the model in the middle of a thought and the answer is EMPTY,
-which reads as "the distillation failed" when the model is fine.
+**Your student does not think before it answers.** Most of the models on the shelf
+can: a switch in their chat template lets them write a `<think>` block first, and
+many servers turn it on by themselves. Your rows hold answers and no thoughts, so the
+student has only learned to answer at once. Asked with the switch on, it writes
+something it was never trained for, and with a small token limit it stops in the
+middle of a thought and the answer is EMPTY. `lora-merge` therefore fixes the switch
+in the chat template of the merged model, and says so in its log. It leaves the template
+alone when your rows do hold thoughts, when it cannot tell (a dataset from
+HuggingFace), and when an older Manifold ran the training. Then, and when you serve
+the adapter without merging it, send `"chat_template_kwargs": {"enable_thinking": false}`
+with each request (`"think": false` in Ollama).
 
 No Ollama? The file is still yours. Manifold tells you where it is and the
 exact `ollama create` command; LM Studio can also open the .gguf directly

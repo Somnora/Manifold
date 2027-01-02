@@ -104,6 +104,24 @@ env:
                 found.append(len(tokenizer(text, add_special_tokens=False)["input_ids"]))
         return found
 
+    def thoughts(config):
+        # Whether an answer in the rows holds a thought, None when we cannot tell.
+        # lora-merge reads it in the note beside the adapter (Phase 668).
+        rows = [str(d.get("path")) if isinstance(d, dict) else ""
+                for d in config.get("datasets") or []]
+        if not rows or config.get("pretraining_dataset") or not all(
+                path.startswith(("/data/synthesized/", "/data/datasets/"))
+                and os.path.isfile(path) for path in rows):
+            return None
+        for path in rows:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.replace("\\/", "/")
+                    if any(sign in line for sign in (
+                            "</think>", '"reasoning_content"', '"thinking"')):
+                        return True
+        return False
+
     def refuse_long_rows(config):
         # axolotl leaves out every row that is longer than sequence_len and
         # says so in one line among thousands. A training on the few short rows
@@ -151,8 +169,9 @@ env:
     def same_run():
         try:
             with open(note) as f:
-                return json.load(f) == run
-        except (OSError, ValueError):
+                before = json.load(f)
+            return {name: before[name] for name in run} == run
+        except (OSError, ValueError, TypeError, KeyError):
             return False
 
     with open(config_file) as f:
@@ -195,7 +214,7 @@ env:
                   f"(delete it when you no longer need it)", flush=True)
     os.makedirs(out, exist_ok=True)
     with open(note, "w") as f:
-        json.dump(run, f, indent=1)
+        json.dump({**run, "thoughts": thoughts(config)}, f, indent=1)
     os.execvp(command[0], command)
 
 gpu:

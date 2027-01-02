@@ -1362,8 +1362,8 @@ def test_prompt_carries_the_fixed_paths_and_the_shelf():
 def test_prompt_pins_a_chosen_student():
     prompt = distill.build_prompt(
         spec="x" * 20, dataset=DATASET, students=STUDENT_PRESETS,
-        student_model="Qwen/Qwen3-1.7B")
-    assert "use exactly base_model: Qwen/Qwen3-1.7B" in prompt
+        student_model="Qwen/Qwen3.5-2B")
+    assert "use exactly base_model: Qwen/Qwen3.5-2B" in prompt
 
 
 def test_code_fences_are_stripped_because_models_emit_them():
@@ -1477,7 +1477,7 @@ def test_yaml_aliases_are_refused():
     alone cannot prevent it."""
     bomb = ("a: &x [1, 1, 1, 1]\n"
             "b: &y [*x, *x, *x, *x]\n"
-            "base_model: Qwen/Qwen3-0.6B\n")
+            "base_model: Qwen/Qwen3.5-0.8B\n")
     rejects(bomb, "alias")
 
 
@@ -1566,7 +1566,7 @@ def test_generate_config_happy_path(client, brain):
     assert "distill_config" in actions
 
 
-@pytest.mark.parametrize("student", ["", "Qwen/Qwen3-1.7B"])
+@pytest.mark.parametrize("student", ["", "Qwen/Qwen3.5-2B"])
 def test_the_demo_drafts_a_config_too(client, mock_model, student):
     """In mock mode the button ended in "the brain did not return YAML". The
     example goes through the same checks as an answer of a real model."""
@@ -1579,7 +1579,7 @@ def test_the_demo_drafts_a_config_too(client, mock_model, student):
     assert "Mock mode" in config["yaml"].splitlines()[0]
     assert config["dataset_path"] == "/data/synthesized/kept-tags.jsonl"
     assert config["output_dir"] == "/data/output/kept-tags-lora"
-    assert config["base_model"] == (student or "Qwen/Qwen3-0.6B")
+    assert config["base_model"] == (student or "Qwen/Qwen3.5-0.8B")
 
 
 def test_generate_config_writes_nothing_and_trains_nothing(client, brain):
@@ -1616,7 +1616,7 @@ def test_a_dangerous_config_is_a_502_naming_the_key(client, brain):
 
 
 def test_missing_required_keys_is_a_502_naming_them(client, brain):
-    brain.replies.append("base_model: Qwen/Qwen3-0.6B\nadapter: lora\n")
+    brain.replies.append("base_model: Qwen/Qwen3.5-0.8B\nadapter: lora\n")
     resp = client.post("/distill/config", json=REQUEST)
     assert resp.status_code == 502
     detail = resp.json()["detail"]

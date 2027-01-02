@@ -335,6 +335,21 @@ def test_a_gguf_file_of_ones_own_is_judged_as_llama_cpp_loads_it(tmp_path):
         assert (said["est_weights_gb"], said["verdict"]) == (size / 1e9, verdict)
 
 
+async def test_a_student_that_never_thinks_gets_no_parser_for_thoughts():
+    """SGLang looked for one in every answer, and the reply was empty (Phase 668)."""
+    from app.model_compiler import PlanRequest, compile_serving_plan, parsers_of
+    fixed = ("{#- Manifold: trained on answers without a thought, and asked for them in "
+             "the same way. -#}\n{%- set enable_thinking = false -%}\n" + TEMPLATE)
+    for template, parser in ((TEMPLATE, "qwen3"), (fixed, None)):
+        meta = await own_models.look(merged(chat_template__jinja=template), MINE)
+        said = parsers_of(meta)
+        for engine in ("vllm", "sglang"):
+            assert said[engine].get("reasoning_parser") == parser, engine
+            plan = compile_serving_plan(
+                meta, PlanRequest(model_id=MINE, engine_preference=engine), [], require_fit=False)
+            assert any("thinks before it answers" in w for w in plan["warnings"]) == bool(parser)
+
+
 @pytest.mark.parametrize("kind, template, tools", [
     ("llama", "", {"vllm": "llama3_json", "sglang": "llama3"}),
     # A fine-tune that writes its calls as Hermes does.

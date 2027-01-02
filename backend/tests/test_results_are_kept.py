@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.dispatcher import coerce_parameters, render_docker_command
+from app.hf_lookup import parse_model_metadata
 from app.templates import load_templates
 from tests.test_distill_v2 import _eval, held
 
@@ -68,8 +69,29 @@ class AutoProcessor:
         open(os.path.join(out, "processor_config.json"), "w").write("{}")
 class AutoTokenizer:
     from_pretrained = staticmethod(lambda *a, **k: AutoTokenizer())
+    chat_template = os.environ.get("CHAT")
+    def apply_chat_template(self, messages, chat_template, tokenize,
+                            add_generation_prompt=False, enable_thinking=None):
+        if "BROKEN" in chat_template:
+            raise ValueError("roles must alternate")
+        if "set enable_thinking = false -%}" in chat_template:
+            enable_thinking = False
+        empty = writes = "<think></think>"
+        if "three states" in chat_template:             # MiniCPM5 1B
+            asks = {True: "<think>", False: empty, None: ""}[enable_thinking]
+            writes = ""
+        elif "thinks when asked" in chat_template:      # Qwen3.5 0.8B
+            asks = "<think>" if enable_thinking else empty
+        else:                                           # Qwen3
+            asks = empty if enable_thinking is False else ""
+        if "never the same" in chat_template:
+            writes = "<answer>"
+        return ("<user>" + messages[0]["content"] + "<model>" +
+                (writes + messages[1]["content"] if len(messages) == 2 else asks))
     def save_pretrained(self, out):
         open(os.path.join(out, "tokenizer.json"), "w").write("{}")
+        if self.chat_template:
+            open(os.path.join(out, "chat_template.jinja"), "w").write(self.chat_template)
 """
 # It takes an adapter whose layers are not in the model, and says so in a warning.
 PEFT = """
@@ -156,6 +178,46 @@ def test_an_adapter_is_merged_into_the_form_that_it_was_trained_in(merge, tmp_pa
     assert result.returncode == 0, result.stderr
     assert "merged into the whole" in result.stdout
     assert (models / "merged" / "processor_config.json").exists()
+
+
+def asked(models):
+    return (models / "merged" / "chat_template.jinja").read_text(encoding="utf-8")
+
+
+SWITCH = "{% if enable_thinking is false %}"
+NO_THOUGHT = {"thoughts": False}
+
+
+@pytest.mark.parametrize("chat", [SWITCH, SWITCH + "thinks when asked", SWITCH + "three states"])
+def test_a_student_that_never_saw_a_thought_is_not_asked_for_one(merge, tmp_path, chat):
+    """It was trained on answers alone. llama-server and most others then asked it with
+    thinking on, which it has never seen since (Phase 668)."""
+    lora = tmp_path / "data" / "output" / "lora-out"
+    (lora / "manifold-run.json").write_text(json.dumps(NO_THOUGHT))
+    result, models = merge("new", "model.safetensors", CHAT=chat)
+    assert result.returncode == 0, result.stderr
+    first, second, rest = asked(models).split("\n", 2)
+    assert first.startswith("{#- Manifold: trained on answers without a thought")
+    assert second == "{%- set enable_thinking = false -%}" and rest == chat
+    assert "asks for none" in result.stdout
+    meta = parse_model_metadata("/data/models/merged", {
+        "config": {"chat_template_jinja": asked(models)}}, {"model_type": "qwen3"})
+    assert meta["template_never_thinks"] is True
+
+
+@pytest.mark.parametrize("chat, note", [
+    (SWITCH, {"thoughts": True}), (SWITCH, {"thoughts": None}), (SWITCH, {}), (SWITCH, None),
+    ("no switch", NO_THOUGHT), (SWITCH + "never the same", NO_THOUGHT),
+    (SWITCH + "BROKEN", NO_THOUGHT)])
+def test_any_other_chat_template_stays_as_it_is(merge, tmp_path, chat, note):
+    """One that learned to think, one of which we do not know it, one without a switch,
+    and one that would not ask as it was trained with the switch fixed either."""
+    if note is not None:
+        (tmp_path / "data" / "output" / "lora-out" / "manifold-run.json").write_text(json.dumps(note))
+    result, models = merge("new", "model.safetensors", CHAT=chat)
+    assert result.returncode == 0, result.stderr
+    assert asked(models) == chat
+    assert ("roles must alternate" in result.stdout) == ("BROKEN" in chat)
 
 
 def test_a_merge_that_breaks_off_leaves_the_model_that_was_there(merge):
@@ -298,6 +360,33 @@ def test_another_training_does_not_go_on_from_it(broken_off, what):
     assert there[0] == "lora-out" and there[1].startswith("lora-out-before-")
     assert there[1] in result.stdout and len(there) == 2
     assert not list((broken_off.data / "output" / "lora-out").glob("checkpoint-*"))
+
+
+@pytest.mark.parametrize("row, config, thoughts", [
+    ("", "", False),
+    ('{"messages": [{"role": "assistant", "content": "<think>hm</think>yes"}]}', "", True),
+    ('{"messages": [{"role": "assistant", "content": "<think>hm<\\/think>yes"}]}', "", True),
+    ('{"messages": [{"role": "assistant", "content": "y", "reasoning_content": "hm"}]}', "", True),
+    ("", "  - path: someone/dataset\n    type: chat_template\n", None),      # nobody looked there
+    ("", "pretraining_dataset: someone/texts\n", None)])
+def test_a_training_notes_whether_its_rows_hold_thoughts(train, row, config, thoughts):
+    """lora-merge reads it there (Phase 668)."""
+    (train.data / "synthesized").mkdir()
+    (train.data / "synthesized" / "kept.jsonl").write_text(rows_of(9, 9) + row)
+    train(CONFIG.replace("output_dir:", config + "output_dir:"), finished=False)
+    note = json.loads((train.data / "output" / "lora-out" / "manifold-run.json").read_text())
+    assert note["thoughts"] is thoughts
+
+
+def test_a_training_that_an_earlier_version_began_goes_on(broken_off):
+    """Its note does not say whether there were thoughts."""
+    note = broken_off.data / "output" / "lora-out" / "manifold-run.json"
+    before = json.loads(note.read_text())
+    del before["thoughts"]
+    note.write_text(json.dumps(before))
+    result, there = broken_off(CONFIG, finished=False)
+    assert there == ["lora-out"] and "going on from" in result.stdout
+    assert json.loads(note.read_text())["thoughts"] is False
 
 
 def rows_of(*lengths):
