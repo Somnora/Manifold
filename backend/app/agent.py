@@ -44,7 +44,7 @@ from .gateway_router import (RouteError, ShortAnswer, route_error_from_upstream,
 from .model_catalog import models_to_start_with
 from .model_client import ModelClientError
 from .model_compiler import parser_advice
-from .patience import Patience
+from .patience import ON_ITS_WAY_SECONDS, Patience
 from .orchestrator import (LaunchRejected, Orchestrator, TerminationBlocked,
                            TerminationRefused)
 from .preferences import GATEABLE_ACTIONS
@@ -393,6 +393,7 @@ class Autopilot:
         self._template_saver = template_saver
         self._waiting_reason = waiting_reason     # Dispatcher.waiting_reason
         self._cancel_task = cancel_task           # Dispatcher.cancel_task
+        self.still_coming = None                  # BrainRegistry.still_coming
         self.tasks: dict[str, asyncio.Task] = {}
         self._closing = False           # Manifold ends, nobody cancelled anything
         self._own_jobs: dict[str, set[str]] = {}    # run id -> the jobs it queued
@@ -561,6 +562,7 @@ class Autopilot:
         steps = (itertools.count(first) if max_steps == 0
                  else range(first, max_steps + 1))
         try:
+            await self._wait_for_a_download(run_id)
             for seq in steps:
                 used_up = self._tokens_used_up(run_id)
                 if used_up:
@@ -747,6 +749,19 @@ class Autopilot:
             self.notifier.notify(kind, title, body, ref=ref)
 
     # -- talking to the brain ------------------------------------------------------------
+
+    async def _wait_for_a_download(self, run_id: str) -> None:
+        """Before the first step: the model may still be on its way to this computer.
+        That ends by itself, and its card says meanwhile how far it is."""
+        if self.still_coming is None:
+            return
+        waited, brain = False, self.db.get_agent_run(run_id)["brain_instance_id"]
+        while why := await self.still_coming([brain]):
+            waited = True
+            self.db.update_agent_run(run_id, error=f"the run waits for its model: {why}")
+            await self._sleep(ON_ITS_WAY_SECONDS)
+        if waited:
+            self.db.update_agent_run(run_id, error=None)
 
     async def _reply(self, run_id: str, patience: Patience, client_fn, model: str,
                      port: int, messages: list[dict]) -> ShortAnswer:

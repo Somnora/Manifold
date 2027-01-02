@@ -1064,19 +1064,6 @@ class Gateway:
         return [b.ref for b in await self._brains.local_brains()
                 if getattr(b, "ready", True)]
 
-    async def _loading_here(self, refs: Sequence[str]) -> str | None:
-        """What to say of the model among these that Manifold has started on this
-        computer, and that does not answer yet."""
-        asked = {name for ref in refs if model_in(ref) for name in (ref, named_now(ref))}
-        if self._brains is None or not asked:
-            return None
-        for brain in await self._brains.loading_brains():
-            if brain.ref in asked:
-                return (f"{brain.model} is still "
-                        f"{await self._brains.local_runners.how_far(brain.ref)}. "
-                        "It answers when it is loaded.")
-        return None
-
     async def _managed_local_refs(self) -> list[str]:
         """Ready refs for local runners explicitly started by Manifold, and for the
         servers that somebody added under Settings (Phase 567).
@@ -1359,7 +1346,8 @@ class Gateway:
                     local_refs=await self._local_refs() if local else (),
                     api_refs=self._api_refs(), embeddings=embeddings)
             except RouteError as exc:
-                if local and (message := await self._loading_here(local)):
+                if local and self._brains is not None and (
+                        message := await self._brains.still_coming(local)):
                     raise RouteError(503, message, "model_loading", "api_error",
                                      retry_after=5, on_its_way=True) from None
                 if exc.code != "no_model_served":

@@ -195,6 +195,24 @@ def test_autopilot_goes_on_when_its_model_can_be_reached_again(
     assert not run["error"]
 
 
+def test_autopilot_waits_as_long_as_its_model_is_downloaded(
+        tmp_path, mock_client, mock_storage, mock_sidecar, monkeypatch):
+    left = [f"m.gguf is still being downloaded, {n} GB of 200 GB so far" for n in range(200)]
+    asked = []
+
+    async def coming(self, refs):
+        asked.extend(refs)
+        return left.pop(0) if left else None
+    monkeypatch.setattr("app.brains.BrainRegistry.still_coming", coming)
+    seen = []
+    run = autopilot(tmp_path, mock_client, mock_storage, mock_sidecar,
+                    ScriptedBrain([DONE]), seen)
+    assert run["status"] == "succeeded" and run["steps_taken"] == 1 and not run["error"]
+    assert sum(s for s, _ in seen) == 200 * ON_ITS_WAY_SECONDS
+    assert "waits for its model" in seen[1][1][0] and "1 GB of 200 GB" in seen[1][1][0]
+    assert set(asked) == {run["brain_instance_id"]}
+
+
 def test_autopilot_ends_when_its_model_stays_away(
         tmp_path, mock_client, mock_storage, mock_sidecar):
     seen = []

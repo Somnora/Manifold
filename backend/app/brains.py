@@ -31,7 +31,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass
-from typing import AsyncIterator
+from typing import AsyncIterator, Iterable
 
 import httpx
 
@@ -955,6 +955,18 @@ class BrainRegistry:
     async def loading_brains(self) -> list[BrainInfo]:
         """The models that Manifold has started here and that do not answer yet."""
         return [brain for _, brain in await self._all_local_brains() if not brain.ready]
+
+    async def still_coming(self, refs: Iterable[str]) -> str | None:
+        """What to say of the model among these that Manifold has started on this
+        computer, and that does not answer yet. None: there is none."""
+        from .local_runners import model_in, named_now
+        asked = {name for ref in refs if model_in(ref) for name in (ref, named_now(ref))}
+        for brain in await self.loading_brains() if asked else ():
+            if brain.ref in asked:
+                return (f"{brain.model} is still "
+                        f"{await self.local_runners.how_far(brain.ref)}. "
+                        "It answers when it is loaded.")
+        return None
 
     def api_brains(self) -> list[BrainInfo]:
         """The frontier APIs whose key is configured."""

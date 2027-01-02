@@ -1944,6 +1944,7 @@ def create_app(
     app.state.pull_manager = pull_manager
     app.state.research_keys = research_keys
     app.state.autopilot = autopilot
+    autopilot.still_coming = brains.still_coming
 
     # Single-use download credentials (auth.NonceStore): browser <a>
     # downloads cannot send the Authorization header, and the long-lived

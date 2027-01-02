@@ -28446,4 +28446,5 @@ server used to take the request and let it wait.
 keep it. Ten minutes stay the limit there. Refusing to create such a session: an agent would have to wait by itself, which it does
 worse than the session.
 
-**Not done:** an Autopilot run asks its model directly and not through the gateway, so it still gives up after ten minutes.
+**Also:** an Autopilot run asks its model directly and not through the gateway. It waits before its first step, in the same words,
+and its card says how far the download is (added with Phase 677).
