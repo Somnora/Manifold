@@ -28322,3 +28322,44 @@ which are wrong after the first change.
 
 **Also:** a test that named no folder for its templates wrote into the ones of the checkout it ran in, over one of the
 same name if there was one. Each test has a data folder of its own now.
+
+## 2027-01-01 - Phase 673: a chat with a model on this computer
+
+A model on a GPU machine has a **Chat** button on its machine's card. A model that runs on this computer had
+**Workbench**, **Connect** and **Terminal**, and the guide said that it was in the chat as well. It was not:
+the chat asked `/instances/{id}/chat`, which a model without a machine does not have. To say hello to the
+model that one had just downloaded, one had to create an agent session first.
+
+**Decided**
+- **Chat** stands beside every model in the list of the Models page that answers requests, and beside one that
+  Manifold runs on this computer once it is ready. It opens the same panel in the dock.
+- For a model on a machine it opens the chat of that machine, where the model has tools. A second model on the
+  same machine gets a tab of its own that starts with that model.
+- For a model on this computer or on a server of one's own the panel asks `/v1/chat/completions`, with the name
+  that the gateway has for it. So the thought is split off, a request that a chat template refuses is sent
+  again as it takes it, and the request stands in the gateway's figures, without a line of new backend code.
+- There are no tools in it. What a model may do on this computer is decided by the sessions of the Workbench,
+  with their folders and approvals, and the panel has a link that opens one with the same model.
+- While a model thinks, the chat says for how many seconds. On a laptop that can be minutes, and "Thinking…"
+  alone looks the same as a program that hangs. After 15 seconds the chat of a model that Manifold runs itself
+  says that many can answer at once instead (Phase 669).
+- A model that is known to give embeddings only says so (`gives_embeddings` in `/brains`; it stood in the label
+  alone), and is offered neither for a chat nor for a session, an Autopilot run or a training config. Each of
+  them ended in a refusal.
+- An answer shows its bold words and its code as the Workbench does (`RichMessageText`), code with a button that
+  copies it. The chat of a machine showed the asterisks and the backticks.
+- While an answer arrives the conversation stays, also when the list of models does not name its server at that
+  moment: a small computer that is busy with the answer may be too slow to say that it is there.
+
+**Alternatives:**
+- A route `/local/chat` like the one of a machine: it would do what `/v1` does, a second time.
+- A switch "answer at once" in the chat itself: `llama-server` and MLX take it with each request, Ollama's
+  address for OpenAI programs passes over it, and a switch that does nothing for some models says something
+  untrue.
+- Keeping conversations: a session of the Workbench is kept, with its search and its run record. Two kinds of
+  kept conversations would be one too many.
+
+**Measured:** Qwen3.5 0.8B (4 bits, llama.cpp 1.1.1) in a backend of its own on a Mac with 8 GB, by pressing what a
+person presses: started, asked (1.7 s with its thought), stopped, started again so that it answers at once,
+asked again in the same conversation (1.0 s, no thought). Not tried: MLX, Ollama, LM Studio, a picture, and a
+model that thinks for minutes.

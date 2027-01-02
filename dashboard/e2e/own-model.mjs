@@ -142,9 +142,9 @@ await form.getByLabel("Program that runs it").selectOption("llamacpp");
 await form.getByLabel(/^Model/).fill(FILE);
 const runner = { id: "lr_1", engine: "llamacpp", model: FILE, served_model: FILE,
   endpoint_name: "x", host: "127.0.0.1", port: 18100, base_url: "http://127.0.0.1:18100/v1",
-  brain_ref: "local:x/m", context_length: 32768, no_thinking: true, status: "running", pid: 1,
+  brain_ref: "local:llamacpp-lr_1/m", context_length: 32768, no_thinking: true, status: "running", pid: 1,
   exit_code: null, reason: null, started_at: "", stopped_at: null, log_tail: [] };
-const brain = { ref: "local:x/m", kind: "local", label: FILE, model: FILE, detail: "", ready: false };
+const brain = { ref: "local:llamacpp-lr_1/m", kind: "local", label: FILE, model: FILE, detail: "", ready: false };
 runners = [runner];
 brains = [brain];
 const atOnce = form.getByLabel(/^Answer at once/);
@@ -159,6 +159,81 @@ ok(sent.at(-1)[2].no_thinking === true && await says("answers without thinking f
 ok(await says("/v1 · loading"), "a server that does not answer yet is loading, not running");
 brains = [{ ...brain, ready: true }];
 ok(await says("/v1 · ready"), "and ready when it does");
+
+// One could start a model here and not talk to it (Phase 673).
+const talk = page.getByRole("button", { name: "Chat", exact: true });
+ok(await until(async () => (await talk.count()) === 2), "then one can talk to it");
+await talk.last().click();
+const field = page.getByRole("textbox", { name: "Message" });
+await field.waitFor();
+const dock = page.locator("div", { has: field }).last().locator("xpath=..");
+const chat = async (text) => until(async () =>
+  (await dock.innerText()).replace(/\s+/g, " ").includes(text));
+ok(await chat(`Chatting with ${FILE} on this computer`), "the chat says with what and where",
+   await dock.innerText());
+ok(await page.getByRole("checkbox", { name: "Tools" }).count() === 0,
+   "and offers no tools, which only a machine has");
+// Its answer comes in pieces, as long as the check lets it.
+await page.evaluate(() => {
+  const real = window.fetch;
+  window.asked = [];
+  window.fetch = (url, init) => {
+    if (!String(url).endsWith("/v1/chat/completions")) return real(url, init);
+    window.asked.push(JSON.parse(init.body));
+    if (window.asked.length === 2)
+      return Promise.resolve(new Response(JSON.stringify({ error: {
+        message: "the conversation is too long for it", code: "x" } }), { status: 400 }));
+    const text = new TextEncoder();
+    return Promise.resolve(new Response(new ReadableStream({ start(out) {
+      window.says = (delta) => out.enqueue(text.encode(
+        `data: ${JSON.stringify(delta.error ? delta : { choices: [{ delta }] })}\n\n`));
+      window.ends = () => out.close();
+    } })));
+  };
+});
+const reply = (delta) => page.evaluate((delta) => window.says(delta), delta);
+await field.fill("What is the capital of Australia?");
+await field.press("Enter");
+await page.waitForFunction(() => window.says);
+await reply({ reasoning_content: "Sydney is larger, but" });
+ok(await chat("Thinking… 0 s") && !(await dock.innerText()).includes("answer at once"),
+   "it says that the model thinks, and for how long", await dock.innerText());
+await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 40_000; });
+await reply({ reasoning_content: " the capital is another city" });
+ok(await chat("Thinking… 40 s Many models can answer at once instead."),
+   "after a long thought it says what can be done", await dock.innerText());
+// A program that is busy with the answer may not say that it is there.
+brains = [];
+ok(await until(async () => await talk.count() === 0, 12000), "its server says nothing meanwhile");
+await new Promise((r) => setTimeout(r, 5500));
+await reply({ content: "**Canberra.**" });
+ok(await chat("Canberra.") && !/Thinking|\*/.test(await dock.innerText()),
+   "the conversation stays, and the answer comes, in bold where it says so",
+   await dock.innerText());
+brains = [{ ...brain, ready: true }];
+await page.evaluate(() => window.ends());
+ok(await until(async () => await talk.count() === 2, 12000), "it says that it is there again");
+const first = (await page.evaluate(() => window.asked))[0];
+ok(first.model === brain.ref && first.stream === true && !("tools" in first)
+   && first.messages.length === 1, "the model was asked by its name", JSON.stringify(first));
+await field.fill("And of Canada?");
+await field.press("Enter");
+ok(await chat("the conversation is too long for it"), "a refusal is said in its words",
+   await dock.innerText());
+const second = (await page.evaluate(() => window.asked))[1];
+ok(second.messages.map((m) => m.content).join("|")
+     === "What is the capital of Australia?|**Canberra.**|And of Canada?",
+   "what was said before goes with the next question", JSON.stringify(second));
+if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/local-chat.png` });
+ok((await dock.getByRole("link", { name: /Open in Workbench/ }).getAttribute("href"))
+     .includes(encodeURIComponent(brain.ref)), "the Workbench opens with the same model");
+await page.getByTitle("Close this panel").click();
+// One that gives embeddings cannot talk, and was offered for an agent session as well.
+brains = [{ ...brain, ready: true, gives_embeddings: true }];
+ok(await says("gives embeddings only") && await talk.count() === 0
+   && await page.locator("td").getByRole("link", { name: "Workbench", exact: true }).count() === 0,
+   "an embedding model is no one to talk to");
+brains = [{ ...brain, ready: true }];
 
 // 4. It fails.
 runners = [{ ...runner, status: "failed", exit_code: 1, reason: "the file is damaged",

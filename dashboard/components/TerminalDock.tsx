@@ -53,9 +53,12 @@ type Session = {
   kind: PanelKind;
   instanceId?: string;
   label: string;
-  // Local shells only: shell env pre-wired to this served model (the
-  // "Open in terminal" button on a running serve job).
+  // Local shells: shell env pre-wired to this served model (the "Open in
+  // terminal" button on a running serve job). A chat without a machine: the
+  // model it is with, by its ref in /brains.
   model?: string;
+  // A chat on a machine with several models: the one it starts with.
+  port?: number;
   // This tab came back from sessionStorage, so a shell for it SHOULD
   // already exist on the backend. Only the browser knows that: to the
   // backend a restored id and a brand-new one look identical. It rides
@@ -77,7 +80,9 @@ type DockState = {
   dockInstance: (instanceId: string, name: string) => void;
   // Chat / recent files / file browser for an instance, as a dock tab.
   dockPanel: (kind: "chat" | "files" | "browse", instanceId: string,
-              name: string) => void;
+              name: string, port?: number) => void;
+  // A chat with a model on this computer or on a server of one's own.
+  openChat: (brain: string, name: string) => void;
   // A local shell whose env is pre-wired to a served model (OPENAI_BASE_URL
   // at the proxy, MANIFOLD_MODEL set): any OpenAI-compatible CLI started in
   // it talks to the user's own GPU.
@@ -274,8 +279,9 @@ export function TerminalDockProvider({
   }, []);
 
   const dockPanel = useCallback(
-    (kind: "chat" | "files" | "browse", instanceId: string, name: string) => {
-      const id = `${kind}:${instanceId}`;
+    (kind: "chat" | "files" | "browse", instanceId: string, name: string,
+     port?: number) => {
+      const id = `${kind}:${instanceId}${port ? `:${port}` : ""}`;
       setSessions((s) =>
         s.some((x) => x.id === id)
           ? s
@@ -285,6 +291,7 @@ export function TerminalDockProvider({
                 id,
                 kind,
                 instanceId,
+                port,
                 label: name || instanceId.slice(0, 12),
               },
             ],
@@ -294,6 +301,17 @@ export function TerminalDockProvider({
     },
     [],
   );
+
+  const openChat = useCallback((brain: string, name: string) => {
+    const id = `chat:${brain}`;
+    setSessions((s) =>
+      s.some((x) => x.id === id)
+        ? s
+        : [...s, { id, kind: "chat" as const, model: brain, label: name }],
+    );
+    setActive(id);
+    setOpen(true);
+  }, []);
 
   // As it is when a question was answered, and not when it was asked.
   const latest = useRef({ sessions, active });
@@ -405,7 +423,7 @@ export function TerminalDockProvider({
   return (
     <DockContext.Provider
       value={{ open, sessions, toggleLocal, addLocal, dockInstance, dockPanel,
-               openModelShell }}
+               openChat, openModelShell }}
     >
       {children}
 
@@ -600,7 +618,9 @@ function SessionBody({ session: s }: { session: Session }) {
         s.kind === "files" ? "" : "flex flex-col"       // the others fill the pane
       }`}
     >
-      {s.kind === "chat" && <ChatPanel instanceId={s.instanceId!} />}
+      {s.kind === "chat" && (
+        <ChatPanel instanceId={s.instanceId} port={s.port} brain={s.model} />
+      )}
       {s.kind === "files" && <RecentFiles instanceId={s.instanceId!} />}
       {s.kind === "browse" && <FileNavigator instanceId={s.instanceId!} />}
     </div>

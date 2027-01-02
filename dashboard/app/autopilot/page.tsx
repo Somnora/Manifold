@@ -110,7 +110,7 @@ export default function AutopilotPage() {
     () => api.brains(),
     5000,
   );
-  const brains: Brain[] = brainList ?? [];
+  const brains: Brain[] = (brainList ?? []).filter((b) => !b.gives_embeddings);
 
   // The first is proposed, and stays. When a model stopped, the next one took its place
   // without a word, and that can be a paid API.

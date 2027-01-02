@@ -58,7 +58,17 @@ export default function ModelsHubPage() {
   const [extras, setExtras] = useState<{ instanceId: string; model: string } | null>(null);
   // What the form for a new local runner starts with. null: it is closed.
   const [runnerForm, setRunnerForm] = useState<RunnerChoice | null>(null);
-  const { openModelShell } = useTerminalDock();
+  const { dockPanel, openChat, openModelShell } = useTerminalDock();
+
+  // A model on a machine is talked to on that machine, where it has tools.
+  function chatWith(b: Brain) {
+    const [machine, port] = b.ref.replace(/^instance:/, "").split(":");
+    if (b.kind !== "instance") openChat(b.ref, b.model.split("/").pop() || b.model);
+    else
+      dockPanel("chat", machine,
+        instances?.find((i) => i.id === machine)?.name || machine,
+        port ? Number(port) : undefined);
+  }
 
   const {
     data: brains,
@@ -280,6 +290,11 @@ export default function ModelsHubPage() {
                               {b.quantization}
                             </span>
                           )}
+                          {b.gives_embeddings && (
+                            <span className="ml-1.5 text-[11px] text-zinc-500">
+                              · gives embeddings only
+                            </span>
+                          )}
                         </td>
                         {known.context && (
                           <td
@@ -323,12 +338,24 @@ export default function ModelsHubPage() {
                           <div className="flex justify-end gap-1.5">
                             {servesRequests(b) ? (
                               <>
-                                <Link
-                                  href={`/workbench?model=${encodeURIComponent(requestName(b))}`}
-                                  className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100"
-                                >
-                                  Workbench
-                                </Link>
+                                {!b.gives_embeddings && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => chatWith(b)}
+                                      title="Talk to it, below this page"
+                                      className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100"
+                                    >
+                                      Chat
+                                    </button>
+                                    <Link
+                                      href={`/workbench?model=${encodeURIComponent(requestName(b))}`}
+                                      className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100"
+                                    >
+                                      Workbench
+                                    </Link>
+                                  </>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -511,13 +538,25 @@ export default function ModelsHubPage() {
                       </span>
                     </div>
                     {r.status === "running" ? (
-                      <button
-                        type="button"
-                        onClick={() => endRunner(api.stopLocalRunner, r.id)}
-                        className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs text-red-700 hover:bg-red-50"
-                      >
-                        Stop
-                      </button>
+                      <div className="flex gap-2">
+                        {brain?.ready && !brain.gives_embeddings && (
+                          <button
+                            type="button"
+                            onClick={() => chatWith(brain)}
+                            title="Talk to it, below this page"
+                            className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+                          >
+                            Chat
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => endRunner(api.stopLocalRunner, r.id)}
+                          className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs text-red-700 hover:bg-red-50"
+                        >
+                          Stop
+                        </button>
+                      </div>
                     ) : (
                       <div className="flex gap-2">
                         <button

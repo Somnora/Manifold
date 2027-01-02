@@ -24,9 +24,13 @@ No cloud account is needed for this.
    from this computer only. The Models page says "loading" until the model
    answers, then "ready". A start that failed says why, with the server's last
    lines below.
-5. **Use it.** It is in every list of models now: Workbench, Autopilot, chat,
-   and the `/v1` gateway for other programs. Small models make mistakes that
-   large ones do not; look at what one changed before you rely on it.
+5. **Talk to it.** **Chat** beside the model opens a conversation at the bottom of the
+   window. It stays while you go to another page. Nothing of it is kept once you close
+   it or reload the page.
+6. **Let it work.** It is in every list of models now: Workbench, Autopilot, and the
+   `/v1` gateway for other programs. In the chat a model on this computer only talks;
+   a session of the Workbench is what reads and changes files. Small models make
+   mistakes that large ones do not; look at what one changed before you rely on it.
 
 ### Ollama and LM Studio read only 4,096 tokens unless you say otherwise
 

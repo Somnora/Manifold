@@ -217,11 +217,12 @@ export function describeApproval(card: Approval): ApprovalCardView {
 
 // The brains a harness session can run on. A CLI brain cannot serve the
 // harness, and a paid frontier API is reached only through an alias that
-// allows it, so offering either as a one-click choice offers a refusal.
+// allows it, so offering either as a one-click choice offers a refusal. The
+// same for a model that gives embeddings only.
 export function harnessModelChoices<
-  B extends { kind: string; ready: boolean },
+  B extends { kind: string; ready: boolean; gives_embeddings?: true | null },
 >(brains: B[]): B[] {
-  return brains.filter((b) => servesRequests(b) && b.ready);
+  return brains.filter((b) => servesRequests(b) && b.ready && !b.gives_embeddings);
 }
 
 // The name under which /v1 and a session know a brain.

@@ -1214,6 +1214,8 @@ export type Brain = {
   location?: string | null;
   hourly_cost_usd?: number | null;
   observed_tok_per_sec?: number | null;
+  // true: known to give embeddings only, so there is no talking to it.
+  gives_embeddings?: true | null;
 };
 
 // A model server of somebody's own. `models` null: it does not answer now.

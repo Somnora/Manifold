@@ -92,6 +92,8 @@ class BrainInfo:
     location: str | None = None          # cloud_gpu | local_machine | own_server | frontier_api
     hourly_cost_usd: float | None = None
     observed_tok_per_sec: float | None = None
+    # True: known to give embeddings only, so there is no talking to it.
+    gives_embeddings: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -738,14 +740,14 @@ class BrainRegistry:
                                 quantization = q.strip()
                     except Exception:
                         pass
+            embeds = self._gives_embeddings(ep.task_id)
             out.append(BrainInfo(
                 ref=(f"instance:{ep.instance_id}" if first
                      else f"instance:{ep.instance_id}:{ep.port}"),
                 kind="instance",
                 label=f"{ep.model_id} (GPU machine"
                       + (", registered" if ep.registered else "")
-                      + (", embeddings only" if self._gives_embeddings(ep.task_id)
-                         else "") + ")",
+                      + (", embeddings only" if embeds else "") + ")",
                 model=ep.model_id,
                 detail=f"on {machine}, port {ep.port}",
                 context_length=context_length,
@@ -754,6 +756,7 @@ class BrainRegistry:
                 location="cloud_gpu",
                 hourly_cost_usd=hourly_cost_usd,
                 observed_tok_per_sec=speeds.get(ep.model_id),
+                gives_embeddings=embeds or None,
             ))
         return out
 
@@ -858,7 +861,8 @@ class BrainRegistry:
                 base_url = ep["base_url"]
                 engine = ep["engine"]
                 ctx_len = ep.get("context_length")
-                only = ", embeddings only" if ep.get("embeddings") else ""
+                embeds = ep.get("embeddings") or None
+                only = ", embeddings only" if embeds else ""
                 models = await self._http_get(f"{base_url}/models")
                 if models:
                     for model in models:
@@ -872,6 +876,7 @@ class BrainRegistry:
                             engine=engine,
                             location="local_machine",
                             observed_tok_per_sec=speeds.get(ref) or speeds.get(model),
+                            gives_embeddings=embeds,
                         )))
                 else:
                     # Runner process is alive but /v1/models has not answered
@@ -888,6 +893,7 @@ class BrainRegistry:
                         engine=engine,
                         location="local_machine",
                         observed_tok_per_sec=speeds.get(ref) or speeds.get(model),
+                        gives_embeddings=embeds,
                     )))
         return out
 

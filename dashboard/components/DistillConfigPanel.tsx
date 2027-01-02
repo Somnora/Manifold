@@ -75,7 +75,8 @@ export function DistillConfigPanel({
     shown,
   );
   const { data: brains, error: brainsError } = usePolling(
-    async () => (open ? api.brains() : null),
+    async () =>
+      open ? (await api.brains()).filter((b) => !b.gives_embeddings) : null,
     10_000,
     shown,
   );

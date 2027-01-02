@@ -100,6 +100,7 @@ async def test_the_window_is_what_the_model_takes(tmp_path, name, asked, window,
     (_, brain), = await brains._all_local_brains(speeds={})
     assert brain.context_length == window
     assert ("embeddings only" in brain.label) is embeddings
+    assert brain.gives_embeddings is (True if embeddings else None)
     await runners.stop_all()
 
 

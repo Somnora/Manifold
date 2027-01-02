@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, type Brain, type ModelStatus } from "@/lib/api";
 import { API_BASE } from "@/lib/backend";
 import { authHeaders } from "@/lib/token";
 import { usePolling } from "@/lib/usePolling";
 import { useFollow } from "@/lib/useFollow";
-
+import { RUNS_ON } from "@/lib/runsOn";
+import { RichMessageText } from "@/components/AgentSteps";
 
 // OpenAI content parts, so vision models can receive images.
 type ContentPart =
@@ -17,34 +18,48 @@ type ContentPart =
 type Message =
   | {
       kind: "chat"; role: "user" | "assistant"; content: string; images?: string[];
-      // Set while the model thinks, which the chat does not show.
-      thinking?: boolean;
+      // How many seconds the model has been thinking, which the chat does not show.
+      thinking?: number;
       // The answer ended at the token limit.
       cut?: boolean;
     }
   | { kind: "tool"; action: string; ok: boolean; error?: string };
 
-// Chat with a model served on THIS instance (a running server job, or a
-// registered hand-started server).
-// Tools mode (default on): the backend runs a guarded action loop so the
-// model can browse/read the instance's filesystems and queue jobs — replies
-// then arrive turn-at-once. Toggle Tools off for pure token streaming.
-export function ChatPanel({ instanceId }: { instanceId: string }) {
+// After so long a thought the chat says that there is another way.
+const LONG_THOUGHT = 15;
+
+// Chat with a model. Either one served on a machine (`instanceId`: a running
+// server job, or a registered hand-started server), or one that runs on this
+// computer or on a server of one's own (`brain`: its ref in /brains).
+// Tools mode, on a machine only (default on): the backend runs a guarded action
+// loop so the model can browse/read the instance's filesystems and queue jobs —
+// replies then arrive turn-at-once. Toggle Tools off for pure token streaming.
+// What works on files of this computer is a session of the Workbench.
+export function ChatPanel({ instanceId, port, brain }: {
+  instanceId?: string;
+  port?: number;
+  brain?: string;
+}) {
   // An instance can serve several models, one per port (Phase 114). null =
   // the backend's default, its first endpoint. Without a way to name
   // another, a server that was still loading hid a ready model on the same
   // box, and only the first-listed model could ever be chatted with here.
-  const [pickedPort, setPickedPort] = useState<number | null>(null);
-  const load = useCallback(async () => {
+  const [pickedPort, setPickedPort] = useState<number | null>(port ?? null);
+  const load = useCallback(async (): Promise<ModelStatus & { at?: Brain }> => {
+    if (!instanceId) {
+      const at = (await api.brains()).find((b) => b.ref === brain);
+      return { serving: !!at, ready: !!at?.ready, model_id: at?.model, at };
+    }
     const status = await api.modelStatus(instanceId, pickedPort ?? undefined);
     if (pickedPort == null || status.serving) return status;
     // The picked server stopped. Go back to the default instead of showing
     // "no model" while another one may still be serving.
     setPickedPort(null);
     return api.modelStatus(instanceId);
-  }, [instanceId, pickedPort]);
+  }, [instanceId, pickedPort, brain]);
   const { data: model, error: statusError, refresh } = usePolling(load, 5000);
   const endpoints = model?.endpoints ?? [];
+  const where = model?.at ? RUNS_ON[model.at.kind] : "this machine";
 
   // A new choice is asked about now, not at the next 5s tick.
   useEffect(() => {
@@ -110,25 +125,30 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
 
     const abort = new AbortController();
     abortRef.current = abort;
+    const began = Date.now();
     try {
       // Raw fetch (request() cannot stream SSE), so the auth header rides
       // here explicitly like every other escape from request().
-      const resp = await fetch(`${API_BASE}/instances/${instanceId}/chat`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...authHeaders() },
-        // port: the model this panel is showing. Named so the message goes
-        // to the model in the header, not to whichever endpoint is first
-        // on the instance by the time the request lands.
-        body: JSON.stringify({
-          messages: apiHistory(history),
-          tools,
-          ...(model?.port != null ? { port: model.port } : {}),
-        }),
-        signal: abort.signal,
-      });
+      const resp = await fetch(
+        API_BASE + (instanceId ? `/instances/${instanceId}/chat` : "/v1/chat/completions"),
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", ...authHeaders() },
+          // port: the model this panel is showing. Named so the message goes
+          // to the model in the header, not to whichever endpoint is first
+          // on the instance by the time the request lands.
+          body: JSON.stringify({
+            messages: apiHistory(history),
+            ...(instanceId
+              ? { tools, ...(model?.port != null ? { port: model.port } : {}) }
+              : { model: brain, stream: true, max_tokens: 8192 }),
+          }),
+          signal: abort.signal,
+        },
+      );
       if (!resp.ok || !resp.body) {
         const body = await resp.json().catch(() => ({}));
-        throw new Error(body.detail ?? `HTTP ${resp.status}`);
+        throw new Error(body.detail ?? body.error?.message ?? `HTTP ${resp.status}`);
       }
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
@@ -149,7 +169,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
           if (!data || data === "[DONE]") continue;
           try {
             const chunk = JSON.parse(data);
-            if (chunk.error) throw new Error(chunk.error);
+            if (chunk.error) throw new Error(chunk.error.message ?? chunk.error);
             if (chunk.tool) {
               // A guarded tool call ran on the backend: show it inline,
               // keeping the pending assistant bubble last.
@@ -179,7 +199,9 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
                   out[out.length - 1] = {
                     ...last,
                     content: last.content + delta,
-                    thinking: thinking || last.thinking,
+                    thinking: thinking
+                      ? Math.round((Date.now() - began) / 1000)
+                      : last.thinking,
                     cut: cut || last.cut,
                   };
                 }
@@ -203,6 +225,9 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
       abortRef.current = null;
     }
   }
+
+  // Manifold started it, so it can be started in another way.
+  const ownRunner = /^local:(mlx|llamacpp)-lr_/.test(brain ?? "");
 
   // Only when there is a choice to make. Rendered above the loading state
   // as well as the chat: the case it exists for is a loading model in
@@ -235,31 +260,43 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
       </div>
     );
   }
-  if (!model.serving) {
+  // A program that is busy with the answer may not say that it is there.
+  if (!model.serving && !streaming) {
     return (
       <div className="mt-3 rounded border border-zinc-100 bg-zinc-50 p-4 text-sm text-zinc-500">
-        No model runs on this machine yet. Start one on the{" "}
+        {instanceId
+          ? "No model runs on this machine yet. Start one on the "
+          : "This model does not run now. Start it on the "}
         <Link href="/models" className="font-medium text-teal-600 hover:underline">
           Models page
         </Link>
-        . The chat opens here when it is ready. The first start of a model
-        downloads it; later ones are much faster.
+        .{" "}
+        {instanceId
+          ? "The chat opens here when it is ready. The first start of a model downloads it; later ones are much faster."
+          : "The chat goes on here when it is ready."}
       </div>
     );
   }
 
-  if (!model.ready) {
+  if (!model.ready && !streaming) {
     return (
       <>
       {picker}
       <div className="mt-3 flex items-start gap-3 rounded border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
         <span className="mt-1.5 h-2 w-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
         <span>
-          <span className="font-mono">{model.model_id}</span> is starting on
-          this machine. At its first start it is downloaded, about 15 GB for a
-          model with 7 billion parameters, which can take several minutes. The
-          chat opens here when it is ready. How far it is stands in the{" "}
-          <span className="font-medium">Logs</span> of its job on the Jobs page.
+          <span className="font-mono">{model.model_id}</span> is starting on{" "}
+          {where}.{" "}
+          {instanceId ? (
+            <>
+              At its first start it is downloaded, about 15 GB for a model with 7
+              billion parameters, which can take several minutes. The chat opens
+              here when it is ready. How far it is stands in the{" "}
+              <span className="font-medium">Logs</span> of its job on the Jobs page.
+            </>
+          ) : (
+            "If it is not here yet, it is downloaded first, which can take minutes. The chat opens here when it is ready."
+          )}
           {model.status_detail ? (
             <span className="mt-1 block text-xs text-amber-700">
               It does not answer yet, which is normal while it starts (
@@ -281,30 +318,32 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
       <div className="flex items-center justify-between border-b border-zinc-200 bg-zinc-50 px-3 py-1.5">
         <span className="text-xs text-zinc-500">
           Chatting with{" "}
-          <span className="font-mono text-zinc-700">{model.model_id}</span> on
-          this machine
+          <span className="font-mono text-zinc-700">{model.model_id ?? "the model"}</span>{" "}
+          on {where}
         </span>
         <span className="flex items-center gap-3">
           {model.model_id && (
             <Link
-              href={`/workbench?model=${encodeURIComponent(model.model_id)}`}
+              href={`/workbench?model=${encodeURIComponent(brain ?? model.model_id)}`}
               className="rounded border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700 hover:bg-teal-100"
               title="Start an agent session with this model"
             >
               Open in Workbench →
             </Link>
           )}
-          <label
-            className="flex cursor-pointer items-center gap-1 text-xs text-zinc-500"
-            title="The model may list and read files on this machine's filesystems and queue jobs. Without it you only talk, and the answer appears word by word."
-          >
-            <input
-              type="checkbox"
-              checked={tools}
-              onChange={(e) => setTools(e.target.checked)}
-            />
-            Tools
-          </label>
+          {instanceId && (
+            <label
+              className="flex cursor-pointer items-center gap-1 text-xs text-zinc-500"
+              title="The model may list and read files on this machine's filesystems and queue jobs. Without it you only talk, and the answer appears word by word."
+            >
+              <input
+                type="checkbox"
+                checked={tools}
+                onChange={(e) => setTools(e.target.checked)}
+              />
+              Tools
+            </label>
+          )}
           {streaming && (
             <button
               onClick={() => abortRef.current?.abort()}
@@ -335,10 +374,10 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         <div className="space-y-3">
           {messages.length === 0 && (
             <p className="text-sm text-zinc-400">
-              Say something. The answer comes from this machine, and nothing goes
-              to a company&apos;s API. With Tools on, the model can list and read
-              files on the machine&apos;s filesystems and queue jobs. A model that
-              sees pictures takes one that you drag in here.
+              {instanceId
+                ? "Say something. The answer comes from this machine, and nothing goes to a company\u2019s API. With Tools on, the model can list and read files on the machine\u2019s filesystems and queue jobs."
+                : "Say something. Here you only talk. To have the model work on files, open it in the Workbench."}{" "}
+              A model that sees pictures takes one that you drag in here.
             </p>
           )}
           {messages.map((m, i) =>
@@ -357,7 +396,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
                   className={
                     m.role === "user"
                       ? "max-w-[80%] rounded-lg bg-zinc-900 px-3 py-2 text-sm text-white"
-                      : "max-w-[80%] whitespace-pre-wrap rounded-lg bg-zinc-100 px-3 py-2 text-sm text-zinc-800"
+                      : "min-w-0 max-w-[80%] rounded-lg bg-zinc-100 px-3 py-2 text-sm text-zinc-800"
                   }
                 >
                   {m.images?.map((url, j) => (
@@ -369,10 +408,19 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
                       className="mb-2 max-h-48 rounded"
                     />
                   ))}
-                  {m.content ||
+                  {(m.role === "assistant" && m.content
+                    ? <RichMessageText text={m.content} />
+                    : m.content) ||
                     (streaming && i === messages.length - 1
-                      ? m.thinking ? "Thinking…" : "…"
+                      ? m.thinking === undefined ? "…" : `Thinking… ${m.thinking} s`
                       : "")}
+                  {!m.content && streaming && ownRunner && (m.thinking ?? 0) >= LONG_THOUGHT && (
+                    <span className="mt-1 block text-xs text-zinc-500">
+                      Many models can answer at once instead. Stop it on the
+                      Models page and start it again with &ldquo;Answer at once,
+                      without thinking first&rdquo;.
+                    </span>
+                  )}
                   {m.cut && (
                     <span className="mt-1 block text-xs text-amber-700">
                       {m.content
@@ -436,7 +484,7 @@ export function ChatPanel({ instanceId }: { instanceId: string }) {
         <input
           className="flex-1 rounded border border-zinc-300 px-2.5 py-1.5 text-sm"
           aria-label="Message"
-          placeholder={`Message ${model.model_id}...`}
+          placeholder={`Message ${model.model_id ?? "the model"}...`}
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />
