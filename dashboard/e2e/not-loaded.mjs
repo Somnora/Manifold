@@ -866,11 +866,12 @@ async function filledAgain() {
     const request = route.request();
     if (request.method() === "GET") {
       asked.push(new URL(request.url()).search);
+      if (text === null) return route.fulfill({ status: 404, json: { detail: "file not found", missing: "x" } });
       return route.fulfill({ json: { filesystem: "manifold-data", key: new URL(request.url()).searchParams.get("path"),
         text, size_bytes: text.length, mark: "m1" } });
     }
     written.push(request.postDataJSON());
-    return route.fulfill({ json: { filesystem: "manifold-data", key: written[0].path, mark: "m2", size_bytes: 20 } });
+    return route.fulfill({ json: { filesystem: "manifold-data", key: written.at(-1).path, mark: "m2", size_bytes: 20 } });
   });
   await page.getByRole("button", { name: "mine.yaml", exact: true }).click();
   const inside = page.getByLabel("What is in the file");
@@ -884,6 +885,22 @@ async function filledAgain() {
   await page.getByRole("dialog").getByRole("button", { name: "Save", exact: true }).click();
   ok(await says(page, "Saved as configs/smaller.yaml on manifold-data.") && written[0].mark === undefined
      && await holds("config_path", "smaller.yaml"), "and the form does, and has the name that it was saved under");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  // One that is not there is written there (Phase 664).
+  text = null;
+  await field("config_path").fill("later.yaml");
+  await page.getByRole("button", { name: "Open it" }).click();
+  ok(await says(page, "configs/later.yaml is not there yet. What you write here becomes it."), "a file that is not there can be written");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await field("config_path").fill("");
+  await page.getByRole("button", { name: "Write it here" }).click();
+  await inside.fill("num_epochs: 1\n");
+  const named = page.getByLabel("Name", { exact: true }), keep = page.getByRole("dialog").getByRole("button", { name: "Save", exact: true });
+  ok(await named.inputValue() === "configs/" && await keep.isDisabled(), "and where no name stands yet it needs one");
+  await named.fill("configs/new.yaml");
+  await keep.click();
+  ok(await says(page, "Saved as configs/new.yaml on manifold-data.") && written[1].text === "num_epochs: 1\n" && !("mark" in written[1])
+     && await holds("config_path", "new.yaml"), "which then stands in the form");
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
   await again.nth(1).click();
   ok(await holds("model_id", "me/my-model") && await holds("port", "8085") && await holds("enable_prefix_caching", "false")

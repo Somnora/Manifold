@@ -28119,3 +28119,19 @@ them; another name is one field away. Opening files on a running machine in the 
 **Not tried:** Lambda's real storage; the tests use a stand-in that speaks S3.
 
 **Also:** the demo's two training configs and one transcript have a text now.
+
+## 2027-01-01 - Phase 664: a script or a config is written where its job is filled in
+
+`script-run` is the job for somebody who has a few lines of Python and wants them on a GPU. Before it could start, the lines had to become a file on this computer, or somebody had to start a machine and open a terminal there. 663 can open what is
+on the filesystem, so it can also write what is not there.
+
+**Decided**
+- Below a field that names a script, a config or a spec and is still empty stands "Write it here", when it is known on which filesystem the job will run. The field then has the name of the file.
+- "Open it" on a name that is not there opens an empty page with that name. The backend says with the 404 that it is the file that is missing (`missing`), and not the filesystem or the keys: then there is nothing to write on.
+- The Storage page has "Write a text file", in the folder that is open.
+- A new file is never written over one that is there.
+- Before somebody writes, the page asks the storage for the folder. Missing keys, or a volume at Google Cloud, are said then and not after half an hour of writing.
+
+**Alternatives:** the button at every field that names a file: for recordings, rows of training data and files with keys it would be the wrong offer. An example script in the empty page: most people would have to delete it first.
+
+**Not tried:** how soon a machine sees a file that came through Lambda's storage adapter; Lambda says nothing about it. An uploaded file has the same question.

@@ -126,10 +126,16 @@ def test_the_routes(client, mock_storage):
     mock_storage.put("x.txt", b"\0")
     assert client.get("/storage/text", params={**WHERE, "path": "x.txt"}).status_code == 415
     missing = client.get("/storage/text", params={**WHERE, "path": "no.txt"})
-    assert (missing.status_code, missing.json()["detail"]) == (404, "file 'no.txt' not found")
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "file 'no.txt' not found", "missing": "no.txt"}
+    elsewhere = client.get("/storage/text", params={**WHERE, "filesystem": "no-such"})
+    assert elsewhere.status_code == 404 and "missing" not in elsewhere.json()
+    new = client.put("/storage/text", json={**WHERE, "path": "scripts/mine.py", "text": "print(1)\n"})
+    assert new.status_code == 200 and mock_storage.contents["scripts/mine.py"] == b"print(1)\n"
     done = [(r["action"], r["detail"]) for r in client.app.state.orchestrator.db.list_audit(limit=20)
             if r["action"].startswith("file_")]
-    assert done == [("file_upload", f"manifold-data:{CONFIG} (5 bytes, changed in the page)"),
+    assert done == [("file_upload", "manifold-data:scripts/mine.py (9 bytes, written in the page)"),
+                    ("file_upload", f"manifold-data:{CONFIG} (5 bytes, changed in the page)"),
                     ("file_download", f"manifold-data:{CONFIG} (read)")]
 
 

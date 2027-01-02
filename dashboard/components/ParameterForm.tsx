@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, type Template, type TemplateParameter } from "@/lib/api";
 import { BringAlong, MoreFiles } from "@/components/BringAlong";
-import { isText } from "@/components/TextFile";
+import { isText, WRITTEN_BY_HAND } from "@/components/TextFile";
 import { placed, type Along, type Picked } from "@/lib/jobFiles";
 import { fieldTitle } from "@/lib/jobGoals";
 import { modelName, nameFromLink } from "@/lib/modelName";
@@ -327,7 +327,8 @@ export function ParameterForm({
         />
       )}
       {onRead && p.names_file && !p.names_file.folder && !picked[p.name] &&
-        isText(currentValue(p)) && (
+        (isText(currentValue(p)) ||
+          (!currentValue(p) && WRITTEN_BY_HAND.includes(p.names_file.below))) && (
           <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
             <button
               type="button"
@@ -339,9 +340,13 @@ export function ParameterForm({
                 });
               }}
             >
-              Open it
+              {currentValue(p) ? "Open it" : "Write it here"}
             </button>
-            <span>to read it or to change it.</span>
+            <span>
+              {currentValue(p)
+                ? "to read it or to change it, or to write it when it is not there yet."
+                : "when you have none yet."}
+            </span>
           </p>
         )}
       {currentValue(p) === "" &&

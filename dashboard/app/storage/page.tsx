@@ -137,7 +137,8 @@ function Filesystems() {
   const [deleting, setDeleting] = useState(false);
   const [deleteTyped, setDeleteTyped] = useState<string | null>(null);
   const [deleteNote, setDeleteNote] = useState("");
-  const [reading, setReading] = useState(""); // the text file that is open
+  // The text file that is open. A folder: a new one is written there.
+  const [reading, setReading] = useState<string | null>(null);
   const [removing, setRemoving] = useState(""); // the file or folder that is being deleted
   const [freed, setFreed] = useState("");
 
@@ -338,6 +339,15 @@ function Filesystems() {
               />
             </label>
           )}
+          {hasKeys && fs && (
+            <button
+              type="button"
+              onClick={() => setReading(folder)}
+              className="rounded border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
+            >
+              Write a text file
+            </button>
+          )}
           {/* Otherwise the box for uploads says it. */}
           {fs && (hasKeys === false || (failure && !known)) && (
             <p className="pb-1.5 text-xs text-zinc-500">
@@ -415,11 +425,11 @@ function Filesystems() {
         />
       )}
 
-      {fs && reading && (
+      {fs && reading !== null && (
         <TextFile
           filesystem={fs.name}
           path={reading}
-          onClose={() => setReading("")}
+          onClose={() => setReading(null)}
           onSaved={() => setAttempt((n) => n + 1)}
         />
       )}

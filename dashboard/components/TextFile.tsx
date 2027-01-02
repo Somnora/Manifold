@@ -8,6 +8,9 @@ import { ModalPortal } from "@/components/ModalPortal";
 import { WithLinks } from "@/components/WithLinks";
 import { formatBytes } from "@/lib/format";
 
+/** Folders of a filesystem whose files a person writes. */
+export const WRITTEN_BY_HAND = ["scripts/", "configs/", "specs/"];
+
 /** A name that says: this is text. Not `.env`: what stands in there is nothing for a
  *  screen. The backend looks at what is in the file. */
 export const isText = (name: string) =>
@@ -19,7 +22,8 @@ const said = (err: unknown) => (err instanceof ApiError ? err.message : String(e
 
 // A text file of a filesystem, to read it and to change it while no machine runs
 // (Phase 663). "A lower batch size in its config", says a training that failed, and
-// that config had to be downloaded, changed somewhere and uploaded again.
+// that config had to be downloaded, changed somewhere and uploaded again. A file that
+// is not there yet is written here; `path` may be a folder then (Phase 664).
 export function TextFile({
   filesystem,
   path,
@@ -44,7 +48,15 @@ export function TextFile({
 
   useEffect(() => {
     let late = false;
-    api.storedText(filesystem, path).then(
+    const fresh: StoredText = { key: path, text: "", size_bytes: 0, mark: "" };
+    const read = path.endsWith("/") || !path
+      // Asked before somebody writes: whether anything can be saved there.
+      ? api.storageFolder(filesystem, path).then(() => fresh)
+      : api.storedText(filesystem, path).catch((err) => {
+          if (err instanceof ApiError && err.body?.missing) return fresh;
+          throw err;
+        });
+    read.then(
       (read) => {
         if (late) return;
         setFile(read);
@@ -62,6 +74,7 @@ export function TextFile({
   }, [filesystem, path, attempt]);
 
   const whole = file?.mark !== undefined;
+  const fresh = file?.mark === "";
   const key = name.trim();
   const changed = !!file && whole && (text !== lines(file.text) || key !== file.key);
 
@@ -71,7 +84,7 @@ export function TextFile({
       asking.current = true;
       const yes = await ask({
         title: "Close it without saving?",
-        text: `What you changed in ${path} is lost then.`,
+        text: fresh ? "What you wrote is lost then." : `What you changed in ${path} is lost then.`,
         action: "Close it",
         no: "Go on",
       });
@@ -80,7 +93,7 @@ export function TextFile({
       if (!yes) return;
     }
     onClose();
-  }, [changed, path, onClose]);
+  }, [changed, fresh, path, onClose]);
 
   async function save() {
     if (!file) return;
@@ -95,7 +108,7 @@ export function TextFile({
         path: key,
         text: all,
         // Without one it is a new file.
-        ...(key === file.key && { mark: file.mark }),
+        ...(key === file.key && !fresh && { mark: file.mark }),
       });
       setFile({ ...file, key: now.key, text: all, mark: now.mark, size_bytes: now.size_bytes });
       setName(now.key);
@@ -125,11 +138,11 @@ export function TextFile({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 id="text-file-title" className="break-all font-mono text-sm font-semibold">
-              {file?.key ?? path}
+              {fresh ? "A new file" : (file?.key ?? path)}
             </h3>
             <p className="text-xs text-zinc-500">
               on {filesystem}
-              {file && `, ${formatBytes(file.size_bytes)}`}
+              {file && !fresh && `, ${formatBytes(file.size_bytes)}`}
             </p>
           </div>
           <button type="button" onClick={close} className={button}>
@@ -139,6 +152,11 @@ export function TextFile({
         {!file && !problem && <p className="text-sm text-zinc-500">Loading...</p>}
         {file && (
           <>
+            {fresh && !path.endsWith("/") && path && (
+              <p className="break-words text-xs text-zinc-600">
+                {path} is not there yet. What you write here becomes it.
+              </p>
+            )}
             {!whole && (
               <p className="text-xs text-amber-800">
                 This is only its beginning, {formatBytes(file.shown_bytes ?? 0)} of{" "}
@@ -186,7 +204,7 @@ export function TextFile({
             {whole && (
               <>
                 <label className="min-w-0 flex-1 text-xs font-medium text-zinc-600">
-                  Name. With another one, this file stays as it was
+                  {fresh ? "Name" : "Name. With another one, this file stays as it was"}
                   <input
                     value={name}
                     readOnly={busy}
@@ -200,16 +218,18 @@ export function TextFile({
                 <button
                   type="button"
                   onClick={save}
-                  disabled={!changed || !key || busy}
+                  disabled={!changed || !key || key.endsWith("/") || busy}
                   className="rounded bg-zinc-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
                 >
                   {busy ? "Saving..." : "Save"}
                 </button>
               </>
             )}
-            <button type="button" onClick={download} className={button}>
-              Download
-            </button>
+            {!fresh && (
+              <button type="button" onClick={download} className={button}>
+                Download
+              </button>
+            )}
           </div>
         )}
       </div>

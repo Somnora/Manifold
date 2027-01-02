@@ -45,6 +45,9 @@ filesystem, so name what it reads from there on, like `datasets/rows.jsonl`.
 Then: instance card → **Browse** → **Upload folder**, and choose `scripts`.
 To replace one file later, open `scripts/` there and use **Upload here**.
 
+A script of one file needs none of that: choose `script-run` on the Jobs page
+and the filesystem, and paste it under **Write it here**.
+
 Without a machine it works from the Storage page: name the folder on the
 filesystem there and choose **Upload a folder**. That needs the S3 keys from
 Lambda's console, and Lambda offers them in some regions only. Results come

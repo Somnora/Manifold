@@ -10212,6 +10212,10 @@ def create_app(
                 read = await run_in_threadpool(stored_text.read, storage, path)
             except stored_text.NoText as exc:
                 raise HTTPException(415, str(exc)) from None
+            except KeyError:
+                # Not the 404 of a filesystem that is not there: this file can be written.
+                return SafeJSONResponse(
+                    {"detail": f"file '{path}' not found", "missing": path}, status_code=404)
         db.record_audit(current_principal(), "file_download", f"{filesystem}:{path} (read)")
         return {"filesystem": filesystem, **read}
 

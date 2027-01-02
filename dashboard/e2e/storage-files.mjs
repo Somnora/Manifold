@@ -196,6 +196,20 @@ try {
   await dialog.getByRole("button", { name: "Close" }).click();
   await closing.getByRole("button", { name: "Close it" }).click();
   await dialog.waitFor({ state: "detached" });
+  // And one that is not there yet is written there (Phase 664).
+  await page.getByRole("button", { name: "Write a text file" }).click();
+  const fresh = page.getByRole("dialog", { name: "A new file" });
+  await fresh.getByLabel("What is in the file").fill("print(1)\n");
+  await fresh.getByLabel("Name").fill("configs/smaller.yaml");
+  await fresh.getByRole("button", { name: "Save", exact: true }).click();
+  await fresh.getByText("Nothing was saved: there is a file configs/smaller.yaml already.").waitFor();
+  await fresh.getByLabel("Name").fill("configs/new.py");
+  await fresh.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Saved as configs/new.py on manifold-data.").waitFor();
+  await shot("text-new");
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await row("new.py").waitFor();
+  ok((await comes("new.py")).text === "print(1)\n", "a new file is written in the page, and never over one that is there");
   await open("manifold-data");
   await row("configs/").waitFor();
 
