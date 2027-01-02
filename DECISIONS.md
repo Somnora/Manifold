@@ -28276,3 +28276,16 @@ time, for a file that breaks only when a word changes.
 
 **Measured:** all 24 steps passed afterwards, with the shell built from this code, and so did the 15 of the packaged
 backend. Both ran beside an open Manifold, in a copy of the code whose usual port is another one.
+
+## 2027-01-01 - Phase 671: the README's pictures show today's pages
+
+The pictures were from Phase 527. The Models page offered Qwen3 8B and 14B there, which no shelf has any more, and the
+script that takes them still pressed "Qwen3 8B".
+
+**Decided:**
+- All six are taken again, from the demo.
+- The picture of Deploy Any Model shows the model that was chosen and the models to start with, above the machines.
+- The script leaves the command line programs of the computer it runs on (`cli:...`) out of the list of models: a picture
+  for everybody shows the demo, not what its maker has installed.
+
+**Alternatives:** taking them by hand: nobody would do that again after the next change.

@@ -100,7 +100,7 @@ survives disconnects and backend restarts, records its exit code, and
 counts as activity, so the box protects itself from the idle sweep while
 an rsync or a compile runs.
 
-![The Jobs page in the demo: jobs by what they are for, the fields of the chosen one with a cost estimate, and the job history](docs/images/jobs.png)
+![The Jobs page in the demo: jobs by what they are for, the models to start with by the GPU they need, and the job history](docs/images/jobs.png)
 
 The whole distillation loop is templates end to end: `llm-synthesize`
 (teacher writes a training set) -> `axolotl-finetune` (LoRA on the student)
@@ -123,7 +123,7 @@ GPU memory it needs, picks the program that runs it (vLLM, SGLang or llama.cpp)
 and its settings, and lists the machines that fit across your clouds. One click
 launches the one you choose, through the same guards, and serves the model.
 
-![Deploy Any Model in the demo: a plan for Qwen3 8B with the machines that fit it, at invented prices](docs/images/models.png)
+![Deploy Any Model in the demo: a plan for Qwen3.8 27B with the machines that fit it, at invented prices](docs/images/models.png)
 
 - **Without a GPU to rent.** Paste a link to a GGUF file on Hugging Face,
   download it, and run it with llama.cpp on your own machine. On Apple Silicon

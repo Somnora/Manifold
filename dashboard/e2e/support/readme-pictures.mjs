@@ -43,6 +43,11 @@ async function demo() {
   await page.route("**/*", (r) =>
     r.request().method() === "GET" || r.request().url() === `${BASE}/models/plan`
       ? r.continue() : r.abort());
+  // The programs that this computer has are nobody's business: the demo's model only.
+  await page.route(`${BASE}/brains`, async (r) => {
+    const said = await (await r.fetch()).json();
+    await r.fulfill({ json: { ...said, brains: said.brains.filter((b) => !b.ref.startsWith("cli:")) } });
+  });
   const open = async (url, asksFor, height) => {
     await page.setViewportSize({ ...SIZE.viewport, height });
     await visit(page, BASE + url, asksFor);
@@ -52,12 +57,16 @@ async function demo() {
 
   await open("/", "/instances", 1210);          // the form and the machine below it
   await take("dashboard");
-  await open("/models", "/local-runners", 960);
+  await open("/models", "/local-runners", 1210);
   await page.getByRole("button", { name: "+ Deploy Any Model" }).click();
-  await page.getByRole("button", { name: "Qwen3 8B" }).click();
+  await page.getByRole("group", { name: "GPU they need" })
+    .getByRole("button", { name: /^40 GB/ }).click();
+  await page.getByRole("button", { name: /^Qwen3\.8 27B \(Int4\)/ }).click();
   await page.getByRole("button", { name: "Find machines that fit" }).click();
   await page.getByRole("button", { name: "Launch and run it" }).waitFor();
   await settled(page);
+  await page.getByLabel(/^Model: its name/).scrollIntoViewIfNeeded();    // it had gone down to the plan
+  await page.waitForTimeout(500);
   await take("models");
   await open("/jobs", "/templates", 860);
   await page.getByLabel("Template", { exact: true }).selectOption("vllm-serve");
